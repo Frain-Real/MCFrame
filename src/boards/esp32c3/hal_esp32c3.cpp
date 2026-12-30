@@ -1,12 +1,24 @@
 #include "boards/esp32c3/hal_esp32c3.hpp"
 
+#include <cstring>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
 
 namespace embed::esp32c3 {
 
 namespace {
 portMUX_TYPE g_spi_mux = portMUX_INITIALIZER_UNLOCKED;
+
+TickType_t timeout_to_ticks(Timeout timeout) noexcept {
+    if (timeout == WaitForever) return portMAX_DELAY;
+    const uint64_t ticks =
+        (timeout + static_cast<Timeout>(portTICK_PERIOD_MS) - 1u) /
+        static_cast<Timeout>(portTICK_PERIOD_MS);
+    return ticks >= static_cast<uint64_t>(portMAX_DELAY)
+        ? portMAX_DELAY : static_cast<TickType_t>(ticks);
+}
 } // namespace
 
 Status GpioPin::configure(const hal::GpioConfig& cfg) noexcept {
@@ -158,17 +170,93 @@ Status Uart::read(void* buffer, Size capacity, Size& bytes_read, Timeout timeout
     bytes_read = got;
     return Status::Ok;
 }
-Status Uart::write(const void* data, Size len, Size& written, Timeout) noexcept {
+Status Uart::write(const void* data, Size len, Size& written, Timeout timeout) noexcept {
     written = 0u;
     if (data == nullptr || len == 0u) return Status::InvalidArg;
-    const int n = uart_write_bytes(port_, data, len);
-    if (n < 0) return Status::HardwareError;
-    written = static_cast<Size>(n);
+
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    const TickType_t start = xTaskGetTickCount();
+    const bool finite = timeout != WaitForever;
+    const uint64_t limit_ticks =
+        finite ? (timeout + static_cast<Timeout>(portTICK_PERIOD_MS) - 1u) /
+                     static_cast<Timeout>(portTICK_PERIOD_MS)
+               : 0u;
+
+    Size sent = 0u;
+    while (sent < len) {
+        // uart_write_bytes с tx_buffer_size=0 ждёт освобождения TX FIFO без
+        // ограничения; uart_tx_chars только заполняет свободное место.
+        const int pushed = uart_tx_chars(
+            port_, reinterpret_cast<const char*>(bytes + sent),
+            static_cast<uint32_t>(len - sent));
+        if (pushed < 0) return Status::HardwareError;
+        if (pushed > 0) {
+            sent += static_cast<Size>(pushed);
+            written = sent;
+            if (sent == len) break;
+        }
+
+        TickType_t wait = portMAX_DELAY;
+        if (finite) {
+            const uint32_t elapsed =
+                static_cast<uint32_t>(xTaskGetTickCount() - start);
+            if (elapsed >= limit_ticks) return Status::Timeout;
+            const uint64_t left = limit_ticks - elapsed;
+            wait = left >= static_cast<uint64_t>(portMAX_DELAY - 1u)
+                ? static_cast<TickType_t>(portMAX_DELAY - 1u)
+                : static_cast<TickType_t>(left);
+        }
+        const esp_err_t st = uart_wait_tx_done(port_, wait);
+        if (st == ESP_ERR_TIMEOUT) return Status::Timeout;
+        if (st != ESP_OK) return Status::HardwareError;
+    }
     return Status::Ok;
+}
+
+Spi::~Spi() noexcept {
+    if (txn_pending_ && dev_ != nullptr) {
+        // Не освобождаем буферы, пока драйвер может в них писать.
+        spi_transaction_t* done = nullptr;
+        if (spi_device_get_trans_result(dev_, &done, portMAX_DELAY) != ESP_ERR_TIMEOUT) {
+            txn_pending_ = false;
+        }
+    }
+    if (!txn_pending_) free_txn_buffers();
+}
+
+void Spi::free_txn_buffers() noexcept {
+    if (txn_tx_ != nullptr) {
+        heap_caps_free(txn_tx_);
+        txn_tx_ = nullptr;
+    }
+    if (txn_rx_ != nullptr) {
+        heap_caps_free(txn_rx_);
+        txn_rx_ = nullptr;
+    }
+    txn_ = {};
+}
+
+Status Spi::reap_pending(Timeout timeout) noexcept {
+    if (!txn_pending_) return Status::Ok;
+    if (dev_ == nullptr) {
+        txn_pending_ = false;
+        free_txn_buffers();
+        return Status::Unavailable;
+    }
+    spi_transaction_t* done = nullptr;
+    const esp_err_t st =
+        spi_device_get_trans_result(dev_, &done, timeout_to_ticks(timeout));
+    if (st == ESP_ERR_TIMEOUT) return Status::Timeout;
+    txn_pending_ = false;
+    free_txn_buffers();
+    return st == ESP_OK ? Status::Ok : Status::HardwareError;
 }
 
 Status Spi::configure(const hal::SpiConfig& cfg) noexcept {
     if (cfg.hz == 0u || cfg.mode > 3u) return Status::InvalidArg;
+    // Транзакция, оставшаяся после тайм-аута, всё ещё держит старый
+    // дескриптор; без её завершения удалять устройство нельзя.
+    if (reap_pending(0u) == Status::Timeout) return Status::Busy;
 
     spi_bus_config_t bus{};
     bus.mosi_io_num = mosi_;
@@ -206,29 +294,49 @@ Status Spi::transfer(const void* tx, void* rx, Size n, Timeout timeout) noexcept
     if (dev_ == nullptr || n == 0u || (tx == nullptr && rx == nullptr)) {
         return Status::InvalidArg;
     }
-    spi_transaction_t t{};
-    t.length = n * 8u;
-    t.tx_buffer = tx;
-    t.rx_buffer = rx;
-    if (spi_device_queue_trans(dev_, &t, 0) != ESP_OK) return Status::HardwareError;
+    // Если прошлая транзакция не была забрана после тайм-аута, сначала
+    // дожидаемся её результата (с учётом текущего тайм-аута).
+    if (reap_pending(timeout) == Status::Timeout) return Status::Timeout;
 
-    TickType_t wait = portMAX_DELAY;
-    if (timeout != WaitForever) {
-        const uint64_t ticks =
-            (timeout + static_cast<Timeout>(portTICK_PERIOD_MS) - 1u) /
-            static_cast<Timeout>(portTICK_PERIOD_MS);
-        wait = ticks >= static_cast<uint64_t>(portMAX_DELAY)
-            ? portMAX_DELAY : static_cast<TickType_t>(ticks);
+    // Дескриптор и bounce-буферы живут в объекте Spi: после тайм-аута
+    // транзакция может завершиться уже после возврата из transfer, и
+    // драйвер не должен ссылаться на стек или буферы вызывающего.
+    txn_ = {};
+    if (tx != nullptr) {
+        txn_tx_ = static_cast<uint8_t*>(
+            heap_caps_malloc(n, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+        if (txn_tx_ == nullptr) return Status::HardwareError;
+        std::memcpy(txn_tx_, tx, n);
     }
+    if (rx != nullptr) {
+        txn_rx_ = static_cast<uint8_t*>(
+            heap_caps_malloc(n, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+        if (txn_rx_ == nullptr) {
+            free_txn_buffers();
+            return Status::HardwareError;
+        }
+    }
+    txn_.length = n * 8u;
+    txn_.tx_buffer = txn_tx_;
+    txn_.rx_buffer = txn_rx_;
+    if (spi_device_queue_trans(dev_, &txn_, 0) != ESP_OK) {
+        free_txn_buffers();
+        return Status::HardwareError;
+    }
+    txn_pending_ = true;
+
     spi_transaction_t* done = nullptr;
-    const esp_err_t st = spi_device_get_trans_result(dev_, &done, wait);
+    const esp_err_t st =
+        spi_device_get_trans_result(dev_, &done, timeout_to_ticks(timeout));
     if (st == ESP_ERR_TIMEOUT) {
-        // Транзакция уже стоит в очереди драйвера; дожидаемся её, чтобы
-        // не оставить устройство с незавершённым обменом, и сообщаем
-        // вызывающему таймаут.
-        (void)spi_device_get_trans_result(dev_, &done, portMAX_DELAY);
+        // Не ждём portMAX_DELAY: транзакцию заберём в следующем вызове.
         return Status::Timeout;
     }
+    txn_pending_ = false;
+    if (st == ESP_OK && rx != nullptr && txn_rx_ != nullptr) {
+        std::memcpy(rx, txn_rx_, n);
+    }
+    free_txn_buffers();
     return st == ESP_OK ? Status::Ok : Status::HardwareError;
 }
 

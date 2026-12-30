@@ -48,15 +48,22 @@ class Spi final : public hal::ISpi {
 public:
     Spi(gpio_num_t mosi, gpio_num_t miso, gpio_num_t sclk) noexcept
         : mosi_(mosi), miso_(miso), sclk_(sclk) {}
+    ~Spi() noexcept override;
     Status configure(const hal::SpiConfig& cfg) noexcept override;
     Status transfer(const void* tx, void* rx, Size n, Timeout timeout) noexcept override;
     Status lock(Timeout timeout) noexcept override;
     void unlock() noexcept override;
     uint32_t caps() const noexcept override { return hal::SpiCapCs; }
 private:
+    Status reap_pending(Timeout timeout) noexcept;
+    void free_txn_buffers() noexcept;
     gpio_num_t mosi_, miso_, sclk_;
     spi_device_handle_t dev_ = nullptr;
     bool busy_ = false;
+    spi_transaction_t txn_{};
+    bool txn_pending_ = false;
+    uint8_t* txn_tx_ = nullptr;
+    uint8_t* txn_rx_ = nullptr;
 };
 
 class Pwm final : public hal::IPwm {
