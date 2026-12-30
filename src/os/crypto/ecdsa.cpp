@@ -137,14 +137,6 @@ void point_mul(const uint32_t scalar[kW], const uint32_t px[kW],
     Field::scalar_mul(out, scalar, base);
 }
 
-void hash_to_scalar(const uint8_t* message, Size len, uint32_t z[kW]) noexcept {
-    uint8_t digest[32];
-    Sha256::hash(message, len, digest);
-    uint32_t words[kW];
-    Field::from_bytes_be(words, digest);
-    reduce_n(z, words);
-}
-
 } // namespace
 
 bool EcdsaP256::is_valid_public_key(
