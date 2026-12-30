@@ -1,6 +1,7 @@
 // ESP32-C3 builtins: help, reboot, WiFi provisioning, BLE control, HTTPS OTA.
 #include "os/shell/shell.hpp"
 #include "board.hpp"
+#include "wifi_credentials_c3.hpp"
 #include "esp_system.h"
 #include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
@@ -14,6 +15,14 @@ namespace {
 using embed::hal::BleRole;
 using embed::hal::BleScanResult;
 using embed::hal::NetworkConfig;
+using embed::c3::check_credentials;
+using embed::c3::CredError;
+using embed::c3::credential_error;
+using embed::c3::current_credentials;
+using embed::c3::nvs_encryption_enabled;
+using embed::c3::SaveResult;
+using embed::c3::save_credentials;
+using embed::c3::WifiCredentials;
 
 void cmd_help(Console& c, const char*) noexcept { c.help(); }
 void cmd_reboot(Console&, const char*) noexcept { esp_restart(); }
@@ -23,32 +32,73 @@ bool starts_with(const char* s, const char* p) noexcept {
     return true;
 }
 
+const char* status_text(Status st) noexcept {
+    switch (st) {
+        case Status::Ok: return "ok";
+        case Status::InvalidArg: return "invalid argument";
+        case Status::NoMemory: return "out of memory";
+        case Status::Busy: return "busy";
+        case Status::Timeout: return "timeout";
+        case Status::NotFound: return "not found";
+        case Status::AlreadyExists: return "already exists";
+        case Status::PermissionDenied: return "permission denied";
+        case Status::NotSupported: return "not supported";
+        case Status::HardwareError: return "hardware error";
+        case Status::Unavailable: return "unavailable";
+        case Status::Fault: return "fault";
+        case Status::Aborted: return "aborted";
+        case Status::TimeNotSynced: return "time not synced";
+        case Status::Overflow: return "overflow";
+        case Status::Corruption: return "corruption";
+    }
+    return "unknown error";
+}
+
 void cmd_wifi(Console& c, const char* args) noexcept {
     if (args == nullptr) { c.write("usage: wifi <ssid> <password>\n"); return; }
     while (*args == ' ') ++args;
     const char* sp = args;
     while (*sp != '\0' && *sp != ' ') ++sp;
     if (*sp != ' ') { c.write("usage: wifi <ssid> <password>\n"); return; }
-    char ssid[33]{};
-    char pass[65]{};
-    Size n = static_cast<Size>(sp - args);
-    if (n >= sizeof(ssid)) n = sizeof(ssid) - 1u;
-    for (Size i = 0u; i < n; ++i) ssid[i] = args[i];
+    const Size ssid_len = static_cast<Size>(sp - args);
     const char* p = sp;
     while (*p == ' ') ++p;
-    Size m = 0u;
-    while (p[m] != '\0' && m + 1u < sizeof(pass)) { pass[m] = p[m]; ++m; }
-
-    NetworkConfig cfg{};
-    cfg.ssid = ssid;
-    cfg.password = pass;
-    if (board::wifi().reconfigure(cfg) != Status::Ok) {
-        c.write("wifi: reconfigure failed\n");
+    const Size pass_len = std::strlen(p);
+    const CredError err = check_credentials(args, ssid_len, p, pass_len);
+    if (err != CredError::Ok) {
+        c.write("wifi: ");
+        c.write(credential_error(err));
+        c.write("\n");
         return;
     }
-    (void)board::nvs().write("wifi_ssid", ssid, std::strlen(ssid));
-    (void)board::nvs().write("wifi_pass", pass, std::strlen(pass));
-    c.write("wifi: credentials applied\n");
+
+    WifiCredentials next = current_credentials();
+    std::memcpy(next.ssid, args, ssid_len);
+    next.ssid[ssid_len] = '\0';
+    std::memcpy(next.password, p, pass_len);
+    next.password[pass_len] = '\0';
+    NetworkConfig cfg{};
+    cfg.ssid = next.ssid;
+    cfg.password = next.password;
+    const Status st = board::wifi().reconfigure(cfg);
+    if (st != Status::Ok) {
+        c.write("wifi: apply failed: ");
+        c.write(status_text(st));
+        c.write("\n");
+        return;
+    }
+    current_credentials() = next;
+    const SaveResult saved = save_credentials(next);
+    if (saved == SaveResult::Ok) {
+        c.write("wifi: credentials applied and saved");
+        c.write(nvs_encryption_enabled() ? " (encrypted NVS)\n" : "\n");
+    } else if (saved == SaveResult::PasswordNotPersisted) {
+        c.write("wifi: credentials applied; password kept in RAM only (NVS encryption disabled)\n");
+    } else if (saved == SaveResult::Invalid) {
+        c.write("wifi: credentials applied but not saved: invalid\n");
+    } else {
+        c.write("wifi: credentials applied but NVS save failed\n");
+    }
 }
 
 void scan_cb(void* ctx, const BleScanResult& r) noexcept {

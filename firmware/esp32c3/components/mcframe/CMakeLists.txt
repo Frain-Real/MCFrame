@@ -16,6 +16,7 @@ idf_component_register(
         "${MCFRAME_ROOT}/src/boards/esp32c3/net_socket_esp.cpp"
         "${MCFRAME_ROOT}/src/boards/esp32c3/ble_esp.cpp"
         "${MCFRAME_ROOT}/src/boards/esp32c3/esp_partition_storage.cpp"
+        "wifi_credentials_c3.cpp"
         "ota_https.cpp"
     INCLUDE_DIRS
         "${MCFRAME_ROOT}/src"
