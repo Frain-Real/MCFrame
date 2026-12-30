@@ -480,6 +480,67 @@ void test_app_side() {
     ota::Service::instance().shutdown();
 }
 
+// ─────── 5b. Одна загрузка = одна попытка (загрузчик + сервис OTA) ─────────
+
+void test_single_trial_count() {
+    (void)std::puts("счётчик попыток: загрузчик и сервис не удваивают загрузку:");
+
+    const Config cfg = make_cfg(0u, /*max_attempts*/ 2u);
+    reset_world(cfg);
+
+    const uint32_t crc_a = place_image(0u, 31u);
+    const uint32_t crc_b = place_image(1u, 32u);
+    put_record(0u, ota::proto::State::Running, crc_a);
+    put_record(1u, ota::proto::State::Activated, crc_b);
+
+    // Первая загрузка: загрузчик начислил попытку №1.
+    Decision d{};
+    check("загрузчик: решение", L().evaluate(d) == Status::Ok);
+    check("загрузчик: грузим активированный слот",
+          d.action == Action::Load && d.slot == 1u && d.trial);
+    check_eq<uint32_t>("загрузчик: попытка №1", d.attempts, 1u);
+
+    simulate_running_from(1u);
+    ota::Config ocfg{};
+    check("fill_ota_config", fill_ota_config(ocfg, cfg) == Status::Ok);
+    ocfg.transport = nullptr;
+    ocfg.keep_awake = false;
+    ocfg.use_watchdog_stall = false;
+    check("сервис OTA поднят", ota::Service::instance().init(ocfg) == Status::Ok);
+
+    ota::BootInfo bi{};
+    check("сервис: boot_check", ota::Service::instance().boot_check(bi) == Status::Ok);
+    check("сервис: попытка не начислена повторно",
+          bi.valid && bi.trial && !bi.rollback_needed);
+    check_eq<uint32_t>("сервис: та же попытка №1", bi.boot_attempts, 1u);
+    ota::Service::instance().shutdown();
+
+    // Вторая загрузка без подтверждения: загрузчик начисляет попытку №2 —
+    // последнюю разрешённую. Сервис обязан считать её же, а не №3.
+    Decision d2{};
+    check("второй запуск загрузчика", L().evaluate(d2) == Status::Ok);
+    check("второй запуск: всё ещё пробный слот",
+          d2.action == Action::Load && d2.slot == 1u && d2.trial);
+    check_eq<uint32_t>("загрузчик: попытка №2", d2.attempts, 2u);
+
+    simulate_running_from(1u);
+    check("сервис OTA поднят снова", ota::Service::instance().init(ocfg) == Status::Ok);
+    ota::BootInfo bi2{};
+    check("сервис: boot_check #2", ota::Service::instance().boot_check(bi2) == Status::Ok);
+    check("сервис: предела ещё не достигли",
+          bi2.valid && bi2.trial && !bi2.rollback_needed);
+    check_eq<uint32_t>("сервис: попытка №2, не №3", bi2.boot_attempts, 2u);
+
+    // Подтверждение на последней разрешённой попытке обязано сработать.
+    check("confirm_self подтверждает загрузку", confirm_self(cfg) == Status::Ok);
+    ota::SlotRecord rec{};
+    (void)read_record(1u, rec);
+    check("слот подтверждён (Running)",
+          rec.state == static_cast<uint8_t>(ota::proto::State::Running));
+    check_eq<uint32_t>("счётчик сброшен после подтверждения", rec.boot_attempts, 0u);
+    ota::Service::instance().shutdown();
+}
+
 // ────────────────── 6. Окно ожидания хоста и SHA-256 ───────────────────────
 
 uint32_t g_host_polls = 0u;
@@ -1066,6 +1127,7 @@ int main() {
     test_attempts_note_fallback();
     test_trial_and_rollback();
     test_app_side();
+    test_single_trial_count();
     test_window_and_hash();
     test_unrecorded_image();
     test_layout_guard();

@@ -337,7 +337,8 @@ private:
     /// Слот, который следует грузить: активированный, иначе подтверждённый,
     /// иначе проверенный. Layout::kNoSlot — грузить нечего.
     uint8_t pick_candidate() noexcept;
-    void    note(uint32_t slot, uint32_t attempts, uint32_t state) noexcept;
+    void    note(uint32_t slot, uint32_t attempts, uint32_t state,
+                 bool loader_counted = false) noexcept;
     /// Сколько раз уже пытались грузить образ БЕЗ метки (из резервных регистров).
     uint32_t note_attempts(uint8_t slot) noexcept;
 

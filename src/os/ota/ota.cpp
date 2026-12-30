@@ -1652,11 +1652,21 @@ Status Service::boot_check(BootInfo& out) noexcept {
     // сброс и не портятся отказом носителя). Нужен ровно в одном случае — если
     // запись метаданных не удалась, счётчик в носителе не растёт, и защита от
     // бесконечной перезагрузки сломалась бы молча.
+    bool loader_counted = false;
     const platform::WatchdogOps* wd = platform::ops().watchdog;
     if (wd != nullptr && wd->note_read != nullptr &&
         wd->note_read(cfg_.note_base + kNoteIdxMagic) == kNoteMagic) {
         const uint32_t note_attempts = wd->note_read(cfg_.note_base + kNoteIdxAttempts);
         if (note_attempts > rec.boot_attempts) rec.boot_attempts = note_attempts;
+        const uint32_t note_slot = wd->note_read(cfg_.note_base + kNoteIdxSlot);
+        const uint32_t note_state = wd->note_read(cfg_.note_base + kNoteIdxState);
+        // Загрузчик уже посчитал эту пробную загрузку, если отметка про этот
+        // слот, содержит бит «учтено загрузчиком» и её счётчик совпал с
+        // записью. Тогда сервис только подтверждает/откатывает, не начисляя
+        // ещё одну попытку (см. ota_storage.hpp: kNoteFlagLoaderCounted).
+        loader_counted = (note_slot == slot) &&
+                         (note_state & kNoteFlagLoaderCounted) != 0u &&
+                         note_attempts == rec.boot_attempts;
     }
 
     out.valid         = true;
@@ -1672,7 +1682,11 @@ Status Service::boot_check(BootInfo& out) noexcept {
         // попытки ОБЩИМ правилом (см. ota_storage.hpp): то же правило
         // использует загрузчик, поэтому «кто виноват в перезагрузках» не
         // зависит от того, кто именно считает.
-        const bool exhausted = record_take_trial(rec, cfg_.max_boot_attempts);
+        // Счётчик один на загрузку: если загрузчик уже начислил попытку,
+        // сервис её не дублирует, а лишь проверяет исчерпание.
+        const bool exhausted = loader_counted
+                                   ? (rec.boot_attempts > cfg_.max_boot_attempts)
+                                   : record_take_trial(rec, cfg_.max_boot_attempts);
         out.boot_attempts = rec.boot_attempts;
         out.rollback_needed = exhausted;
         out.trial = !exhausted;

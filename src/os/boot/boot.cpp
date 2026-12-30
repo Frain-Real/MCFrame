@@ -347,7 +347,9 @@ Status Loader::evaluate(Decision& out) noexcept {
     if (static_cast<ota::proto::State>(rec.state) == ota::proto::State::Activated) {
         const bool exhausted = ota::record_take_trial(rec, max_attempts_);
         (void)write_record(slot, rec);
-        note(slot, rec.boot_attempts, rec.state);
+        // Счётчик попыток этой загрузки уже учтён загрузчиком: помечаем это
+        // в отметке, чтобы сервис OTA при boot_check() не начислил второй раз.
+        note(slot, rec.boot_attempts, rec.state, true);
 
         if (exhausted) {
             // Разрешение на попытки исчерпано: возвращаемся к прежнему слоту.
@@ -464,7 +466,7 @@ Status Loader::evaluate(Decision& out) noexcept {
 
     // Отметка «что пытались грузить» переживает сброс: если прошивка упадёт
     // сразу после перехода, после перезагрузки будет видно, кого винить.
-    note(slot, out.attempts, static_cast<uint32_t>(rec.state));
+    note(slot, out.attempts, static_cast<uint32_t>(rec.state), out.trial);
     return Status::Ok;
 }
 
@@ -726,7 +728,8 @@ uint32_t Loader::note_attempts(uint8_t slot) noexcept {
     return wd->note_read(cfg_.note_base + ota::kNoteIdxAttempts);
 }
 
-void Loader::note(uint32_t slot, uint32_t attempts, uint32_t state) noexcept {
+void Loader::note(uint32_t slot, uint32_t attempts, uint32_t state,
+                  bool loader_counted) noexcept {
     const platform::WatchdogOps* wd = platform::ops().watchdog;
     if (wd == nullptr || wd->note_write == nullptr) return;
     (void)wd->note_write(cfg_.note_base + ota::kNoteIdxMagic, ota::kNoteMagic);
@@ -734,8 +737,9 @@ void Loader::note(uint32_t slot, uint32_t attempts, uint32_t state) noexcept {
                          static_cast<uint16_t>(slot > 1u ? 0xFFu : slot));
     (void)wd->note_write(cfg_.note_base + ota::kNoteIdxAttempts,
                          static_cast<uint16_t>(attempts & 0xFFFFu));
-    (void)wd->note_write(cfg_.note_base + ota::kNoteIdxState,
-                         static_cast<uint16_t>(state & 0xFFFFu));
+    uint16_t marked = static_cast<uint16_t>(state & 0x7FFFu);
+    if (loader_counted) marked |= ota::kNoteFlagLoaderCounted;
+    (void)wd->note_write(cfg_.note_base + ota::kNoteIdxState, marked);
 }
 
 // ───────────────────────── Свой адрес и таблица векторов ───────────────────
