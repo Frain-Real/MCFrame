@@ -65,6 +65,23 @@ static_assert(offsetof(USART_TypeDef, TDR) == 0x28, "G4 USART TDR");
 static_assert(offsetof(USART_TypeDef, PRESC) == 0x2C, "G4 USART PRESC");
 static_assert(sizeof(USART_TypeDef) == 0x30, "G4 USART size");
 static_assert(USART_CR1_UE == (1u << 0), "G4 UE bit 0");
+static_assert(offsetof(ADC_TypeDef, ISR) == 0x00, "G4 ADC ISR");
+static_assert(offsetof(ADC_TypeDef, IER) == 0x04, "G4 ADC IER");
+static_assert(offsetof(ADC_TypeDef, CR) == 0x08, "G4 ADC CR");
+static_assert(offsetof(ADC_TypeDef, CFGR) == 0x0C, "G4 ADC CFGR");
+static_assert(offsetof(ADC_TypeDef, CFGR2) == 0x10, "G4 ADC CFGR2");
+static_assert(offsetof(ADC_TypeDef, SMPR1) == 0x14, "G4 ADC SMPR1");
+static_assert(offsetof(ADC_TypeDef, SMPR2) == 0x18, "G4 ADC SMPR2");
+static_assert(offsetof(ADC_TypeDef, TR1) == 0x20, "G4 ADC TR1");
+static_assert(offsetof(ADC_TypeDef, TR3) == 0x28, "G4 ADC TR3");
+static_assert(offsetof(ADC_TypeDef, SQR1) == 0x30, "G4 ADC SQR1");
+static_assert(offsetof(ADC_TypeDef, SQR4) == 0x3C, "G4 ADC SQR4");
+static_assert(offsetof(ADC_TypeDef, DR) == 0x40, "G4 ADC DR");
+static_assert(ADC_ISR_EOC == (1u << 2), "G4 ADC EOC bit 2");
+static_assert(ADC_CR_ADVREGEN == (1u << 28), "G4 ADVREGEN bit 28");
+static_assert(ADC_CR_ADSTART == (1u << 2), "G4 ADSTART bit 2");
+static_assert(ADC_CFGR_RES == (3u << 3), "G4 CFGR RES bits 3:2");
+static_assert(ADC_SQR1_SQ1 == (0x1Fu << 6), "G4 SQR1 SQ1 at bit 6");
 #else
 static_assert(offsetof(SCB_Type, VTOR) == 0x08, "SCB VTOR");
 static_assert(offsetof(RTC_TypeDef, TR) == 0x00, "RTC TR");
@@ -99,6 +116,13 @@ static_assert(offsetof(USART_TypeDef, CR3) == 0x14, "F4 USART CR3");
 static_assert(offsetof(USART_TypeDef, GTPR) == 0x18, "F4 USART GTPR");
 static_assert(sizeof(USART_TypeDef) == 0x1C, "F4 USART size");
 static_assert(USART_CR1_UE == (1u << 13), "F4 UE bit 13");
+static_assert(offsetof(ADC_TypeDef, SR) == 0x00, "F4 ADC SR");
+static_assert(offsetof(ADC_TypeDef, CR1) == 0x04, "F4 ADC CR1");
+static_assert(offsetof(ADC_TypeDef, CR2) == 0x08, "F4 ADC CR2");
+static_assert(offsetof(ADC_TypeDef, SMPR1) == 0x0C, "F4 ADC SMPR1");
+static_assert(offsetof(ADC_TypeDef, SQR1) == 0x2C, "F4 ADC SQR1");
+static_assert(offsetof(ADC_TypeDef, DR) == 0x4C, "F4 ADC DR");
+static_assert(ADC_SR_EOC == (1u << 1), "F4 ADC EOC bit 1");
 #endif
 
 int main() {

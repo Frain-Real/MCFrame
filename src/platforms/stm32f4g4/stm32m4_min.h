@@ -704,6 +704,29 @@ typedef struct {
 } I2C_TypeDef;
 #endif
 
+#if defined(MCFRAME_SOC_STM32G4)
+// G4 (RM0440): ISR/IER/CR/CFGR/CFGR2, TR1..TR3, SQR1..SQR4, DR.
+// EOC — ISR bit 2, старт — CR.ADSTART, регулятор — CR.ADVREGEN.
+typedef struct {
+    volatile uint32_t ISR;
+    volatile uint32_t IER;
+    volatile uint32_t CR;
+    volatile uint32_t CFGR;
+    volatile uint32_t CFGR2;
+    volatile uint32_t SMPR1;
+    volatile uint32_t SMPR2;
+    volatile uint32_t RESERVED0;
+    volatile uint32_t TR1;
+    volatile uint32_t TR2;
+    volatile uint32_t TR3;
+    volatile uint32_t RESERVED1;
+    volatile uint32_t SQR1;
+    volatile uint32_t SQR2;
+    volatile uint32_t SQR3;
+    volatile uint32_t SQR4;
+    volatile uint32_t DR;
+} ADC_TypeDef;
+#else
 typedef struct {
     volatile uint32_t SR;
     volatile uint32_t CR1;
@@ -726,6 +749,7 @@ typedef struct {
     volatile uint32_t JDR4;
     volatile uint32_t DR;
 } ADC_TypeDef;
+#endif
 
 #define USART2 ((USART_TypeDef*)0x40004400UL)
 #define USART3 ((USART_TypeDef*)0x40004800UL)
@@ -837,7 +861,20 @@ constexpr uint32_t I2C_ICR_ADDRCF     = 1u << 3;
 constexpr uint32_t I2C_ICR_NACKCF     = 1u << 4;
 constexpr uint32_t I2C_ICR_STOPCF     = 1u << 5;
 
-// ADC (одиночное преобразование; F4/G4 совпадают).
+// ADC: F4 и G4 принципиально разные (F4: SR/CR1/CR2, EOC bit 1, L в SQR1,
+// SQ1 в SQR3; G4: ISR/CR/CFGR, EOC bit 2, SQ1 в SQR1[12:6]).
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t ADC_ISR_ADRDY   = 1u << 0;
+constexpr uint32_t ADC_ISR_EOC     = 1u << 2;
+constexpr uint32_t ADC_CR_ADEN     = 1u << 0;
+constexpr uint32_t ADC_CR_ADSTART  = 1u << 2;
+constexpr uint32_t ADC_CR_ADVREGEN = 1u << 28;
+constexpr uint32_t ADC_CR_DEEPPWD  = 1u << 29;
+constexpr uint32_t ADC_CFGR_RES    = 3u << 3;
+constexpr uint32_t ADC_CFGR_CONT   = 1u << 13;
+constexpr uint32_t ADC_SQR1_L      = 0xFu;
+constexpr uint32_t ADC_SQR1_SQ1    = 0x1Fu << 6;
+#else
 constexpr uint32_t ADC_SR_EOC      = 1u << 1;
 constexpr uint32_t ADC_CR1_RES     = 3u << 24;
 constexpr uint32_t ADC_CR2_ADON    = 1u << 0;
@@ -845,6 +882,7 @@ constexpr uint32_t ADC_CR2_CONT    = 1u << 1;
 constexpr uint32_t ADC_CR2_SWSTART = 1u << 30;
 constexpr uint32_t ADC_SQR1_L      = 0xFu << 20;
 constexpr uint32_t ADC_SQR3_SQ1    = 0x1Fu;
+#endif
 
 // DMA: у F4 — потоки (DIR=6, MINC=10), у G4 — каналы (DIR=4, MINC=7).
 constexpr uint32_t DMA_STREAM_CCR_EN   = 1u << 0;

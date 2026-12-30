@@ -897,12 +897,33 @@ public:
         if (cfg.resolution_bits == 10u) res = 1u;
         else if (cfg.resolution_bits == 8u) res = 2u;
         else if (cfg.resolution_bits == 6u) res = 3u;
+#if defined(MCFRAME_SOC_STM32G4)
+        // RM0440: выйти из deep power down, запустить регулятор, дождаться
+        // ADRDY, затем задать разрешение в CFGR[RES].
+        a->CR &= ~ADC_CR_DEEPPWD;
+        a->CR |= ADC_CR_ADVREGEN;
+        for (volatile uint32_t settle = 0u; settle < 1000u; ++settle) {
+        }
+        a->CR |= ADC_CR_ADEN;
+        uint32_t spin = 0u;
+        while ((a->ISR & ADC_ISR_ADRDY) == 0u) {
+            if (++spin > 100000u) return Status::HardwareError;
+        }
+        a->CFGR = (a->CFGR & ~ADC_CFGR_RES) | (res << 3u);
+        a->CFGR &= ~ADC_CFGR_CONT;
+
+        // Максимальное время выборки (640.5 цикла) на все каналы.
+        a->SMPR1 = 0xFFFFFFFFu;
+        a->SMPR2 = 0xFFFFFFFFu;
+        a->ISR = ADC_ISR_EOC;                   // rc_w1: снять старый EOC
+#else
         a->CR1 = (a->CR1 & ~ADC_CR1_RES) | (res << 24u);
 
         // 480 циклов на все каналы: предсказуемый шум и входное сопротивление.
         a->SMPR1 = 0xFFFFFFFFu;
         a->SMPR2 = 0xFFFFFFFFu;
         a->CR2 |= ADC_CR2_ADON;
+#endif
         cfg_ = cfg;
         configured_ = true;
         return Status::Ok;
@@ -913,14 +934,26 @@ public:
         if (!configured_ || channel > 18u) return Status::InvalidArg;
         ADC_TypeDef* a = AdcTraits<Instance>::reg();
 
+#if defined(MCFRAME_SOC_STM32G4)
+        // Одна позиция последовательности; на G4 SQ1 живёт в SQR1.
+        a->SQR1 = (a->SQR1 & ~(ADC_SQR1_L | ADC_SQR1_SQ1)) |
+                  (static_cast<uint32_t>(channel) << 6u);
+        a->ISR = ADC_ISR_EOC;                   // rc_w1: снять старый EOC
+        a->CR |= ADC_CR_ADSTART;
+#else
         a->SQR1 &= ~ADC_SQR1_L;                 // одна позиция в последовательности
         a->SQR3 = (a->SQR3 & ~ADC_SQR3_SQ1) | channel;
         a->SR = 0u;                             // снять старый EOC
         a->CR2 |= ADC_CR2_SWSTART;
+#endif
 
         const uint64_t deadline = deadline_for(10u);
         uint32_t spin = 0u;
+#if defined(MCFRAME_SOC_STM32G4)
+        while ((a->ISR & ADC_ISR_EOC) == 0u) {
+#else
         while ((a->SR & ADC_SR_EOC) == 0u) {
+#endif
             if (wait_expired(deadline, spin)) return Status::Timeout;
         }
         value = static_cast<uint16_t>(a->DR & 0xFFFFu);
