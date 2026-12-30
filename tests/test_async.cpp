@@ -204,7 +204,9 @@ bool start_kernel() {
     if (g_memory_manager.init(2048u, 0u) != Status::Ok) return false;
 
     config::OsTimer::Config cfg{};
-    cfg.default_tick_ms = 1;                // 1 мс на тик: тесты быстрые
+    // Дефолтный период тика ядра — 10 мс: Completion обязан переводить
+    // миллисекунды таймаута в тики (ceil(ms / TickMs)), а не передавать мс.
+    cfg.default_tick_ms = 10;
     if (config::OsTimer::Init(cfg) != Status::Ok) return false;
     if (config::OsTimer::RegisterSystemHook(&scheduler::tick_hook, nullptr) != Status::Ok) {
         return false;
@@ -246,6 +248,27 @@ task* g_timeout_task = nullptr;
 void timeout_poll(completion&, void*) noexcept {
     config::OsTimer::TickIsr();
     if (g_timeout_task != nullptr && g_timeout_task->is_ready()) {
+        (void)scheduler::instance().prepare_context_switch(nullptr);
+    }
+}
+
+// Опрос для проверки перевода мс→тики: первый вызов не двигает время,
+// поэтому block_on() получает ровно ticks_left() от момента begin().
+task*    g_wait_task = nullptr;
+uint32_t g_wait_ticks_seen = 0u;
+bool     g_wait_ticks_seen_set = false;
+unsigned g_wait_poll_calls = 0u;
+
+void wait_ticks_poll(completion&, void*) noexcept {
+    ++g_wait_poll_calls;
+    if (g_wait_poll_calls == 1u) return;          // время ещё не идёт
+    if (!g_wait_ticks_seen_set && g_wait_task != nullptr &&
+        g_wait_task->is_sleeping()) {
+        g_wait_ticks_seen = g_wait_task->delay_ticks();
+        g_wait_ticks_seen_set = true;
+    }
+    config::OsTimer::TickIsr();
+    if (g_wait_task != nullptr && g_wait_task->is_ready()) {
         (void)scheduler::instance().prepare_context_switch(nullptr);
     }
 }
@@ -617,6 +640,23 @@ int main() {
         check("wait_status() == Timeout", st == Status::Timeout);
         check("status() == Timeout", tc.status() == Status::Timeout);
         check("wake_pending не оставлен", !t.wake_pending());
+
+        // Completion передаёт в block_on() тики (ceil(ms / TickMs)), а не мс:
+        // при штатном TickMs=10 таймаут 25 мс обязан лечь в 3 тика, не в 25.
+        check("TickMs по умолчанию == 10 мс", config::OsTimer::TickMs() == 10u);
+        static completion wc;
+        g_wait_task = &t;
+        g_wait_ticks_seen = 0u;
+        g_wait_ticks_seen_set = false;
+        g_wait_poll_calls = 0u;
+        wc.reset(WaitPolicy::Timeout, 25u);
+        wc.set_poll(&wait_ticks_poll, nullptr);
+        wc.begin();
+        check("wait_status() == Timeout (25 мс)",
+              wc.wait_status() == Status::Timeout);
+        check_eq<uint32_t>("block_on получил ceil(25/10)=3 тика",
+                           g_wait_ticks_seen, 3u);
+        g_wait_task = nullptr;
 
         check("sleep_for(1) == Ok", sched.sleep_for(1u) == Status::Ok);
         check("sleep_for усыпил, а не вернулся сразу",

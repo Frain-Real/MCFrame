@@ -168,11 +168,16 @@ public:
 
 private:
     uint32_t ticks_left() const noexcept {
-        constexpr uint32_t kYieldCostMs = 1u;
+        // block_on() ждёт ТИКИ планировщика, а не миллисекунды: период тика
+        // задаёт OsTimer::TickMs() (по умолчанию 10 мс). Остаток округляем
+        // вверх, чтобы не проснуться раньше срока и не спать в 10 раз дольше.
+        const uint32_t tick_ms = config::OsTimer::TickMs();
+        const uint32_t div = (tick_ms == 0u) ? 1u : tick_ms;
         const uint64_t now = kernel::time_ms();
         const uint32_t elapsed = static_cast<uint32_t>(now - start_ms_);
         if (elapsed >= timeout_ms_) return 0u;
-        return (timeout_ms_ - elapsed + kYieldCostMs - 1u) / kYieldCostMs;
+        const uint64_t remaining = timeout_ms_ - elapsed;
+        return static_cast<uint32_t>((remaining + div - 1u) / div);
     }
 
     Status wait_with_timer() noexcept {
