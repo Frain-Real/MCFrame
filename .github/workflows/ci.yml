@@ -72,6 +72,8 @@ jobs:
               -DMCFRAME_MAX_TASKS=16
               -DMCFRAME_NVS_VALUE_MAX=1024
               -DMCFRAME_NVS_MAX_KEYS=128
+          - name: fault-verbose
+            cmake_args: -DMCFRAME_FAULT_VERBOSE=ON
     steps:
       - uses: actions/checkout@v4
 
