@@ -34,11 +34,62 @@ public:
     static_assert(MCFRAME_RNDIS_TX_DEPTH >= 1u && MCFRAME_RNDIS_TX_DEPTH <= 16u,
                   "RNDIS: TX depth 1..16");
 
-    explicit Rndis(const Config& cfg = Config{}) noexcept : cfg_(cfg) {}
+    explicit Rndis(const Config& cfg = Config{}) noexcept : cfg_(cfg) {
+        for (Size i = 0u; i < sizeof(config_); ++i) config_[i] = kConfig_[i];
+    }
 
     const uint8_t* config_descriptor(Size& len) const noexcept override {
         len = sizeof(config_);
         return config_;
+    }
+
+    Status remap_endpoint(uint8_t from, uint8_t to) noexcept override {
+        if (from == 0u || to == 0u) return Status::InvalidArg;
+        bool found = false;
+        for (Size i = 0u; i < sizeof(config_); ) {
+            const uint8_t blen = config_[i];
+            if (blen < 2u || i + blen > sizeof(config_)) return Status::Corruption;
+            if (config_[i + 1u] == 5u && blen >= 7u && config_[i + 2u] == from) {
+                config_[i + 2u] = to;
+                found = true;
+            }
+            i += blen;
+        }
+        if (!found) return Status::NotFound;
+        if (from == kEpNotify) ep_notify_ = to;
+        if (from == kEpOut) ep_out_ = to;
+        if (from == kEpIn) ep_in_ = to;
+        return Status::Ok;
+    }
+
+    /// Composite: сдвинуть ссылки Call Management и Union на base_.
+    void set_interface_base(uint8_t base) noexcept override {
+        base_ = base;
+        if (!cdc_scanned_) {
+            for (Size i = 0u; i + 2u <= sizeof(config_); ) {
+                const uint8_t blen = config_[i];
+                if (blen < 2u || i + blen > sizeof(config_)) break;
+                if (config_[i + 1u] == 0x24u && blen >= 5u) {
+                    if (config_[i + 2u] == 0x01u) {
+                        call_mgmt_off_ = i;
+                        call_mgmt_rel_ = config_[i + 4u];
+                    } else if (config_[i + 2u] == 0x06u) {
+                        union_off_ = i;
+                        union_rel0_ = config_[i + 3u];
+                        union_rel1_ = config_[i + 4u];
+                    }
+                }
+                i += blen;
+            }
+            cdc_scanned_ = true;
+        }
+        if (call_mgmt_off_ != 0u) {
+            config_[call_mgmt_off_ + 4u] = static_cast<uint8_t>(base_ + call_mgmt_rel_);
+        }
+        if (union_off_ != 0u) {
+            config_[union_off_ + 3u] = static_cast<uint8_t>(base_ + union_rel0_);
+            config_[union_off_ + 4u] = static_cast<uint8_t>(base_ + union_rel1_);
+        }
     }
 
     Status control(const Setup& s, const uint8_t* out, Size out_len,
@@ -114,7 +165,7 @@ public:
     Size flush(Hal& hal) noexcept {
         Size done = 0u;
         while (tx_count_ != 0u) {
-            const Status st = hal.ep_write(kEpIn, tx_[tx_head_], tx_len_[tx_head_]);
+            const Status st = hal.ep_write(ep_in_, tx_[tx_head_], tx_len_[tx_head_]);
             if (st != Status::Ok) break;
             tx_head_ = (tx_head_ + 1u) % kTxDepth;
             --tx_count_;
@@ -293,6 +344,17 @@ private:
     }
 
     Config cfg_{};
+    uint8_t config_[67]{};
+    uint8_t ep_notify_ = kEpNotify;
+    uint8_t ep_out_ = kEpOut;
+    uint8_t ep_in_ = kEpIn;
+    uint8_t base_ = 0u;
+    Size call_mgmt_off_ = 0u;
+    uint8_t call_mgmt_rel_ = 0u;
+    Size union_off_ = 0u;
+    uint8_t union_rel0_ = 0u;
+    uint8_t union_rel1_ = 0u;
+    bool cdc_scanned_ = false;
     bool link_up_ = true;
     uint8_t filter_ = 0u;
     uint8_t response_[128]{};
@@ -312,7 +374,7 @@ private:
     uint32_t rx_dropped_ = 0u;
     uint32_t tx_dropped_ = 0u;
 
-    static constexpr uint8_t config_[67] = {
+    static constexpr uint8_t kConfig_[67] = {
         9u, 2u, 67u, 0u, 2u, 1u, 0u, 0x80u, 50u,
         9u, 4u, 0u, 0u, 2u, 2u, 2u, 0xFFu, 0u,
         5u, 0x24u, 0x00u, 0x10u, 0x01u,

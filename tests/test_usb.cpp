@@ -517,6 +517,72 @@ void test_composite_cdc_second() {
           hal.out[1] == 0x20u && hal.out[4] == 1u && hal.out[5] == 0u);
 }
 
+void test_composite_rndis() {
+    std::puts("USB composite CDC+RNDIS:");
+    MockHal hal;
+    usb::cdc::Acm acm;
+    usb::rndis::Rndis rndis;
+    usb::Class* kids[] = {&acm, &rndis};
+    usb::Composite<3> comp(kids, 2u);
+    usb::Device dev;
+    check("CDC+RNDIS composite init", dev.init(hal, comp) == Status::Ok);
+    Size n = 0u;
+    const uint8_t* d = comp.config_descriptor(n);
+    int rctrl = -1, rdata = -1;
+    uint8_t eps[8]{};
+    Size ep_count = 0u;
+    bool dup_ep = false;
+    bool rndis_call_ok = false, rndis_union_ok = false;
+    int current = -1;
+    for (Size pos = 9u; d != nullptr && pos + 2u <= n; ) {
+        const uint8_t blen = d[pos];
+        if (blen < 2u || pos + blen > n) break;
+        const uint8_t type = d[pos + 1u];
+        if (type == 4u && blen >= 9u) {
+            current = d[pos + 2u];
+            if (d[pos + 5u] == 2u && d[pos + 6u] == 2u && d[pos + 7u] == 0xFFu) {
+                rctrl = current;
+            }
+            if (d[pos + 5u] == 0x0Au) rdata = current;
+        } else if (type == 5u && blen >= 7u) {
+            const uint8_t ep = d[pos + 2u];
+            for (Size i = 0u; i < ep_count; ++i) {
+                if (eps[i] == ep) dup_ep = true;
+            }
+            if (ep_count < sizeof(eps)) eps[ep_count++] = ep;
+        } else if (type == 0x24u && blen >= 5u && current == rctrl && rctrl >= 0) {
+            if (d[pos + 2u] == 0x01u) {
+                rndis_call_ok = d[pos + 4u] == static_cast<uint8_t>(rctrl + 1);
+            } else if (d[pos + 2u] == 0x06u) {
+                rndis_union_ok = d[pos + 3u] == static_cast<uint8_t>(rctrl) &&
+                                 d[pos + 4u] == static_cast<uint8_t>(rctrl + 1);
+            }
+        }
+        pos += blen;
+    }
+    check("RNDIS control interface relocated", rctrl == 2);
+    check("RNDIS data interface follows control", rdata == 3);
+    check("RNDIS CallManagement/Union use relocated interfaces",
+          rndis_call_ok && rndis_union_ok);
+    check("composite endpoints remapped without duplicates",
+          ep_count == 6u && !dup_ep);
+    uint8_t eth[60]{};
+    eth[0] = 0xFFu;
+    check("RNDIS flush uses remapped IN endpoint",
+          rndis.send_frame(eth, sizeof(eth)) == Status::Ok &&
+          rndis.flush(hal) == 1u && (hal.ep & 0x80u) != 0u && hal.ep != 0x82u &&
+          hal.ep != 0x81u);
+
+    usb::rndis::Rndis remap;
+    check("RNDIS direct remap IN endpoint",
+          remap.remap_endpoint(usb::rndis::Rndis::kEpIn, 0x85u) == Status::Ok &&
+          remap.send_frame(eth, sizeof(eth)) == Status::Ok && remap.flush(hal) == 1u &&
+          hal.ep == 0x85u);
+    check("RNDIS remap unknown endpoint rejected",
+          remap.remap_endpoint(0x8Fu, 0x86u) == Status::NotFound &&
+          remap.remap_endpoint(0u, 0x86u) == Status::InvalidArg);
+}
+
 void test_dfu_storage() {
     std::puts("USB DFU to flash:");
     static uint8_t mem[4096]{};
@@ -1363,6 +1429,7 @@ int main() {
     test_composite();
     test_composite_msc();
     test_composite_cdc_second();
+    test_composite_rndis();
     test_dfu_storage();
     test_cdc_transport();
     test_rndis();

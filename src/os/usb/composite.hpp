@@ -72,16 +72,35 @@ public:
     Size descriptor_length() const noexcept { return valid_ ? len_ : 0u; }
 
 private:
-    static uint8_t next_ep(uint8_t old, const bool used[256]) noexcept {
+    static uint8_t next_ep(uint8_t old, const bool used[256],
+                           const bool reserved[256]) noexcept {
         const uint8_t dir = static_cast<uint8_t>(old & 0x80u);
         for (uint8_t n = 1u; n < 16u; ++n) {
             const uint8_t ep = static_cast<uint8_t>(dir | n);
-            if (!used[ep]) return ep;
+            // Не занимаем адреса, которые встречаются в любом из детей: иначе
+            // remap_endpoint(from,to) перепишет и собственный endpoint класса.
+            if (!used[ep] && !reserved[ep]) return ep;
         }
         return 0u;
     }
 
     Status remap_endpoints() noexcept {
+        // Сначала резервируем все исходные адреса, чтобы новый адрес не совпал
+        // с endpoint'ом, который ещё не обрабатывался.
+        bool reserved[256]{};
+        for (Size i = 0u; i < count_; ++i) {
+            Size n = 0u;
+            const uint8_t* d = children_[i]->config_descriptor(n);
+            if (d == nullptr || n < 9u) return Status::InvalidArg;
+            for (Size pos = 9u; pos + 2u <= n; ) {
+                const uint8_t blen = d[pos];
+                if (blen < 2u || pos + blen > n) return Status::Corruption;
+                if (d[pos + 1u] == 5u && blen >= 7u && d[pos + 2u] != 0u) {
+                    reserved[d[pos + 2u]] = true;
+                }
+                pos += blen;
+            }
+        }
         bool used[256]{};
         for (Size i = 0u; i < count_; ++i) {
             Size n = 0u;
@@ -94,7 +113,7 @@ private:
                 if (type == 5u && blen >= 7u) {
                     const uint8_t ep = d[pos + 2u];
                     if (ep != 0u && used[ep]) {
-                        const uint8_t to = next_ep(ep, used);
+                        const uint8_t to = next_ep(ep, used, reserved);
                         if (to == 0u) return Status::NotSupported;
                         const Status st = children_[i]->remap_endpoint(ep, to);
                         if (st != Status::Ok) return Status::NotSupported;
