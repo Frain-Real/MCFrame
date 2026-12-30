@@ -82,6 +82,11 @@ enum class Reason : uint8_t {
     UnsignedImage  = 12u,  ///< подпись обязательна, но метка её не подтверждает
     BadSignature   = 13u,  ///< подпись обязательна, но проверку не прошла
     Downgrade      = 14u,  ///< версия образа старее установленной (anti-rollback)
+    /// Образ не несёт метки kImageLayoutTag текущей раскладки: он собран под
+    /// несовместимую раскладку (например, старый F4 boot 16K/meta 0x4000 либо
+    /// старое приложение без метки). Смешанные boot/app образы несовместимы,
+    /// их нужно прошивать вместе.
+    LayoutMismatch = 15u,
 };
 
 inline const char* reason_text(Reason r) noexcept {
@@ -101,9 +106,21 @@ inline const char* reason_text(Reason r) noexcept {
         case Reason::UnsignedImage:  return "unsigned-image";
         case Reason::BadSignature:   return "bad-signature";
         case Reason::Downgrade:      return "downgrade";
+        case Reason::LayoutMismatch: return "layout-mismatch";
     }
     return "?";
 }
+
+/// Есть ли в образе, лежащем по смещению offset длиной size, метка раскладки
+/// kImageLayoutTag для ожидаемой раскладки layout.
+///
+/// Метка — обычная const-структура в .rodata образа (см. boot_layout.hpp);
+/// старые образы, собранные до появления метки, её не содержат и потому
+/// отвергаются. Загрузчик использует её, чтобы не передать управление образу
+/// от несовместимой раскладки, а приложение — чтобы не работать с чужим
+/// загрузчиком (см. boot_app.cpp).
+bool image_layout_matches(ota::Storage& storage, uint32_t offset, uint32_t size,
+                          const Layout& layout) noexcept;
 
 /// Решение загрузчика: что делать и с чем.
 struct Decision {

@@ -23,6 +23,8 @@
 
 #include "../config/time_config.hpp"
 
+#include <cstring>
+
 #ifndef MCFRAME_BOOT_VERIFY_HASH
 #define MCFRAME_BOOT_VERIFY_HASH 1
 #endif
@@ -47,6 +49,52 @@
 #endif
 
 namespace embed::boot {
+
+namespace {
+
+// Ссылка на метку раскладки из сегмента данных образа: не даёт линкеру
+// выбросить kImageLayoutTag из .rodata при -Wl,--gc-sections. Именно эту
+// структуру (магия + версия + хеш геометрии) загрузчик ищет в образе слота,
+// а приложение — в образе загрузчика.
+__attribute__((used)) const LayoutTag* volatile g_image_layout_tag_anchor =
+    &kImageLayoutTag;
+
+bool tag_matches_at(const uint8_t* bytes, const Layout& layout) noexcept {
+    LayoutTag tag{};
+    std::memcpy(&tag, bytes, sizeof tag);
+    return layout_tag_matches(tag, layout);
+}
+
+} // namespace
+
+bool image_layout_matches(ota::Storage& storage, uint32_t offset, uint32_t size,
+                          const Layout& layout) noexcept {
+    // Явное обращение к закрепляющей ссылке: не даёт линкеру выбросить метку
+    // из образа (--gc-sections) даже при LTO.
+    if (g_image_layout_tag_anchor == nullptr) return false;
+    if (size < sizeof(LayoutTag)) return false;
+    if (offset > storage.capacity() || size > storage.capacity() - offset) return false;
+
+    constexpr uint32_t kStep = 64u;
+    constexpr uint32_t kWindow = kStep + sizeof(LayoutTag) - 1u;
+    uint8_t buf[kWindow]{};
+
+    uint32_t pos = 0u;
+    while (pos < size) {
+        const uint32_t left = size - pos;
+        const bool last = left <= kWindow;
+        const uint32_t len = last ? left : kWindow;
+        if (storage.read(offset + pos, buf, len) != Status::Ok) return false;
+        const uint32_t candidates =
+            last ? static_cast<uint32_t>(len - sizeof(LayoutTag) + 1u) : kStep;
+        for (uint32_t i = 0u; i < candidates; ++i) {
+            if (tag_matches_at(buf + i, layout)) return true;
+        }
+        if (last) break;
+        pos += kStep;
+    }
+    return false;
+}
 
 namespace {
 
@@ -245,9 +293,21 @@ Status Loader::evaluate(Decision& out) noexcept {
         // навсегда (а если приём выполняет приложение — то и обновить его было
         // бы нельзя).
         if (cfg_.allow_unrecorded_image) {
+            bool saw_layout_mismatch = false;
             for (uint8_t s = 0u; s < 2u; ++s) {
                 if (cfg_.layout.slot_size[s] == 0u) continue;
                 if (!validate_plausible(s)) continue;
+                // Образ без метки раскладки (старая прошивка, залитая под
+                // несовместимый загрузчик) не грузим: иначе старый F4-образ
+                // под новым загрузчиком писал бы метаданные в сектор
+                // загрузчика, а новое приложение под старым загрузчиком не
+                // нашло бы метаданные. Размер неизвестен — ищем метку по
+                // всему слоту.
+                if (!image_layout_matches(*cfg_.storage, cfg_.layout.slot_offset[s],
+                                          cfg_.layout.slot_size[s], cfg_.layout)) {
+                    saw_layout_mismatch = true;
+                    continue;
+                }
 
                 const uint32_t attempts = note_attempts(s) + 1u;
                 note(s, attempts, 0xFFu);       // 0xFF = «метки о слоте нет»
@@ -274,6 +334,13 @@ Status Loader::evaluate(Decision& out) noexcept {
                 decided_ = true;
                 last_decision_ = out;
                 last_eval_ms_ = now_ms();
+                return Status::Ok;
+            }
+            if (saw_layout_mismatch) {
+                out.action = Action::Stay;
+                out.reason = Reason::LayoutMismatch;
+                last_reason_ = out.reason;
+                ++stats_.stays;
                 return Status::Ok;
             }
         }
@@ -342,6 +409,20 @@ Status Loader::evaluate(Decision& out) noexcept {
             ++stats_.stays;
             return Status::Ok;
         }
+    }
+
+    // Метка раскладки: образ должен быть собран под ту же геометрию, что и
+    // загрузчик. Проверяем ДО учёта пробной загрузки, чтобы несовместимый
+    // (смешанный) образ не сжигал попытки и не помечался Failed.
+    if (rec.image_size != 0u && rec.image_size <= cfg_.layout.slot_size[slot] &&
+        validate_plausible(slot) &&
+        !image_layout_matches(*cfg_.storage, cfg_.layout.slot_offset[slot], rec.image_size,
+                              cfg_.layout)) {
+        out.action = Action::Stay;
+        out.reason = Reason::LayoutMismatch;
+        last_reason_ = out.reason;
+        ++stats_.stays;
+        return Status::Ok;
     }
 
     if (static_cast<ota::proto::State>(rec.state) == ota::proto::State::Activated) {

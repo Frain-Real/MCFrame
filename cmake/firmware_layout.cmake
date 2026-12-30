@@ -36,6 +36,16 @@ if(MCU_TARGET STREQUAL "stm32f4")
     # 384K слот B (секторы 7-9) + 16K meta (сектор 10) +
     # 16K meta-backup (сектор 11). Итого 800K из 1M; слот A — 0x10000.
     # Метаданные лежат в своём секторе 10; backup — в отдельном секторе 11.
+    #
+    # ВНИМАНИЕ: это НЕСОВМЕСТИМО с прежней F4-раскладкой (boot 16K, meta
+    # 0x4000, слот A 448K, слот B 0x80000). Старое приложение под новым
+    # загрузчиком писало бы метаданные в сектор 1 нового 32K-загрузчика, а
+    # новое приложение под старым загрузчиком не нашло бы метаданные в
+    # 0xC0000. Поэтому загрузчик и приложение ОБЯЗАНЫ прошиваться вместе;
+    # каждая сборка несёт в образе метку MCFRAME_FLASH_LAYOUT_VERSION (см.
+    # os/boot/boot_layout.hpp), и загрузчик/приложение отказываются работать
+    # со смешанной парой. При несовместимом изменении раскладки увеличьте
+    # MCFRAME_FLASH_LAYOUT_VERSION.
     set(_layout_boot "32K")
     set(_layout_slot "320K")
     set(_layout_slot1 "384K")
@@ -139,6 +149,12 @@ else()
 endif()
 set(MCFRAME_NVS_FLASH_SIZE "${_default_nvs}" CACHE STRING
     "Размер области NVS (0 — без внутренней NVS)")
+# Версия несовместимости раскладки образов. Вшивается в загрузчик и
+# приложение (kImageLayoutTag) и проверяется при загрузке/инициализации OTA.
+# Увеличивайте при любом изменении, из-за которого старый boot/app не может
+# работать с новым.
+set(MCFRAME_FLASH_LAYOUT_VERSION "2" CACHE STRING
+    "Версия метки раскладки образов (boot и app обязаны совпадать)")
 mcframe_bytes(_nvs_size "${MCFRAME_NVS_FLASH_SIZE}")
 if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "slot"
    AND _nvs_size GREATER 0)
@@ -153,8 +169,8 @@ if(_nvs_size GREATER _flash_total)
 endif()
 
 if(MCU_TARGET STREQUAL "stm32f4")
-    # meta — сразу за загрузчиком; NVS — следующие два 16K-сектора;
-    # слот A — с 0x10000. Метаданные больше не лежат в конце.
+    # NVS — сразу за загрузчиком (секторы 2-3); слот A — с 0x10000;
+    # метаданные — после слотов (сектор 10, 0xC0000), backup — сектор 11.
     math(EXPR _nvs_offset "${_boot_size}")
     math(EXPR _slot0_off  "${_nvs_offset} + ${_nvs_size}")
     math(EXPR _slot1_off  "${_slot0_off} + ${_slot_size}")
@@ -240,7 +256,8 @@ function(mcframe_flash_layout target)
         MCFRAME_FLASH_META_OFFSET=${_meta_off}
         MCFRAME_FLASH_META_SIZE=${_meta_size}
         MCFRAME_FLASH_META_BACKUP_OFFSET=${_meta_backup_off}
-        MCFRAME_FLASH_META_BACKUP_SIZE=${_meta_backup_size})
+        MCFRAME_FLASH_META_BACKUP_SIZE=${_meta_backup_size}
+        MCFRAME_FLASH_LAYOUT_VERSION=${MCFRAME_FLASH_LAYOUT_VERSION})
 endfunction()
 
 # ── Линкер-скрипт: у КАЖДОЙ прошивки он свой ──

@@ -133,7 +133,8 @@ void make_body(uint8_t seed) {
 }
 
 /// Положить «образ» в слот: вектор + тело, затем CRC32 всего образа.
-uint32_t place_image_in(const Layout& layout, uint8_t slot, uint8_t seed) {
+uint32_t place_image_in(const Layout& layout, uint8_t slot, uint8_t seed,
+                        const LayoutTag* tag = nullptr) {
     make_body(seed);
 
     uint8_t image[kImageSize];
@@ -147,6 +148,10 @@ uint32_t place_image_in(const Layout& layout, uint8_t slot, uint8_t seed) {
     std::memcpy(image, &sp, 4u);
     std::memcpy(image + 4u, &reset, 4u);
     std::memcpy(image + 8u, g_body, kImageBody);
+    // Метка раскладки внутри образа (как в настоящем .rodata): загрузчик
+    // отказывается грузить образ без неё или с меткой чужой версии/геометрии.
+    const LayoutTag image_tag = (tag != nullptr) ? *tag : layout_tag_for(layout);
+    std::memcpy(image + 8u, &image_tag, sizeof image_tag);
 
     F().preload(slot_addr, image, kImageSize);
     return ota::proto::image_crc(image, kImageSize);
@@ -236,6 +241,10 @@ void reset_world(const Config& cfg) {
     // отдельно (иначе счётчик из прошлого сценария выглядел бы как «устройство
     // уже пыталось грузить эту прошивку»).
     mock_platform::watchdog_model().reset();
+    // Метка раскладки в образе загрузчика: приложение сверяет её перед
+    // работой с OTA (см. fill_ota_config/confirm_self).
+    const LayoutTag boot_tag = layout_tag_for(cfg.layout);
+    F().preload(cfg.layout.boot_offset, &boot_tag, sizeof boot_tag);
     const Status st = g_store.init(&g_flash, kLayout.meta_offset);
     (void)st;
     const Status is = L().init(cfg);
@@ -862,6 +871,72 @@ void test_layout_guard() {
                        L().stats().jumps - jumps_before, 0u);
 }
 
+// ─────── 7b. Метка раскладки: смешанные boot/app несовместимы ──────────────
+//
+// F4-раскладка менялась несовместимо (boot 16K/meta 0x4000 -> boot 32K/meta
+// 0xC0000). Смешанная пара «новый загрузчик + старое приложение» стирает
+// половину загрузчика при записи метаданных, а «старый загрузчик + новое
+// приложение» оставляет OTA мёртвым. Поэтому оба образа несут метку раскладки
+// и отказываются работать с чужой.
+void test_layout_tag_migration() {
+    (void)std::puts("метка раскладки: смешанные boot/app отвергаются:");
+
+    Config cfg = make_cfg();
+    LayoutTag old_tag = layout_tag_for(kLayout);
+    old_tag.version = kLayoutTagVersion - 1u;
+
+    // 1. Старый образ (метка другой версии) под новым загрузчиком не грузится.
+    reset_world(cfg);
+    const uint32_t crc_old = place_image_in(kLayout, 0u, 41u, &old_tag);
+    put_record(0u, ota::proto::State::Verified, crc_old);
+    Decision d{};
+    check("evaluate", L().evaluate(d) == Status::Ok);
+    check("образ с чужой версией метки -> Stay/LayoutMismatch",
+          d.action == Action::Stay && d.reason == Reason::LayoutMismatch);
+    check("прыжка не было", B().jumps == 0u);
+    ota::SlotRecord rec{};
+    check("метка не испорчена (не Failed)", read_record(0u, rec) && rec.verified());
+
+    // 2. Образ без метки (прошивка старой сборки) не грузится даже как
+    //    «образ без метки» (первая прошивка).
+    const LayoutTag no_tag{};
+    reset_world(cfg);
+    (void)place_image_in(kLayout, 0u, 42u, &no_tag);
+    Decision d2{};
+    (void)L().evaluate(d2);
+    check("старый образ без метки -> Stay/LayoutMismatch",
+          d2.action == Action::Stay && d2.reason == Reason::LayoutMismatch);
+
+    // 3. Метка другой геометрии (например, прежняя F4-раскладка).
+    Layout old_layout = kLayout;
+    old_layout.boot_size = 16u * 1024u;
+    const LayoutTag old_geo = layout_tag_for(old_layout);
+    reset_world(cfg);
+    const uint32_t crc_geo = place_image_in(kLayout, 0u, 43u, &old_geo);
+    put_record(0u, ota::proto::State::Verified, crc_geo);
+    Decision d3{};
+    (void)L().evaluate(d3);
+    check("другая геометрия -> Stay/LayoutMismatch",
+          d3.action == Action::Stay && d3.reason == Reason::LayoutMismatch);
+
+    // 4. Приложение под чужим загрузчиком не включает OTA и не подтверждает
+    //    загрузку (иначе писало бы метаданные не туда).
+    reset_world(cfg);
+    F().preload(cfg.layout.boot_offset, &old_tag, sizeof old_tag);
+    simulate_running_from(1u);
+    ota::Config ocfg{};
+    check("fill_ota_config: загрузчик чужой версии -> NotSupported",
+          fill_ota_config(ocfg, cfg) == Status::NotSupported);
+    check("confirm_self: загрузчик чужой версии -> NotSupported",
+          confirm_self(cfg) == Status::NotSupported);
+
+    // 5. С меткой текущей раскладки всё работает.
+    reset_world(cfg);
+    simulate_running_from(1u);
+    check("fill_ota_config: совпадающая метка -> Ok",
+          fill_ota_config(ocfg, cfg) == Status::Ok);
+}
+
 
 // Ключи для проверки подписи в загрузчике. Первый — тестовый ключ сборки
 // mock (совпадает с MCFRAME_OTA_PUBLIC_KEY_HEX по умолчанию в boot.cpp),
@@ -1205,6 +1280,7 @@ int main() {
     test_window_and_hash();
     test_unrecorded_image();
     test_layout_guard();
+    test_layout_tag_migration();
     test_signature_policy();
     test_meta_backup_fallback();
     test_signature_wiring();
