@@ -2,6 +2,7 @@
 #include "os/shell/shell.hpp"
 #include "board.hpp"
 #include "shell_c3.hpp"
+#include "ota_https.hpp"
 #include "wifi_credentials_c3.hpp"
 #include "boards/esp32c3/provisioning.hpp"
 #include "esp_system.h"
@@ -10,8 +11,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <cstring>
-
-extern "C" bool mcframe_c3_ota_https(const char* url);
 
 namespace embed::shell {
 namespace {
@@ -57,6 +56,57 @@ struct ScanShared {
 
 ScanShared g_scan;
 bool g_drop_lf = false;
+
+constexpr Size kOtaUrlMax = 256u;
+constexpr Size kOtaErrorMax = 96u;
+constexpr uint32_t kOtaTaskStack = 8192u;
+
+enum class OtaState : uint8_t { Idle, Running, Done, Failed };
+
+struct OtaShared {
+    char url[kOtaUrlMax]{};
+    char error[kOtaErrorMax]{};
+    volatile uint32_t read_bytes = 0u;
+    volatile uint32_t total_bytes = 0u;
+    volatile OtaState state = OtaState::Idle;
+    TaskHandle_t task = nullptr;
+    StaticTask_t task_storage{};
+    StackType_t stack[kOtaTaskStack]{};
+};
+
+OtaShared g_ota;
+
+void ota_progress_cb(void* ctx, uint32_t read_bytes, uint32_t total_bytes) noexcept {
+    auto* ota = static_cast<OtaShared*>(ctx);
+    ota->read_bytes = read_bytes;
+    ota->total_bytes = total_bytes;
+}
+
+void ota_error_cb(void* ctx, const char* message) noexcept {
+    if (message == nullptr) message = "unknown error";
+    auto* ota = static_cast<OtaShared*>(ctx);
+    Size i = 0u;
+    for (; i + 1u < kOtaErrorMax && message[i] != '\0'; ++i) ota->error[i] = message[i];
+    ota->error[i] = '\0';
+}
+
+// OTA идёт в отдельной задаче, поэтому shell-задача продолжает обрабатывать
+// ввод и кормить TWDT даже во время долгой загрузки. Сама OTA-задача в TWDT
+// не подписывается: её сетевые вызовы бывают дольше тайм-аута watchdog.
+void ota_worker(void* /*ctx*/) noexcept {
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const bool ok = mcframe_c3_ota_https(g_ota.url, &ota_progress_cb, &ota_error_cb, &g_ota);
+        __sync_synchronize();
+        if (!ok) {
+            g_ota.state = OtaState::Failed;
+            continue;
+        }
+        g_ota.state = OtaState::Done;
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        esp_restart();
+    }
+}
 
 constexpr uint32_t kProvisionDefaultSeconds = 120u;
 constexpr uint32_t kProvisionMaxSeconds = 600u;
@@ -506,8 +556,31 @@ void cmd_power(Console& c, const char*) noexcept {
 
 void cmd_ota(Console& c, const char* args) noexcept {
     if (args == nullptr || *args == '\0') { c.write("usage: ota <https-url>\n"); return; }
-    c.write("ota: starting TLS download...\n");
-    if (!mcframe_c3_ota_https(args)) c.write("ota: failed\n");
+    if (!starts_with(args, "https://")) { c.write("ota: url must start with https://\n"); return; }
+    const Size len = std::strlen(args);
+    if (len >= kOtaUrlMax) { c.write("ota: url too long\n"); return; }
+    const OtaState st = g_ota.state;
+    if (st == OtaState::Running || st == OtaState::Done) {
+        c.write("ota: already in progress\n");
+        return;
+    }
+    std::memcpy(g_ota.url, args, len + 1u);
+    g_ota.read_bytes = 0u;
+    g_ota.total_bytes = 0u;
+    g_ota.error[0] = '\0';
+    __sync_synchronize();
+    g_ota.state = OtaState::Running;
+    if (g_ota.task == nullptr) {
+        g_ota.task = xTaskCreateStatic(ota_worker, "ota", kOtaTaskStack, nullptr, 3u,
+                                       g_ota.stack, &g_ota.task_storage);
+        if (g_ota.task == nullptr) {
+            g_ota.state = OtaState::Idle;
+            c.write("ota: cannot create task\n");
+            return;
+        }
+    }
+    (void)xTaskNotifyGive(g_ota.task);
+    c.write("ota: started in background, progress below\n");
 }
 
 const Command kBuiltins[] = {
@@ -554,6 +627,55 @@ void set_init_status(Status wifi, Status ble) noexcept {
 
 Status wifi_init_status() noexcept { return g_wifi_init; }
 Status ble_init_status() noexcept { return g_ble_init; }
+
+void ota_poll(Console& c) noexcept {
+    static OtaState reported = OtaState::Idle;
+    static uint32_t reported_pct = 0u;
+    static uint32_t reported_bytes = 0u;
+    const OtaState st = g_ota.state;
+    if (st == OtaState::Running) {
+        if (reported != OtaState::Running) {
+            reported = OtaState::Running;
+            reported_pct = 0u;
+            reported_bytes = 0u;
+        }
+        const uint32_t read = g_ota.read_bytes;
+        const uint32_t total = g_ota.total_bytes;
+        if (total > 0u) {
+            uint32_t pct = static_cast<uint32_t>((static_cast<uint64_t>(read) * 100u) / total);
+            if (pct > 100u) pct = 100u;
+            if (pct >= reported_pct + 10u || (pct == 100u && reported_pct != 100u)) {
+                c.write("ota: ");
+                c.write_u32(pct);
+                c.write("% (");
+                c.write_u32(read >> 10);
+                c.write("/");
+                c.write_u32(total >> 10);
+                c.write(" KiB)\n");
+                reported_pct = pct;
+            }
+        } else if (read >= reported_bytes + 65536u) {
+            c.write("ota: ");
+            c.write_u32(read >> 10);
+            c.write(" KiB downloaded\n");
+            reported_bytes = read;
+        }
+        return;
+    }
+    if (st == reported) return;
+    reported = st;
+    if (st == OtaState::Failed) {
+        __sync_synchronize();
+        c.write("ota: failed");
+        if (g_ota.error[0] != '\0') {
+            c.write(": ");
+            c.write(g_ota.error);
+        }
+        c.write("\n");
+    } else if (st == OtaState::Done) {
+        c.write("ota: image written; restarting...\n");
+    }
+}
 
 bool drop_lf_after_cr(char c) noexcept {
     if (!g_drop_lf) return false;

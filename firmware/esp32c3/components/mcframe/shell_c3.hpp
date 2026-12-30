@@ -16,6 +16,8 @@ Status wifi_init_status() noexcept;
 Status ble_init_status() noexcept;
 
 void wifi_scan_poll(Console& console) noexcept;
+/// Напечатать прогресс/ошибку фоновой OTA-задачи из shell-цикла.
+void ota_poll(Console& console) noexcept;
 bool drop_lf_after_cr(char c) noexcept;
 
 /// Окно BLE-провижининга: открывается только явной командой `ble prov`,

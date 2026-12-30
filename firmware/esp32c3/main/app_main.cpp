@@ -285,6 +285,7 @@ void shell_task(void* /*ctx*/) noexcept {
             if (!embed::shell::drop_lf_after_cr(c)) g_shell.feed(c);
         }
         embed::shell::wifi_scan_poll(g_shell);
+        embed::shell::ota_poll(g_shell);
         const uint32_t now_ms = uptime_ms();
         if (embed::shell::provisioning_expire(now_ms)) {
             ESP_LOGW(kTag, "BLE provisioning window expired");
