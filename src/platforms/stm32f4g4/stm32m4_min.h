@@ -362,7 +362,13 @@ constexpr uint32_t RTC_ISR_WUTF  = RTC_WUTF;
 constexpr uint32_t RTC_ISR_WUTWF = RTC_ICSR_WUTWF;
 #endif
 constexpr uint32_t RTC_WKUP_IRQn = 3u;
+#if defined(MCFRAME_SOC_STM32G4)
+// G4: RTC wakeup -> EXTI line 20 (RM0440, EXTI_IMR1_IM20).
+constexpr uint32_t RTC_WAKEUP_EXTI_LINE = 20u;
+#else
+// F4: RTC wakeup -> EXTI line 22 (RM0090).
 constexpr uint32_t RTC_WAKEUP_EXTI_LINE = 22u;
+#endif
 constexpr uint32_t RCC_CSR_IWDGRSTF = 1u << 29;
 constexpr uint32_t RCC_CSR_SFTRSTF  = 1u << 28;
 constexpr uint32_t RCC_CSR_PORRSTF  = 1u << 27;

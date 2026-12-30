@@ -41,6 +41,7 @@ void fakeWfi() noexcept {
         (g_rtc.wucksel() == RTC_CR_WUCKSEL_CK_SPRE);
     g_core.wake_irq_enabled_at_wfi = g_nvic.enabled(RTC_WKUP_IRQn);
     g_core.wake_exti_enabled_at_wfi = g_exti.enabled(RTC_WAKEUP_EXTI_LINE);
+    g_core.wake_exti_rising_at_wfi = g_exti.rising(RTC_WAKEUP_EXTI_LINE);
     g_core.pwr_lpms_at_wfi = g_pwr.cr1() & PWR_CR1_LPMS;
     g_core.pwr_db_in_stop_at_wfi = (g_pwr.cr1() & PWR_CR_DBP) != 0u;
     g_core.rtc_apb_clock_at_wfi =
@@ -53,7 +54,7 @@ void fakeWfi() noexcept {
     if (g_core.wake_without_rtc) {
         // Постороннее прерывание вывело ядро из STOP до срабатывания RTC.
     } else if (g_core.wake_timer_configured_at_wfi && g_core.wake_irq_enabled_at_wfi &&
-        g_core.wake_exti_enabled_at_wfi) {
+        g_core.wake_exti_enabled_at_wfi && g_core.wake_exti_rising_at_wfi) {
         g_rtc.fire_wakeup();
         g_exti.raise(RTC_WAKEUP_EXTI_LINE);
         g_nvic.raise(RTC_WKUP_IRQn);
@@ -115,13 +116,20 @@ static void test_g4_wakeup_source() noexcept {
     EXPECT(g_core.pwr_db_in_stop_at_wfi, "G4 DBP set in PWR_CR1");
     EXPECT(g_core.rtc_apb_clock_at_wfi, "G4 RTCAPBEN set before RTC access");
     EXPECT(g_core.wake_irq_enabled_at_wfi, "G4 RTC_WKUP IRQ enabled");
-    EXPECT(g_core.wake_exti_enabled_at_wfi, "G4 EXTI22 unmasked");
+    EXPECT(g_core.wake_exti_enabled_at_wfi, "G4 EXTI20 unmasked");
+    EXPECT(g_core.wake_exti_rising_at_wfi,
+           "G4 EXTI20 rising edge enabled (RTSR) before STOP");
+    EXPECT(RTC_WAKEUP_EXTI_LINE == 20u, "G4 RTC wakeup uses EXTI line 20");
     EXPECT(g_system_init_calls == 0u, "G4 SystemInit not called after STOP");
     EXPECT(g_scb.vtor() == 0x08020000u, "G4 SCB->VTOR preserved across STOP");
     EXPECT(g_rtc.wutf() == 0u, "G4 RTC SR.WUTF cleared after STOP");
     EXPECT(!g_nvic.pending(RTC_WKUP_IRQn), "G4 RTC_WKUP pending cleared after STOP");
     EXPECT((g_rtc.cr() & (RTC_CR_WUTE | RTC_CR_WUTIE)) == 0u,
            "G4 wakeup timer disabled after STOP");
+    EXPECT(!g_exti.rising(RTC_WAKEUP_EXTI_LINE),
+           "G4 EXTI20 rising edge disabled after STOP");
+    EXPECT(!g_exti.enabled(RTC_WAKEUP_EXTI_LINE), "G4 EXTI20 masked after STOP");
+    EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE), "G4 EXTI20 pending cleared after STOP");
     EXPECT(!g_rtc.unlocked(), "G4 RTC write protection restored");
 }
 
@@ -208,8 +216,9 @@ static void test_g4_rounding_and_non_rtc() noexcept {
     slept = embed::platform::power_deep_sleep(5000u);
     EXPECT(slept == 0u, "G4 non-RTC wakeup reports 0 elapsed time");
     EXPECT(!g_nvic.enabled(RTC_WKUP_IRQn), "G4 non-RTC path disables IRQ");
-    EXPECT(!g_exti.enabled(RTC_WAKEUP_EXTI_LINE), "G4 non-RTC path masks EXTI22");
-    EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE), "G4 non-RTC path clears EXTI22");
+    EXPECT(!g_exti.enabled(RTC_WAKEUP_EXTI_LINE), "G4 non-RTC path masks EXTI20");
+    EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE), "G4 non-RTC path clears EXTI20");
+    EXPECT(!g_exti.rising(RTC_WAKEUP_EXTI_LINE), "G4 non-RTC path clears EXTI20 RTSR");
     EXPECT(g_rtc.wutf() == 0u, "G4 non-RTC path clears WUTF");
     EXPECT((g_rtc.cr() & (RTC_CR_WUTE | RTC_CR_WUTIE)) == 0u,
            "G4 non-RTC path disables wakeup timer");
@@ -261,7 +270,7 @@ static void test_g4_rtc_wakeup_handler_and_vectors() noexcept {
     RTC_WKUP_IRQHandler();
     EXPECT(g_rtc.wutf() == 0u, "G4 RTC_WKUP handler clears SR.WUTF");
     EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE),
-           "G4 RTC_WKUP handler clears EXTI22 pending");
+           "G4 RTC_WKUP handler clears EXTI20 pending");
 
     const std::string self = __FILE__;
     const std::size_t slash = self.find_last_of('/');

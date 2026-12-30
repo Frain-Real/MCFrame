@@ -120,10 +120,12 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     RTC->CR |= RTC_CR_WUTE | RTC_CR_WUTIE;
     RTC->WPR = 0xFFu;
 
-    // RTC wakeup приходит на EXTI line 22 и должен быть разрешён в NVIC.
+    // RTC wakeup приходит на EXTI line 22 (F4) / 20 (G4) по восходящему
+    // фронту (RTSR) и должен быть разрешён в NVIC.
     g_rtc_wakeup_irq = false;
     EXTI->PR = (1u << RTC_WAKEUP_EXTI_LINE);
     NVIC->ICPR[0] = (1u << RTC_WKUP_IRQn);
+    EXTI->RTSR |= (1u << RTC_WAKEUP_EXTI_LINE);
     EXTI->IMR |= (1u << RTC_WAKEUP_EXTI_LINE);
     NVIC->ISER[0] = (1u << RTC_WKUP_IRQn);
 
@@ -146,6 +148,7 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     if (!restore_clock(clock)) SystemCoreClock = 16000000u;
 
     EXTI->IMR &= ~(1u << RTC_WAKEUP_EXTI_LINE);
+    EXTI->RTSR &= ~(1u << RTC_WAKEUP_EXTI_LINE);
     EXTI->PR = (1u << RTC_WAKEUP_EXTI_LINE);
     NVIC->ICER[0] = (1u << RTC_WKUP_IRQn);
     NVIC->ICPR[0] = (1u << RTC_WKUP_IRQn);

@@ -25,7 +25,11 @@ constexpr uint32_t RTC_ISR_RSF             = RTC_ICSR_RSF;
 constexpr uint32_t RTC_ISR_WUTWF           = RTC_ICSR_WUTWF;
 #endif
 constexpr uint32_t RTC_WKUP_IRQn           = 3u;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RTC_WAKEUP_EXTI_LINE    = 20u;
+#else
 constexpr uint32_t RTC_WAKEUP_EXTI_LINE    = 22u;
+#endif
 
 #if defined(MCFRAME_SOC_STM32G4)
 constexpr uint32_t RCC_CR_HSION   = 1u << 8;
@@ -479,6 +483,7 @@ public:
     }
     bool enabled(uint32_t line) const noexcept { return (val_[kImr] & (1u << line)) != 0u; }
     bool pending(uint32_t line) const noexcept { return (val_[kPr] & (1u << line)) != 0u; }
+    bool rising(uint32_t line) const noexcept { return (val_[kRtsr] & (1u << line)) != 0u; }
     void raise(uint32_t line) noexcept { val_[kPr] |= (1u << line); }
     Regs regs;
 private:
@@ -591,6 +596,7 @@ struct CoreModel {
     bool wake_timer_configured_at_wfi = false;
     bool wake_irq_enabled_at_wfi = false;
     bool wake_exti_enabled_at_wfi = false;
+    bool wake_exti_rising_at_wfi = false;
     bool wake_without_rtc = false;
     uint32_t wucksel_at_wfi = 0u;
     uint32_t wutr_at_wfi = 0u;
@@ -604,6 +610,7 @@ struct CoreModel {
         wake_timer_configured_at_wfi = false;
         wake_irq_enabled_at_wfi = false;
         wake_exti_enabled_at_wfi = false;
+        wake_exti_rising_at_wfi = false;
         wake_without_rtc = false;
         wucksel_at_wfi = wutr_at_wfi = 0u;
         pwr_lpms_at_wfi = 0u;

@@ -40,6 +40,7 @@ void fakeWfi() noexcept {
         (g_rtc.wucksel() == RTC_CR_WUCKSEL_CK_SPRE);
     g_core.wake_irq_enabled_at_wfi = g_nvic.enabled(RTC_WKUP_IRQn);
     g_core.wake_exti_enabled_at_wfi = g_exti.enabled(RTC_WAKEUP_EXTI_LINE);
+    g_core.wake_exti_rising_at_wfi = g_exti.rising(RTC_WAKEUP_EXTI_LINE);
     // STOP переводит ядро на HSI и сбрасывает PLL/HSE.
     g_rcc.regs.CR = RCC_CR_HSION;
     g_rcc.regs.CFGR = 0u;
@@ -48,7 +49,7 @@ void fakeWfi() noexcept {
     if (g_core.wake_without_rtc) {
         // Постороннее прерывание вывело ядро из STOP до срабатывания RTC.
     } else if (g_core.wake_timer_configured_at_wfi && g_core.wake_irq_enabled_at_wfi &&
-        g_core.wake_exti_enabled_at_wfi) {
+        g_core.wake_exti_enabled_at_wfi && g_core.wake_exti_rising_at_wfi) {
         g_rtc.fire_wakeup();
         g_exti.raise(RTC_WAKEUP_EXTI_LINE);
         g_nvic.raise(RTC_WKUP_IRQn);
@@ -111,6 +112,9 @@ static void test_wakeup_source_1hz() noexcept {
            "NVIC RTC_WKUP IRQ enabled before STOP");
     EXPECT(g_core.wake_exti_enabled_at_wfi,
            "EXTI line 22 unmasked before STOP");
+    EXPECT(g_core.wake_exti_rising_at_wfi,
+           "EXTI line 22 rising edge enabled (RTSR) before STOP");
+    EXPECT(RTC_WAKEUP_EXTI_LINE == 22u, "F4 RTC wakeup uses EXTI line 22");
     EXPECT(g_system_init_calls == 0u, "SystemInit not called after STOP");
     EXPECT(g_scb.vtor() == 0x08020000u, "SCB->VTOR preserved across STOP");
 
@@ -121,6 +125,8 @@ static void test_wakeup_source_1hz() noexcept {
            "EXTI line 22 masked after STOP");
     EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE),
            "EXTI wakeup flag cleared after STOP");
+    EXPECT(!g_exti.rising(RTC_WAKEUP_EXTI_LINE),
+           "EXTI line 22 rising edge disabled after STOP");
     EXPECT((g_rtc.cr() & (RTC_CR_WUTE | RTC_CR_WUTIE)) == 0u,
            "RTC wakeup timer disabled after STOP");
     EXPECT((g_rtc.isr() & RTC_ISR_WUTF) == 0u,
@@ -276,6 +282,7 @@ static void test_non_rtc_wakeup() noexcept {
     EXPECT(!g_nvic.enabled(RTC_WKUP_IRQn), "non-RTC path disables RTC_WKUP IRQ");
     EXPECT(!g_exti.enabled(RTC_WAKEUP_EXTI_LINE), "non-RTC path masks EXTI22");
     EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE), "non-RTC path clears EXTI22");
+    EXPECT(!g_exti.rising(RTC_WAKEUP_EXTI_LINE), "non-RTC path clears EXTI22 RTSR");
     EXPECT((g_rtc.cr() & (RTC_CR_WUTE | RTC_CR_WUTIE)) == 0u,
            "non-RTC path disables wakeup timer");
     EXPECT((g_rtc.isr() & RTC_ISR_WUTF) == 0u, "non-RTC path clears WUTF");

@@ -117,6 +117,7 @@ static_assert(offsetof(RNG_TypeDef, SR) == 0x04, "G4 RNG SR");
 static_assert(offsetof(RNG_TypeDef, DR) == 0x08, "G4 RNG DR");
 static_assert(RCC_AHB2ENR_RNGEN == (1u << 26), "G4 RNGEN bit 26");
 static_assert(RNG_CR_RNGEN == (1u << 2), "RNG RNGEN bit 2");
+static_assert(RTC_WAKEUP_EXTI_LINE == 20u, "G4 RTC wakeup EXTI line 20");
 #else
 static_assert(offsetof(SCB_Type, VTOR) == 0x08, "SCB VTOR");
 static_assert(offsetof(RTC_TypeDef, TR) == 0x00, "RTC TR");
@@ -162,6 +163,7 @@ static_assert(offsetof(RNG_TypeDef, CR) == 0x00, "F4 RNG CR");
 static_assert(offsetof(RNG_TypeDef, SR) == 0x04, "F4 RNG SR");
 static_assert(offsetof(RNG_TypeDef, DR) == 0x08, "F4 RNG DR");
 static_assert(RCC_AHB2ENR_RNGEN == (1u << 6), "F4 RNGEN bit 6");
+static_assert(RTC_WAKEUP_EXTI_LINE == 22u, "F4 RTC wakeup EXTI line 22");
 #endif
 
 int main() {
