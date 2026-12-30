@@ -126,6 +126,30 @@ class mutex {
         boosted_ = false;
     }
 
+    /// Пересчитать PI-подъём владельца по оставшимся ожидающим.
+    /// Ушедший по таймауту/ошибке ожидающий не должен удерживать чужой
+    /// приоритет завышенным: если других желающих с более высоким
+    /// приоритетом нет — возвращаем владельцу исходный приоритет.
+    void refresh_owner_priority() noexcept {
+        if (!boosted_) return;
+        if (owner_ == nullptr) {
+            boosted_ = false;
+            return;
+        }
+        uint32_t target = saved_owner_priority_;
+        if (!waiters_.empty()) {
+            TaskHandler top = waiters_.front();
+            if (top != nullptr && top->priority() < target) {
+                target = top->priority();
+            }
+        }
+        if (target == saved_owner_priority_) {
+            restore_owner_priority();
+            return;
+        }
+        (void)sched_api::set_effective_priority(owner_, target);
+    }
+
 public:
     explicit mutex(bool recursive = false,
                    uint32_t ceiling = kNoCeiling) noexcept
@@ -156,22 +180,32 @@ public:
                 return Status::Ok;
             }
 
-            // Владелец — другая задача. Поднимаем его приоритет ДО сна:
-            // иначе он может быть вытеснен и мы не дождёмся никогда.
-            boost_owner(self);
-
             uint32_t remaining = 0u;
             if (deadline != 0u) {
                 const uint64_t now = sched_api::now_ticks();
-                if (now >= deadline) return Status::Timeout;
+                if (now >= deadline) {
+                    // Срок истёк ещё до постановки в очередь — подъём
+                    // приоритета владельца не применяем.
+                    refresh_owner_priority();
+                    return Status::Timeout;
+                }
                 const uint64_t left = deadline - now;
                 remaining = (left > 0xFFFFFFFFu)
                     ? 0xFFFFFFFFu
                     : static_cast<uint32_t>(left);
             }
 
+            // Владелец — другая задача. Поднимаем его приоритет ДО сна:
+            // иначе он может быть вытеснен и мы не дождёмся никогда.
+            boost_owner(self);
+
             const Status st = sched_api::block_on_locked(l, waiters_, this, remaining);
-            if (st != Status::Ok) return st;
+            if (st != Status::Ok) {
+                // Таймаут/Fault/AlreadyExists: ожидающий уже снят с очереди
+                // (или не вставал в неё), поэтому откатываем лишний boost.
+                refresh_owner_priority();
+                return st;
+            }
         }
     }
 
