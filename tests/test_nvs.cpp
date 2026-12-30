@@ -406,6 +406,101 @@ int main() {
         acl.deinit();
     }
 
+    // ── Шифрование: ротация ключа (перешифрование и отказ старому ключу) ──
+    {
+        static uint8_t rot_data[2u * kBank]{};
+        ota::MemoryStorage rot_mem;
+        rot_mem.attach(rot_data, sizeof(rot_data), false);
+        uint8_t old_key[32]{};
+        uint8_t new_key[32]{};
+        for (uint32_t i = 0u; i < 32u; ++i) {
+            old_key[i] = static_cast<uint8_t>(0x60u + i);
+            new_key[i] = static_cast<uint8_t>(0x90u + i);
+        }
+        nvs::AesCtrHmac old_cipher(old_key);
+        nvs::AesCtrHmac new_cipher(new_key);
+        nvs::Config old_cfg{&rot_mem, kBank};
+        old_cfg.cipher = &old_cipher;
+        nvs::Config new_cfg{&rot_mem, kBank};
+        new_cfg.cipher = &new_cipher;
+
+        const char* old_token = "OLD-TOKEN";
+        const char* new_token = "NEW-TOKEN";
+        const char* old_blob = "OLD-BLOB-DATA";
+        const char* new_blob = "NEW-BLOB-DATA";
+        char rb[64]{};
+        Size rlen = 0u;
+
+        nvs::Store old_store;
+        check("rotate old init", old_store.init(old_cfg) == Status::Ok);
+        check("rotate old token set",
+              old_store.set("token", old_token, std::strlen(old_token)) == Status::Ok);
+        check("rotate old blob set",
+              old_store.set("blob", old_blob, std::strlen(old_blob)) == Status::Ok);
+        old_store.deinit();
+
+        // Новый ключ не должен принимать старые записи как валидные.
+        nvs::Store new_store;
+        check("rotate new init", new_store.init(new_cfg) == Status::Ok);
+        check("rotate old token rejected with new key",
+              new_store.get("token", rb, sizeof(rb), rlen) == Status::Corruption);
+        check("rotate old blob rejected with new key",
+              new_store.get("blob", rb, sizeof(rb), rlen) == Status::Corruption);
+        check("rotate new token set",
+              new_store.set("token", new_token, std::strlen(new_token)) == Status::Ok);
+        check("rotate new blob set",
+              new_store.set("blob", new_blob, std::strlen(new_blob)) == Status::Ok);
+        check("rotate new token value",
+              new_store.get("token", rb, sizeof(rb), rlen) == Status::Ok &&
+              rlen == std::strlen(new_token) &&
+              std::memcmp(rb, new_token, rlen) == 0);
+        check("rotate new blob value",
+              new_store.get("blob", rb, sizeof(rb), rlen) == Status::Ok &&
+              rlen == std::strlen(new_blob) &&
+              std::memcmp(rb, new_blob, rlen) == 0);
+        new_store.deinit();
+
+        // Старый ключ не должен читать перешифрованные записи.
+        nvs::Store old_again;
+        check("rotate old init again", old_again.init(old_cfg) == Status::Ok);
+        check("rotate old key rejects new token",
+              old_again.get("token", rb, sizeof(rb), rlen) == Status::Corruption);
+        check("rotate old key rejects new blob",
+              old_again.get("blob", rb, sizeof(rb), rlen) == Status::Corruption);
+        old_again.deinit();
+
+        // Компакция после ротации сохраняет записи под новым ключом.
+        nvs::Store rot_compact;
+        check("rotate compact init", rot_compact.init(new_cfg) == Status::Ok);
+        bool rot_written = true;
+        for (uint32_t i = 0u; i < 200u && rot_compact.bank_seq() == 1u; ++i) {
+            if (rot_compact.set("token", new_token, std::strlen(new_token)) != Status::Ok) {
+                rot_written = false;
+                break;
+            }
+        }
+        check("rotate compact written", rot_written);
+        check("rotate compact happened", rot_compact.bank_seq() > 1u);
+        check("rotate compact token value",
+              rot_compact.get("token", rb, sizeof(rb), rlen) == Status::Ok &&
+              rlen == std::strlen(new_token) &&
+              std::memcmp(rb, new_token, rlen) == 0);
+        check("rotate compact blob value",
+              rot_compact.get("blob", rb, sizeof(rb), rlen) == Status::Ok &&
+              rlen == std::strlen(new_blob) &&
+              std::memcmp(rb, new_blob, rlen) == 0);
+        check("rotate compact plaintext absent",
+              !contains_bytes(rot_data, sizeof(rot_data), new_token) &&
+              !contains_bytes(rot_data, sizeof(rot_data), new_blob));
+        rot_compact.deinit();
+
+        nvs::Store rot_old_after;
+        check("rotate old after compact init", rot_old_after.init(old_cfg) == Status::Ok);
+        check("rotate old key rejected after compact",
+              rot_old_after.get("token", rb, sizeof(rb), rlen) == Status::Corruption);
+        rot_old_after.deinit();
+    }
+
     // ── InternalFlashStorage: тот же путь, что у board::nvs() ──
     {
         ota::InternalFlashStorage intflash(120u * 1024u, 8u * 1024u);
