@@ -15,6 +15,11 @@ struct BleConfig {
     uint16_t    mtu  = 247u;
     BleSecurity security = BleSecurity::JustWorks;
     bool        bonding = true;
+    /// Реклама сразу после синхронизации стека. Для провижининга можно
+    /// выключить и открывать рекламу только на время окна.
+    bool        auto_advertise = true;
+    /// Постоянный passkey для Mitm (1..999999); 0 — случайный на пару.
+    uint32_t    passkey = 0u;
 };
 
 struct BleAddr {
@@ -69,7 +74,7 @@ using BleWriteCallback = void (*)(void* ctx, uint16_t attr_handle,
 
 struct BleEvent {
     enum class Kind : uint8_t { Connected, Disconnected, NotificationSent,
-                                ScanDone, Secured, Error } kind = Kind::Error;
+                                ScanDone, Secured, Passkey, Error } kind = Kind::Error;
     uint16_t conn_handle = 0u;
     int32_t  code = 0;
 };
@@ -93,6 +98,16 @@ public:
     virtual Status set_role(BleRole role) noexcept { (void)role; return Status::NotSupported; }
     virtual Status advertise(const BleAdvData& adv) noexcept = 0;
     virtual Status stop_advertise() noexcept = 0;
+    /// Открыть/закрыть окно провижининга. При закрытии реализация обязана
+    /// прекратить рекламу и отклонять записи данных провижининга.
+    virtual Status set_provisioning(bool enabled) noexcept {
+        (void)enabled; return Status::NotSupported;
+    }
+    virtual bool provisioning_enabled() const noexcept { return false; }
+    /// Идёт ли сейчас реклама BLE (для диагностики провижининга).
+    virtual bool advertising() const noexcept { return false; }
+    /// Человекочитаемый статус последней попытки провижининга.
+    virtual const char* provisioning_status() const noexcept { return ""; }
     virtual Status add_service(const BleUuid& uuid) noexcept = 0;
     virtual Status add_gatt_service(const BleGattService& svc) noexcept {
         (void)svc; return Status::NotSupported;

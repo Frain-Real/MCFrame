@@ -1,10 +1,13 @@
 #include "board.hpp"
+#include "boards/esp32c3/provisioning.hpp"
+#include "boards/esp32c3/wifi_ap.hpp"
 #include "hal/SpiDevice.hpp"
 #include "hal/mock/mock_hal.hpp"
 #include "os/kernel/kernel_api.hpp"
 #include "arch/armv7m/frame.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <type_traits>
 
 namespace {
@@ -251,6 +254,88 @@ void test_board_and_kernel() {
     check("kernel event flags", ef.value() == 0u);
 }
 
+void test_provisioning_window() {
+    (void)std::puts("provisioning window:");
+    using embed::Status;
+    using Window = embed::esp32c3::ProvisionWindow;
+    using Reason = Window::CloseReason;
+
+    Window w;
+    check("window starts closed", !w.is_open() && w.last_close() == Reason::None);
+    check("zero duration rejected", w.open(0u, 0u) == Status::InvalidArg && !w.is_open());
+    check("oversized window rejected",
+          w.open(0u, Window::kMaxWindowMs + 1u) == Status::InvalidArg);
+
+    check("open 5s", w.open(1000u, 5000u) == Status::Ok && w.is_open());
+    check("remaining counts down", w.remaining_ms(3000u) == 3000u);
+    check("remaining at deadline is zero", w.remaining_ms(6000u) == 0u);
+    check("active before deadline", w.active(5999u) && w.is_open());
+    check("expires at deadline", w.expire(6000u));
+    check("expired state", !w.is_open() && w.last_close() == Reason::Expired);
+    check("closed window has no remaining time", w.remaining_ms(4000u) == 0u);
+    check("expire is idempotent", !w.expire(7000u) && !w.active(7000u));
+
+    check("reopen", w.open(10000u, 1000u) == Status::Ok);
+    check("applied closes window", w.on_applied());
+    check("applied state", !w.is_open() && w.last_close() == Reason::Applied);
+    check("applied cannot repeat", !w.on_applied() && !w.close());
+
+    check("reopen for explicit close", w.open(20000u, 1000u) == Status::Ok);
+    check("close returns true", w.close());
+    check("closed state", !w.is_open() && w.last_close() == Reason::Closed);
+    check("close cannot repeat", !w.close());
+
+    // Переполнение 32-битного счётчика миллисекунд.
+    check("open near wrap", w.open(0xFFFFFF00u, 1000u) == Status::Ok);
+    check("active after wrap", w.active(0x000002E7u) && w.is_open());
+    check("expires after wrap", w.expire(0x000002E8u) && !w.is_open());
+}
+
+void test_wifi_ap_policy() {
+    using namespace embed::esp32c3;
+    check("ssid 1..32 accepted",
+          wifi_valid_ssid("home", 4u) && wifi_valid_ssid("abcdefghijklmnopqrstuvwxyz012345", 32u));
+    check("ssid rejects empty/33/control",
+          !wifi_valid_ssid("", 0u) && !wifi_valid_ssid("abcdefghijklmnopqrstuvwxyz0123456", 33u) &&
+          !wifi_valid_ssid("bad\nname", 8u));
+    check("wpa2 rejects short password",
+          !wifi_valid_wpa2_password("1234567", 7u) && wifi_valid_wpa2_password("12345678", 8u));
+    check("wpa2 rejects >64/null bytes",
+          !wifi_valid_wpa2_password("a", 65u) &&
+          !wifi_valid_wpa2_password("1234567\0", 8u));
+    check("wpa2 64-char requires hex",
+          wifi_valid_wpa2_password(
+              "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 64u) &&
+          !wifi_valid_wpa2_password(
+              "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", 64u));
+
+    char pw[kApPasswordLength + 1u]{};
+    derive_ap_password(pw, 0x0123456789ABCDEFull);
+    check("generated AP password is 12 chars, WPA2-valid",
+          std::strlen(pw) == kApPasswordLength &&
+          wifi_valid_wpa2_password(pw, std::strlen(pw)));
+    char pw2[kApPasswordLength + 1u]{};
+    derive_ap_password(pw2, 0x0123456789ABCDEFull);
+    char pw3[kApPasswordLength + 1u]{};
+    derive_ap_password(pw3, 0xFEDCBA9876543210ull);
+    check("generated AP password deterministic and entropy-dependent",
+          std::strcmp(pw, pw2) == 0 && std::strcmp(pw, pw3) != 0);
+    check("generated alphabet avoids ambiguous characters",
+          std::strpbrk(pw, "01IO") == nullptr);
+
+    char ssid[33]{};
+    const embed::Size n = format_ap_ssid(ssid, sizeof(ssid), "MCFrame-C3", 0x00ABu);
+    check("generated AP ssid formatted",
+          n == 15u && std::strcmp(ssid, "MCFrame-C3-00AB") == 0 && wifi_valid_ssid(ssid, n));
+    char small[7]{};
+    const embed::Size sn = format_ap_ssid(small, sizeof(small), "MCFrame-C3", 0x1234u);
+    check("generated AP ssid fits small buffer",
+          sn == 6u && std::strlen(small) == 6u && std::strcmp(small, "M-1234") == 0);
+    char tiny[5]{};
+    (void)format_ap_ssid(tiny, sizeof(tiny), "MCFrame-C3", 0x1234u);
+    check("generated AP ssid truncates safely", std::strlen(tiny) == 4u);
+}
+
 }
 
 int main() {
@@ -263,6 +348,8 @@ int main() {
     test_network_ble();
     test_arch_frame();
     test_board_and_kernel();
+    test_provisioning_window();
+    test_wifi_ap_policy();
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed == 0) (void)std::printf(" — все тесты пройдены\n");
     else               (void)std::printf(" — ЕСТЬ ОШИБКИ\n");

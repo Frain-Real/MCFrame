@@ -68,6 +68,10 @@ public:
         return embed::Status::Ok;
     }
     embed::Status ep_read(uint8_t, void* d, embed::Size cap, embed::Size& got) noexcept override {
+        if (timeout_) {
+            got = 0u;
+            return embed::Status::Timeout;
+        }
         got = (cap < 2u) ? cap : 2u;
         auto* p = static_cast<uint8_t*>(d);
         for (embed::Size i = 0u; i < got; ++i) p[i] = static_cast<uint8_t>('U' + i);
@@ -77,6 +81,7 @@ public:
     uint8_t ep_ = 0u;
     embed::Size len_ = 0u;
     uint8_t buf_[64]{};
+    bool timeout_ = false;
 };
 
 }
@@ -126,6 +131,18 @@ int main() {
              got == 2u && rbuf[0] == 'A';
     mc_net_close(sock);
 
+    // После close слот переиспользуется; старый handle должен быть невалиден
+    // и не иметь права закрыть/испортить новый сокет.
+    const int sock2 = fh >= 0 ? mc_net_socket(fh, 0u) : -1;
+    uint32_t stale_sent = 0u, sent2 = 0u;
+    bool reuse_ok = sock >= 0 && sock2 >= 0 && sock2 != sock &&
+                    mc_net_send(sock, "X", 1u, &stale_sent) < 0;
+    mc_net_close(sock);
+    reuse_ok = reuse_ok && mc_net_connect(sock2, ip, 80u, 100u) == 0 &&
+               mc_net_send(sock2, "Z", 1u, &sent2) == 0 && sent2 == 1u;
+    mc_net_close(sock2);
+    reuse_ok = reuse_ok && mc_net_send(sock2, "Z", 1u, &sent2) < 0;
+
     TestUsbHal usb;
     const int uh = mc_usb_register(&usb);
     bool usb_ok = uh >= 0 && mc_usb_write(uh, 0x81u, "U", 1u) == 0 &&
@@ -134,12 +151,22 @@ int main() {
     uint32_t ugot = 0u;
     usb_ok = usb_ok && mc_usb_read(uh, 0x01u, ubuf, sizeof(ubuf), 100u, &ugot) == 0 &&
              ugot == 2u && ubuf[0] == 'U';
+    usb.timeout_ = true;
+    uint32_t ugot_timeout = 123u;
+    bool timeout_ok = mc_usb_read(uh, 0x01u, ubuf, sizeof(ubuf), 0u, &ugot_timeout) ==
+                          static_cast<int>(Status::Timeout) &&
+                      ugot_timeout == 0u;
+    ugot_timeout = 123u;
+    timeout_ok = timeout_ok &&
+                 mc_usb_read(uh, 0x01u, ubuf, sizeof(ubuf), 1000u, &ugot_timeout) ==
+                     static_cast<int>(Status::Timeout) &&
+                 ugot_timeout == 0u;
 
     const unsigned int v = mcframe_rust_selfcheck();
     std::printf("rust selfcheck=0x%08x available=%d\n", v,
                 static_cast<int>(rust::available()));
-    std::printf("ffi gpio=%d spi=%d nvs=%d i2c=%d net=%d usb=%d\n",
-                gpio_ok, spi_ok, nvs_ok, i2c_ok, net_ok, usb_ok);
+    std::printf("ffi gpio=%d spi=%d nvs=%d i2c=%d net=%d usb=%d reuse=%d timeout=%d\n",
+                gpio_ok, spi_ok, nvs_ok, i2c_ok, net_ok, usb_ok, reuse_ok, timeout_ok);
     return (v != 0u && rust::available() && gpio_ok && spi_ok && nvs_ok &&
-            i2c_ok && net_ok && usb_ok) ? 0 : 1;
+            i2c_ok && net_ok && usb_ok && reuse_ok && timeout_ok) ? 0 : 1;
 }

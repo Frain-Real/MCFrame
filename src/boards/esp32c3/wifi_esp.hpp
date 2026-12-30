@@ -23,17 +23,27 @@ public:
     NetState state() const noexcept override { return state_; }
     Status subscribe(NetEventCallback cb, void* ctx) noexcept override;
     uint32_t caps() const noexcept override;
+    /// AP-креды, выбранные в последнем start_ap() (сгенерированные, если
+    /// вызывающий передал пустые ssid/password).
+    const char* ap_ssid() const noexcept { return ap_ssid_; }
+    const char* ap_password() const noexcept { return ap_pass_; }
+    bool ap_running() const noexcept override { return ap_started_; }
 
 private:
     static void event_handler(void* arg, const char* base, int32_t id, void* data) noexcept;
     static void dispatch_task(void* arg) noexcept;
     void post(const NetEvent& e) noexcept;
-    void copy_cfg(const NetworkConfig& cfg) noexcept;
+    void copy_sta_cfg(const NetworkConfig& cfg) noexcept;
 
     bool inited_ = false;
+    bool ap_started_ = false;
+    bool ap_netif_created_ = false;
+    bool netif_created_ = false;
     volatile NetState state_ = NetState::Off;
     char ssid_[33]{};
     char pass_[65]{};
+    char ap_ssid_[33]{};
+    char ap_pass_[65]{};
     NetEventCallback cb_ = nullptr;
     void* cb_ctx_ = nullptr;
     QueueHandle_t queue_ = nullptr;

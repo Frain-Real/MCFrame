@@ -16,20 +16,41 @@ namespace {
 
 template <typename T, embed::Size N>
 struct Registry {
+    // Handle = (generation << 4) | slot. Поколение меняется при каждом
+    // выделении слота, поэтому старый handle после close/reuse отклоняется.
+    static constexpr uint32_t kSlotBits = 4u;
+    static constexpr uint32_t kSlotMask = (1u << kSlotBits) - 1u;
+    static constexpr uint32_t kMaxGeneration = (1u << (31u - kSlotBits)) - 1u;
+
     T* items[N]{};
-    uint8_t count = 0u;
+    uint32_t generations[N]{};
+
     int add(T* item) noexcept {
         if (item == nullptr) return -1;
         for (uint8_t i = 0u; i < N; ++i) {
-            if (items[i] == nullptr) { items[i] = item; return i; }
+            if (items[i] == nullptr) {
+                uint32_t generation = generations[i] + 1u;
+                if (generation == 0u || generation > kMaxGeneration) generation = 1u;
+                generations[i] = generation;
+                items[i] = item;
+                return static_cast<int>((generation << kSlotBits) | i);
+            }
         }
         return -1;
     }
     T* get(int h) noexcept {
-        return (h >= 0 && h < static_cast<int>(N)) ? items[h] : nullptr;
+        if (h < 0) return nullptr;
+        const uint32_t raw = static_cast<uint32_t>(h);
+        const uint32_t slot = raw & kSlotMask;
+        const uint32_t generation = raw >> kSlotBits;
+        if (slot >= N || generation == 0u) return nullptr;
+        if (items[slot] == nullptr || generations[slot] != generation) return nullptr;
+        return items[slot];
     }
     void remove(int h) noexcept {
-        if (h >= 0 && h < static_cast<int>(N)) items[h] = nullptr;
+        if (get(h) == nullptr) return;
+        const uint32_t slot = static_cast<uint32_t>(h) & kSlotMask;
+        items[slot] = nullptr;
     }
 };
 
@@ -171,13 +192,37 @@ int mc_usb_write(int h, uint8_t ep, const void* data, uint32_t len) noexcept {
     auto* p = g_usb.get(h); if (p == nullptr) return -1;
     return static_cast<int>(p->ep_write(ep, data, len));
 }
-int mc_usb_read(int h, uint8_t ep, void* data, uint32_t cap, uint32_t,
+int mc_usb_read(int h, uint8_t ep, void* data, uint32_t cap, uint32_t timeout_ms,
                 uint32_t* got) noexcept {
     auto* p = g_usb.get(h); if (p == nullptr || got == nullptr) return -1;
-    embed::Size n = 0u;
-    const embed::Status st = p->ep_read(ep, data, cap, n);
-    *got = static_cast<uint32_t>(n);
-    return static_cast<int>(st);
+    *got = 0u;
+    if (timeout_ms == 0u) {
+        embed::Size n = 0u;
+        const embed::Status st = p->ep_read(ep, data, cap, n);
+        *got = static_cast<uint32_t>(n);
+        return static_cast<int>(st);
+    }
+
+    // ep_read не принимает таймаут: платформы возвращают Timeout, когда
+    // данных нет. Опрашиваем до дедлайна, отдавая управление планировщику.
+    const uint64_t start = embed::config::OsTimer::NowMs();
+    for (;;) {
+        embed::Size n = 0u;
+        const embed::Status st = p->ep_read(ep, data, cap, n);
+        if (st != embed::Status::Timeout) {
+            *got = static_cast<uint32_t>(n);
+            return static_cast<int>(st);
+        }
+        if (!embed::scheduler::instance().started() ||
+            !embed::config::OsTimer::TimeAvailable()) {
+            return static_cast<int>(embed::Status::Timeout);
+        }
+        const uint64_t elapsed = embed::config::OsTimer::NowMs() - start;
+        if (elapsed >= timeout_ms) return static_cast<int>(embed::Status::Timeout);
+        const uint32_t left = static_cast<uint32_t>(timeout_ms - elapsed);
+        const embed::Status sl = embed::scheduler::instance().sleep_for_ms(left == 0u ? 1u : left);
+        if (sl != embed::Status::Ok) return static_cast<int>(sl);
+    }
 }
 
 } // extern "C"
