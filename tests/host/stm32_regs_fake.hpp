@@ -616,15 +616,18 @@ void fakeResetKeepBackup() noexcept;
 #undef I2C1
 #undef RCC
 #undef GPIOA
+#undef GPIOB
 #undef SPI1
 #undef TIM2
 
 // Phase 3: модели GPIO/SPI/TIM — только раскладка конфигурационных регистров.
 static ::GPIO_TypeDef g_gpio_a{};
+static ::GPIO_TypeDef g_gpio_b{};
 static ::SPI_TypeDef  g_spi1{};
 static ::TIM_TypeDef  g_tim2{};
 
 #define GPIOA (&::g_gpio_a)
+#define GPIOB (&::g_gpio_b)
 #define SPI1  (&::g_spi1)
 #define TIM2  (&::g_tim2)
 #undef NVIC

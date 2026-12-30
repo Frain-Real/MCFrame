@@ -29,6 +29,7 @@ using Nvs     = embed::hal::INvs;
 Uart&  uart1() noexcept;
 Uart2& uart2() noexcept;
 Uart3& uart3() noexcept;
+I2c&   i2c() noexcept;
 Nvs&   nvs() noexcept;
 Console& console() noexcept;
 Gpio& led() noexcept;

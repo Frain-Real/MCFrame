@@ -58,6 +58,8 @@ target_include_directories(mc_tests_stm32periph PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/host
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/stm32)
 target_compile_definitions(mc_tests_stm32periph PRIVATE
+    MCFRAME_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_definitions(mc_tests_stm32periph PRIVATE
     MCFRAME_STM32_REGS_FAKE=1
     STM32F10X_MD=1)
 

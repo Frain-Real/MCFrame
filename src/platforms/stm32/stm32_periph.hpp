@@ -59,11 +59,11 @@ public:
             case hal::GpioMode::Output:
                 mode = (cfg.speed == hal::GpioSpeed::Low) ? 2u
                      : (cfg.speed == hal::GpioSpeed::Medium) ? 1u : 3u;
-                cnf = 0u; // push-pull
+                cnf = cfg.open_drain ? 1u : 0u; // open-drain / push-pull
                 break;
             case hal::GpioMode::Alternate:
                 mode = 3u; // 50 МГц
-                cnf = 2u;  // AF push-pull
+                cnf = cfg.open_drain ? 3u : 2u; // AF open-drain / push-pull
                 break;
             case hal::GpioMode::Analog:
                 mode = 0u;

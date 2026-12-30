@@ -89,6 +89,10 @@ int main() {
           board::kPins.pin(board::Signal::Adc, 1u, 1u) == Pin{Port::A, 1u});
     check("LED на PC13",
           board::kPins.pin(board::Signal::Led, 0u) == Pin{Port::C, 13u});
+    check("I2C1_SCL на PB6",
+          board::kPins.pin(board::Signal::I2cScl, 1u) == Pin{Port::B, 6u});
+    check("I2C1_SDA на PB7",
+          board::kPins.pin(board::Signal::I2cSda, 1u) == Pin{Port::B, 7u});
     check("несуществующий слот не находится",
           !board::kPins.has(board::Signal::CanTx, 1u));
 
