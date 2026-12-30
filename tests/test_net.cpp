@@ -41,6 +41,7 @@ public:
     Status connect(const net::Endpoint& ep, uint32_t) noexcept override {
         ep_ = ep;
         open_ = true;
+        for (uint32_t i = 0u; i < connect_advance_ms; ++i) config::OsTimer::TickIsr();
         return Status::Ok;
     }
     Status send(const void* p, Size n, Size& sent) noexcept override {
@@ -83,6 +84,7 @@ public:
     const uint8_t* tx() const noexcept { return tx_; }
     Size rx_len() const noexcept { return rx_len_; }
     void clear_tx() noexcept { tx_len_ = 0u; }
+    uint32_t connect_advance_ms = 0u;
 
 private:
     uint8_t rx_[4096]{};
@@ -305,7 +307,7 @@ void test_mqtt() {
 class FakeTlsSession final : public TlsSession {
 public:
     Status start(Socket&, const Endpoint&, const char* host,
-                 const TlsConfig&, uint32_t) noexcept override {
+                 const TlsConfig&, uint32_t timeout_ms) noexcept override {
         host_seen = host != nullptr;
         Size n = 0u;
         if (host != nullptr) {
@@ -315,6 +317,7 @@ public:
             }
         }
         host_name[n] = '\0';
+        timeout_seen = timeout_ms;
         if (on_start != nullptr) on_start(on_start_ctx);
         active = true;
         return Status::Ok;
@@ -342,6 +345,7 @@ public:
     void (*on_start)(void*) = nullptr;
     void* on_start_ctx = nullptr;
     char host_name[64]{};
+    uint32_t timeout_seen = 0u;
     Size last_len = 0u;
     uint8_t last_byte = 0u;
 };
@@ -508,6 +512,68 @@ void test_tls_slots_and_hosts() {
         if (ctx.b != nullptr) ctx.b->close();
         check("sessions released", !provider.any_used());
     }
+}
+
+void test_tls_deadline() {
+    std::puts("TLS deadline:");
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1; tc.max_tick_ms = 1000; tc.default_tick_ms = 1;
+    check("timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("timer start", config::OsTimer::Start() == Status::Ok);
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* s = nullptr;
+        check("create 80/100", tls.create(Protocol::Tcp, s) == Status::Ok && s != nullptr);
+        check("resolve 80/100", tls.resolve("slow.example", ep) == Status::Ok);
+        base.sockets[0].connect_advance_ms = 80u;
+        check("connect 80/100", s != nullptr && s->connect(ep, 100u) == Status::Ok);
+        check("handshake got remaining 20", provider.sessions[0].timeout_seen == 20u);
+        if (s != nullptr) s->close();
+    }
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* s = nullptr;
+        check("create 100/100", tls.create(Protocol::Tcp, s) == Status::Ok && s != nullptr);
+        check("resolve 100/100", tls.resolve("slow.example", ep) == Status::Ok);
+        base.sockets[0].connect_advance_ms = 100u;
+        check("connect 100/100 timeout", s != nullptr &&
+              s->connect(ep, 100u) == Status::Timeout);
+        check("TLS not started after deadline", !provider.any_used());
+        if (s != nullptr) s->close();
+    }
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* s = nullptr;
+        check("create 30+70", tls.create(Protocol::Tcp, s) == Status::Ok && s != nullptr);
+        check("resolve 30+70", tls.resolve("slow.example", ep) == Status::Ok);
+        base.sockets[0].connect_advance_ms = 30u;
+        struct StartDelay {
+            uint32_t ms = 0u;
+        } delay{70u};
+        provider.sessions[0].on_start = [](void* p) {
+            auto* d = static_cast<StartDelay*>(p);
+            for (uint32_t i = 0u; i < d->ms; ++i) config::OsTimer::TickIsr();
+        };
+        provider.sessions[0].on_start_ctx = &delay;
+        check("connect 30+70 timeout", s != nullptr &&
+              s->connect(ep, 100u) == Status::Timeout);
+        check("handshake got 70", provider.sessions[0].timeout_seen == 70u);
+        check("TLS released after timeout", !provider.any_used());
+        if (s != nullptr) s->close();
+    }
+    check("timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 
@@ -728,6 +794,7 @@ int main() {
     test_mqtt();
     test_tls_layer();
     test_tls_slots_and_hosts();
+    test_tls_deadline();
     test_ca_store();
     test_listener();
     test_tcp_shell();
