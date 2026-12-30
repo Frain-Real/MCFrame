@@ -1080,6 +1080,26 @@ void test_http() {
 
     check("HTTPS rejected", c.get(f, "https://example.com/", r) == Status::NotSupported);
 
+    // CR/LF и управляющие символы в host/path не должны попадать в запрос.
+    http::Url bad_url{};
+    check("CRLF in host rejected",
+          !http::parse_url("http://evil.example\r\nX-Injected: 1/", bad_url));
+    check("CRLF in path rejected",
+          !http::parse_url("http://example.com/a\r\nX-Injected: 1", bad_url));
+    check("space in host rejected", !http::parse_url("http://exa mple.com/", bad_url));
+    check("space in path rejected", !http::parse_url("http://example.com/a b", bad_url));
+    check("CTL in host rejected", !http::parse_url("http://exa\x01mple.com/", bad_url));
+    check("CTL in path rejected", !http::parse_url("http://example.com/a\x7f", bad_url));
+    check("valid URL with port still parses",
+          http::parse_url("http://example.com:8080/path?q=1", bad_url) &&
+          bad_url.port == 8080u && std::strcmp(bad_url.host, "example.com") == 0 &&
+          std::strcmp(bad_url.path, "/path?q=1") == 0);
+    MockFactory finj;
+    http::Response r_inj{};
+    check("injection request rejected before I/O",
+          c.get(finj, "http://evil.example\r\nX-Injected: 1/", r_inj) == Status::InvalidArg &&
+          finj.tcp.tx_len() == 0u);
+
     MockFactory f2;
     const char chunked[] =
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
