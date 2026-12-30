@@ -114,6 +114,15 @@ jobs:
           fi
           cmake --build .build/no-tests -j2
 
+  install-consumer:
+    name: install-sdk
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, install and consume SDK
+        run: ./tools/install_smoke.sh
+
   stm32-phase2:
     name: ${{ matrix.target }}-phase2
     runs-on: ubuntu-24.04
