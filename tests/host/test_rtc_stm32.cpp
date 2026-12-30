@@ -1,4 +1,3 @@
-// tests/host/test_rtc_stm32.cpp
 #include "platforms/stm32/rtc_stm32.hpp"
 #include "stm32_regs_fake.hpp"
 
@@ -17,7 +16,7 @@ void check(const char* what, bool ok) {
 int main() {
     std::puts("=== STM32F1 RTC backend ===");
 
-    // RTC выключен — backend обязан честно сказать TimeNotSynced.
+    // RTC выключен — backend обязан вернуть TimeNotSynced.
     uint64_t epoch = 0u;
     check("RTC off read", stm32::rtc::backend().read(epoch) == Status::TimeNotSynced);
 

@@ -1,15 +1,8 @@
-// tests/host/stm32m4_regs_fake.hpp
-// ---------------------------------------------------------------------------
 // Модель регистров F4/G4 для host-тестов power_m4.cpp и rtc_m4.cpp.
-// Заменяет stm32m4_min.h целиком (подключается через MCFRAME_STM32M4_REGS_FAKE):
-// ожидание флагов в драйверах должно видеть их изменение, поэтому обычные
-// uint32_t-поля здесь не годятся — нужны read/write-хуки.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include <cstdint>
 
-// --- Константы (зеркало stm32m4_min.h) --------------------------------------
 constexpr uint32_t SCB_SCR_SLEEPDEEP_Msk = 1u << 2;
 
 constexpr uint32_t RTC_CR_WUCKSEL          = 7u;
@@ -58,7 +51,6 @@ constexpr uint32_t PWR_CR_LPDS = 1u << 0;
 constexpr uint32_t PWR_CR_PDDS = 1u << 1;
 constexpr uint32_t PWR_CR_DBP  = 1u << 8;
 
-
 namespace embed::test {
 
 template <typename Owner>
@@ -88,9 +80,7 @@ private:
     uint8_t index_ = 0;
 };
 
-// --- RTC --------------------------------------------------------------------
-// Регистры CR/ISR/PRER/WUTR защищены WPR (0xCA, 0x53). WUTWF/INITF/RSF
-// вычисляются, как в железе, чтобы ожидание в драйвере реально завершалось.
+// RTC: CR/ISR/PRER/WUTR защищены WPR (0xCA, 0x53); WUTWF/INITF/RSF вычисляются.
 class RtcModel {
 public:
     enum : uint8_t {
@@ -179,7 +169,6 @@ private:
     uint8_t wpr_state_ = 0;
 };
 
-// --- RCC --------------------------------------------------------------------
 class RccModel {
 public:
     enum : uint8_t { kCr = 0, kPllcfgr, kCfgr, kApb1enr, kBdcr, kCsr, kRegCount };
@@ -287,7 +276,6 @@ private:
     uint32_t val_[kRegCount]{};
 };
 
-// --- PWR / EXTI / NVIC / SCB / FLASH / IWDG ---------------------------------
 class PwrModel {
 public:
     struct Regs { Reg<PwrModel> CR, CSR; };
@@ -438,7 +426,7 @@ extern CoreModel g_core;
 void fakeDsb() noexcept;
 void fakeWfi() noexcept;
 
-} // namespace embed::test
+}
 
 #define RTC   (&::embed::test::g_rtc.regs)
 #define RCC   (&::embed::test::g_rcc.regs)

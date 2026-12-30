@@ -1,4 +1,3 @@
-// tests/test_littlefs.cpp — littlefs на RAM-блочном устройстве.
 #include "os/fs/littlefs.hpp"
 #include "platforms/stm32/sd_spi.hpp"
 #include "hal/mock/mock_hal.hpp"

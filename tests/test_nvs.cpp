@@ -1,4 +1,4 @@
-// Phase 6: NVS — две копии банка, CRC, wear leveling, атомарность.
+// NVS: две копии банка, CRC, wear leveling, атомарность.
 #include "os/nvs/nvs.hpp"
 #include "os/nvs/nvs_cipher.hpp"
 #include "os/crypto/crc.hpp"
@@ -202,7 +202,7 @@ Status migrate_add_key(void*, uint16_t from, uint16_t to) noexcept {
     }
     return Status::InvalidArg;
 }
-} // namespace
+}
 
 int main() {
     ota::MemoryStorage mem;
@@ -259,8 +259,6 @@ int main() {
     check("old value intact", recover.get("wifi_ssid", buf, sizeof(buf), len) == Status::Ok &&
                               len == 2u && buf[0] == 'C');
 
-
-    // ── Namespaces: одинаковые имена не сталкиваются ──
     {
         ota::MemoryStorage mem2;
         mem2.attach(g_mem2, sizeof(g_mem2), false);
@@ -283,7 +281,6 @@ int main() {
         check("empty namespace is default", ns.open_namespace("").valid());
     }
 
-    // ── Blob больше 64 байт и 64 ключа ──
     {
         ota::MemoryStorage mem3;
         mem3.attach(g_mem3, sizeof(g_mem3), false);
@@ -313,7 +310,7 @@ int main() {
         check("last key readable", blobs.contains("k62"));
     }
 
-    // ── Schema version + миграция ──
+    // Schema version + миграция.
     {
         ota::MemoryStorage mem4;
         mem4.attach(g_mem4, sizeof(g_mem4), false);
@@ -336,7 +333,7 @@ int main() {
         check("schema added key", v2.contains("schema_added"));
         v2.deinit();
 
-        // Без callback понижение/повышение схемы обязано быть явной ошибкой.
+        // Без callback понижение/повышение схемы — явная ошибка.
         nvs::Store v3;
         nvs::Config c3{&mem4, kBank};
         c3.schema_version = 3u;
@@ -345,7 +342,7 @@ int main() {
         v3.deinit();
     }
 
-    // ── Шифрование: открытый текст не лежит в носителе ──
+    // Шифрование: открытый текст не лежит в носителе.
     {
         ota::MemoryStorage mem5;
         static uint8_t mem5_data[2u * kBank]{};
@@ -390,7 +387,7 @@ int main() {
         bad.deinit();
     }
 
-    // ── Шифрование: компакция сохраняет шифрование записей ──
+    // Шифрование: компакция сохраняет шифрование записей.
     {
         static uint8_t enc_compact_data[2u * kBank]{};
         ota::MemoryStorage mem6;
@@ -442,7 +439,7 @@ int main() {
         compact_bad.deinit();
     }
 
-    // ── Шифрование: аутентификация заголовка, nonce и флагов записи ──
+    // Шифрование: аутентификация заголовка, nonce и флагов записи.
     {
         static uint8_t auth_data[2u * kBank]{};
         ota::MemoryStorage auth_mem;
@@ -461,7 +458,6 @@ int main() {
               auth.set("secret", auth_secret, std::strlen(auth_secret)) == Status::Ok);
         auth.deinit();
 
-        // Тот же шифротекст с изменённым nonce не должен открываться.
         uint8_t nct[32]{};
         uint8_t nout[32]{};
         Size nlen = 0u;
@@ -483,7 +479,7 @@ int main() {
         char abuf[64]{};
         Size alen = 0u;
 
-        // Лишний бит в flags записи покрыт MAC (AAD).
+        // Лишний бит в flags покрыт MAC (AAD).
         std::memcpy(auth_data, auth_pristine, sizeof(auth_data));
         auth_data[rec_off + 5u] |= 0x04u;
         test_fix_record_crc(auth_data + rec_off);
@@ -506,7 +502,7 @@ int main() {
               av.get("secret", abuf, sizeof(abuf), alen) == Status::Corruption);
         av.deinit();
 
-        // Подменённый nonce записи отклоняется сканером банка.
+        // Подменённый nonce отклоняется сканером банка.
         std::memcpy(auth_data, auth_pristine, sizeof(auth_data));
         auth_data[rec_off + 8u] ^= 0x01u;
         test_fix_record_crc(auth_data + rec_off);
@@ -527,7 +523,7 @@ int main() {
         acl.deinit();
     }
 
-    // ── Шифрование: ротация ключа (перешифрование и отказ старому ключу) ──
+    // Шифрование: ротация ключа.
     {
         static uint8_t rot_data[2u * kBank]{};
         ota::MemoryStorage rot_mem;
@@ -560,7 +556,7 @@ int main() {
               old_store.set("blob", old_blob, std::strlen(old_blob)) == Status::Ok);
         old_store.deinit();
 
-        // Новый ключ не должен принимать старые записи как валидные.
+        // Новый ключ не должен принимать старые записи.
         nvs::Store new_store;
         check("rotate new init", new_store.init(new_cfg) == Status::Ok);
         check("rotate old token rejected with new key",
@@ -622,7 +618,7 @@ int main() {
         rot_old_after.deinit();
     }
 
-    // ── Совместимость: старые банки v1/v2 читаются и мигрируют в v3 ──
+    // Совместимость: старые банки v1/v2 читаются и мигрируют в v3.
     {
         uint8_t compat_key[32]{};
         uint8_t compat_wrong_key[32]{};
@@ -732,8 +728,7 @@ int main() {
             nstore.deinit();
         }
 
-        // Банк v2 старой прошивки после компакции до B3: флаг шифрования
-        // потерян, значение лежит открытым текстом.
+        // Банк v2 после компакции до B3: флаг шифрования потерян, значение открыто.
         {
             static uint8_t plain_legacy_data[2u * kBank]{};
             std::memset(plain_legacy_data, 0xFF, sizeof(plain_legacy_data));
@@ -797,7 +792,7 @@ int main() {
         }
     }
 
-    // ── InternalFlashStorage: тот же путь, что у board::nvs() ──
+    // InternalFlashStorage: тот же путь, что у board::nvs().
     {
         ota::InternalFlashStorage intflash(120u * 1024u, 8u * 1024u);
         nvs::Store flash_store;
@@ -815,7 +810,7 @@ int main() {
         flash_again.deinit();
     }
 
-    // ── FlashSectorStorage (F4: два 16-КБ банка в отдельных секторах) ──
+    // FlashSectorStorage (F4: два 16-КБ банка в отдельных секторах).
     {
         nvs::FlashSectorStorage sector{0u, 32u * 1024u, 16u * 1024u};
         nvs::Store s;

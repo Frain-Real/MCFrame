@@ -1,15 +1,3 @@
-// tests/host/fake_dma.cpp
-// ---------------------------------------------------------------------------
-// Модель DMA1: реализация контракта embed::platform_dma_* для тестов на ПК
-// (см. fake_dma.hpp). Семантика повторяет platforms/stm32/platform.cpp:
-// каналы DMA1 Ch1..Ch7, глобальный id = индекс канала, CPAR/CMAR/CNDTR,
-// флаги TC/TE, колбэк с DmaCallbackContext.
-//
-// Ключевое отличие от реального контроллера: перенос делает модель, и только
-// тогда, когда периферия готова (TXE для передачи, RXNE для приёма). Поэтому
-// «мгновенного» DMA не бывает: если драйвер не выставил DMAT/DMAR/DMAEN или
-// неверно настроил канал, перенос просто не идёт — тест это увидит.
-// ---------------------------------------------------------------------------
 #include "fake_dma.hpp"
 #include "stm32_regs_fake.hpp"
 
@@ -24,11 +12,7 @@ using embed::test::g_usart1;
 using embed::test::I2cModel;
 using embed::test::UsartModel;
 
-// ─────────────────────────── Маршрут «запрос -> периферия» ──────────────────
-//
-// На реальном МКУ CPAR — адрес регистра DR. Здесь адрес тоже вычисляется
-// (в модели регистров он есть), но перенос идёт через хуки: так модель видит
-// каждый байт и может сказать, готова ли периферия.
+// CPAR: адрес DR в модели; перенос идёт через хуки, чтобы модель видела готовность периферии.
 struct Route {
     config::DmaRequest request;
     uint32_t           addr;     // «CPAR»: адрес DR в модели регистров
@@ -79,8 +63,6 @@ const Route* findRoute(config::DmaRequest request) noexcept {
     return nullptr;
 }
 
-// ─────────────────────────────── Состояние канала ───────────────────────────
-
 struct Channel {
     bool         enabled       = false;
     bool         mem_to_periph = true;
@@ -108,9 +90,7 @@ void clearFlags(Channel& ch) noexcept {
     ch.te = false;
 }
 
-} // namespace
-
-// ─────────────────────────── Публичный контракт ─────────────────────────────
+}
 
 void global_id_to_hw(uint8_t global_id, uint8_t& ctrl, uint8_t& ch) noexcept {
     // Для F103RB контроллер всегда DMA1 (как в platform.cpp).
@@ -127,9 +107,9 @@ Status platform_dma_configure_mem_to_periph(
     config::DmaRequest request,
     const dma::BufferConfig& src,
     dma::TransferSize unitSize,
-    dma::Priority /*prio*/,
-    dma::Trigger /*trig*/,
-    dma::BurstMode /*burst*/
+    dma::Priority,
+    dma::Trigger,
+    dma::BurstMode
 ) noexcept {
     if (!validId(global_id)) return Status::Unavailable;
     if (!src.buffer || src.bytes == 0u) return Status::InvalidArg;
@@ -156,9 +136,9 @@ Status platform_dma_configure_periph_to_mem(
     config::DmaRequest request,
     const dma::BufferConfig& dst,
     dma::TransferSize unitSize,
-    dma::Priority /*prio*/,
-    dma::Trigger /*trig*/,
-    dma::BurstMode /*burst*/
+    dma::Priority,
+    dma::Trigger,
+    dma::BurstMode
 ) noexcept {
     if (!validId(global_id)) return Status::Unavailable;
     if (!dst.buffer || dst.bytes == 0u) return Status::InvalidArg;
@@ -181,15 +161,14 @@ Status platform_dma_configure_periph_to_mem(
 }
 
 Status platform_dma_configure_mem_to_mem(
-    uint8_t /*global_id*/,
-    const dma::BufferConfig& /*src*/,
-    const dma::BufferConfig& /*dst*/,
-    dma::TransferSize /*unitSize*/,
-    dma::Priority /*prio*/,
-    dma::BurstMode /*burst*/
+    uint8_t,
+    const dma::BufferConfig&,
+    const dma::BufferConfig&,
+    dma::TransferSize,
+    dma::Priority,
+    dma::BurstMode
 ) noexcept {
-    // Драйверы UART/I2C память-в-память не используют: моделировать нечего,
-    // а «молча сделать вид» здесь означало бы скрыть ошибку вызова.
+    // UART/I2C не используют память-в-память: вызов должен падать, а не молча проходить.
     return Status::NotSupported;
 }
 
@@ -249,13 +228,10 @@ void platform_dma_irq_handler(uint8_t global_id) noexcept {
     void*      arg = ch.arg;
     if (cb == nullptr) return;
 
-    // Тот же контракт, что и в platform.cpp: драйвер читает свой указатель
-    // из поля user, а не из самого аргумента.
+    // Драйвер читает свой контекст из user, а не из аргумента.
     DmaCallbackContext ctx{ global_id, result, arg };
     cb(&ctx);
 }
-
-// ─────────────────────────── Тестовый интерфейс ─────────────────────────────
 
 namespace test {
 
@@ -267,8 +243,7 @@ Size fakeDmaService(uint8_t global_id, Size max_steps) {
 
     Size moved = 0u;
     for (Size step = 0u; step < max_steps && ch.cndtr > 0u; ++step) {
-        // Периферия должна разрешить DMA-запросы (DMAT/DMAR у USART,
-        // DMAEN у I2C). Без этого переноса не будет — как на железе.
+        // Периферия должна разрешить DMA-запросы, иначе переноса не будет.
         if (ch.route->gate != nullptr && !ch.route->gate(ch.route->ctx)) break;
 
         const Size index = ch.mem_inc ? (ch.total - ch.cndtr) : 0u;
@@ -340,5 +315,5 @@ void fakeDmaReset() {
     for (auto& ch : g_channels) ch = Channel{};
 }
 
-} // namespace test
-} // namespace embed
+}
+}

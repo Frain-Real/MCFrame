@@ -1,25 +1,3 @@
-// tests/host/test_dma_arbiter.cpp
-// ---------------------------------------------------------------------------
-// ТЕСТЫ АРБИТРА КАНАЛОВ DMA (dma_arbiter.hpp).
-//
-// Здесь проверяется САМА АРБИТРАЦИЯ, без драйверов и без железа: работы —
-// заглушки, которые сами решают, когда завершиться. Так видно то, что в
-// интеграционных тестах утонуло бы в деталях обмена:
-//
-//   * работа, которой канал занят, ЖДЁТ и выполняется, когда канал освободят
-//     (ровно тот случай, из-за которого арбитр и появился: USART1_TX и
-//     SPI2_RX/I2C2_TX — это один и тот же DMA1 Channel4);
-//   * работы с разными каналами идут ПАРАЛЛЕЛЬНО (очередь не глобальная);
-//   * на одном интерфейсе одновременно идёт не более одной работы;
-//   * порядок FIFO;
-//   * работа с парой каналов захватывает их РАЗОМ и не встаёт взаимной
-//     блокировкой с другой такой же;
-//   * завершение прямо внутри start() не ломает раздачу (рекурсия);
-//   * ошибка старта, таймаут в очереди и отмена освобождают канал и слот.
-//
-// Контракт platform_dma_* реализован моделью DMA1 (tests/host/fake_dma.cpp) —
-// той же, что и в тестах HAL-логики.
-// ---------------------------------------------------------------------------
 #include "fake_dma.hpp"
 
 #include "os/config/dma_config.hpp"
@@ -54,7 +32,7 @@ void check_eq(const char* what, T got, T expected) {
 DmaArbiter& arb()   { return DmaArbiter::instance(); }
 DmaManager& mgr()   { return DmaManager::instance(); }
 
-/// Работа-заглушка: тест сам решает, когда она завершится.
+/// Работа-заглушка: тест сам решает, когда завершится.
 struct StubOp {
     const char* name = "stub";
     Size   bytes     = 0u;
@@ -64,8 +42,7 @@ struct StubOp {
     unsigned starts  = 0u;
     unsigned cancels = 0u;
 
-    /// Объект завершения, выданный арбитром (нужен тесту, чтобы завершить
-    /// работу вручную). Живёт в слоте арбитра, пока работа не освобождена.
+    /// Объект завершения от арбитра (тест завершает работу вручную).
     async::completion* token = nullptr;
 
     static Status start(void* ctx, async::completion& token) noexcept {
@@ -108,8 +85,6 @@ DmaJob makeJob(StubOp& op, config::DmaRequest tx,
     return job;
 }
 
-// ───────────────────────── Канал занят: работа ждёт ─────────────────────────
-
 void test_waits_for_channel() {
     (void)std::puts("арбитр: работа ждёт занятый канал (USART1_TX = SPI2_RX = DMA1 Ch4):");
 
@@ -117,12 +92,12 @@ void test_waits_for_channel() {
     StubOp a; a.name = "uart1";  a.bytes = 4u;
     StubOp b; b.name = "i2c2";   b.bytes = 8u;
 
-    // «Соседний интерфейс» занял Channel4 (SPI2_RX — тот же канал, что USART1_TX).
+    // Соседний интерфейс занял Channel4 (тот же, что USART1_TX).
     DmaTicket t_hog{};
     check("сосед принят в работу", arb().submit(makeJob(hog, config::DmaRequest::Spi2Rx), t_hog) == Status::Ok);
     check_eq<unsigned>("сосед начал обмен", hog.starts, 1u);
 
-    // Обе работы претендуют на тот же канал — и обе приняты, а не отклонены.
+    // Обе работы претендуют на один канал — обе приняты.
     DmaTicket t_a{}, t_b{};
     check("работа A принята (не Busy)",
           arb().submit(makeJob(a, config::DmaRequest::Usart1Tx), t_a) == Status::Ok);
@@ -133,7 +108,7 @@ void test_waits_for_channel() {
     check_eq<Size>("в очереди 2 работы", arb().queued(), 2u);
     check_eq<unsigned>("в работе 1 (сосед)", arb().stats().running, 1u);
 
-    // Сосед отпустил канал — очередь поехала, по порядку.
+    // Сосед отпустил канал — очередь поехала в порядке FIFO.
     check("сосед завершился", hog.finish());
     check_eq<unsigned>("A пошла", a.starts, 1u);
     check_eq<unsigned>("B ещё ждёт", b.starts, 0u);
@@ -153,8 +128,6 @@ void test_waits_for_channel() {
     check("канал освобождён после всех работ",
           mgr().channelAvailable(config::DmaRequest::Usart1Tx));
 }
-
-// ─────────────────────── Разные каналы — параллельно ───────────────────────
 
 void test_parallel_channels() {
     (void)std::puts("арбитр: работы на разных каналах идут параллельно:");
@@ -182,18 +155,13 @@ void test_parallel_channels() {
     arb().release(t2);
 }
 
-// ─────────────── Один интерфейс — одна работа (разные каналы) ───────────────
-
 void test_one_job_per_interface() {
     (void)std::puts("арбитр: на одном интерфейсе — одна работа за раз:");
 
     StubOp tx; tx.bytes = 1u;
     StubOp rx; rx.bytes = 4u;
 
-    // Один и тот же владелец (интерфейс), но каналы разные: TX — Ch4, RX — Ch5.
-    // Владельца задаём явно: у драйвера один активный обмен, поэтому работы
-    // на одном интерфейсе арбитр обязан выстроить в очередь, даже если каналы
-    // у них разные.
+    // Один интерфейс (владелец) и разные каналы: работы всё равно в очередь.
     DmaJob job_rx = makeJob(rx, config::DmaRequest::Usart1Rx);
     job_rx.owner = &tx;
 
@@ -215,8 +183,6 @@ void test_one_job_per_interface() {
     arb().release(t_rx);
 }
 
-// ──────────────────────────── Пара каналов разом ────────────────────────────
-
 void test_two_channels_all_or_nothing() {
     (void)std::puts("арбитр: работа с парой каналов захватывает их разом:");
 
@@ -226,7 +192,7 @@ void test_two_channels_all_or_nothing() {
     check("сосед занял I2C1_RX",
           arb().submit(makeJob(hog, config::DmaRequest::I2c1Rx), t_hog) == Status::Ok);
 
-    // Работа readRegister: пишет адрес регистра (Ch6) и читает (Ch7).
+    // readRegister: пишет адрес регистра (Ch6) и читает (Ch7).
     StubOp wr; wr.bytes = 1u;
     DmaTicket t_wr{};
     check("writeRead принят",
@@ -250,8 +216,6 @@ void test_two_channels_all_or_nothing() {
           mgr().channelAvailable(config::DmaRequest::I2c1Tx) &&
           mgr().channelAvailable(config::DmaRequest::I2c1Rx));
 }
-
-// ──────────────────────────── Завершение в start() ──────────────────────────
 
 void test_sync_completion_in_start() {
     (void)std::puts("арбитр: завершение прямо внутри start() не ломает очередь:");
@@ -278,8 +242,6 @@ void test_sync_completion_in_start() {
     check("канал свободен", mgr().channelAvailable(config::DmaRequest::Usart1Tx));
 }
 
-// ──────────────────────────── Ошибка старта ────────────────────────────────
-
 void test_start_failure_releases_channel() {
     (void)std::puts("арбитр: ошибка старта освобождает канал и слот:");
 
@@ -304,8 +266,6 @@ void test_start_failure_releases_channel() {
     arb().release(t_good);
 }
 
-// ─────────────────────────────── Таймаут и отмена ───────────────────────────
-
 void test_cancel_and_timeout() {
     (void)std::puts("арбитр: отмена и таймаут снимают работу корректно:");
 
@@ -313,7 +273,6 @@ void test_cancel_and_timeout() {
     DmaTicket t_hog{};
     (void)arb().submit(makeJob(hog, config::DmaRequest::Usart1Tx), t_hog);
 
-    // ── Отмена работы, которая ещё стоит в очереди ──
     {
         StubOp queued;
         DmaTicket t{};
@@ -326,22 +285,21 @@ void test_cancel_and_timeout() {
         check("слот освобождён", arb().state(t) == DmaArbiter::State::Free);
     }
 
-    // ── Таймаут работы в очереди: run() не ждёт вечно ──
+    // Таймаут работы в очереди: run() не ждёт вечно.
     {
         StubOp waiting;
         Size done = 0u;
         const Status st = arb().run(makeJob(waiting, config::DmaRequest::Usart1Tx),
-                                    /*timeout_ms*/ 1u, done);
+                                     1u, done);
         check("run() вернул Timeout", st == Status::Timeout);
         check_eq<unsigned>("работа так и не началась", waiting.starts, 0u);
         check_eq<Size>("очередь пуста", arb().queued(), 0u);
     }
 
-    // ── Отмена работы, которая уже в обмене ──
+    // Отмена работы, которая уже в обмене.
     {
         StubOp running;
         DmaTicket t{};
-        // Сосед освобождает канал — работа пойдёт.
         hog.finish();
         (void)arb().submit(makeJob(running, config::DmaRequest::Usart1Tx), t);
         check_eq<unsigned>("работа в обмене", running.starts, 1u);
@@ -356,8 +314,6 @@ void test_cancel_and_timeout() {
     arb().release(t_hog);
     check("итог: канал свободен", mgr().channelAvailable(config::DmaRequest::Usart1Tx));
 }
-
-// ──────────────────────────────── Полная очередь ────────────────────────────
 
 void test_queue_overflow() {
     (void)std::puts("арбитр: полная очередь отвечает NoMemory, а не теряет работы:");
@@ -392,8 +348,6 @@ void test_queue_overflow() {
     arb().release(t);
 }
 
-// ────────────────────────── Проверка аргументов ─────────────────────────────
-
 void test_argument_checks() {
     (void)std::puts("арбитр: некорректная работа отвергается:");
 
@@ -419,7 +373,7 @@ void test_argument_checks() {
     check("недействительный билет: ready() == false", !arb().ready(bad));
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== Арбитр каналов DMA (очередь работ) ===");

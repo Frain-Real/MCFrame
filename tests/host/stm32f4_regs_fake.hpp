@@ -1,9 +1,3 @@
-// tests/host/stm32f4_regs_fake.hpp
-// ---------------------------------------------------------------------------
-// Phase 2: минимальные host-модели регистров F4/G4 для будущих драйверов
-// (GPIO/SPI/TIM/RCC). Пока проверяется только раскладка/доступность полей;
-// драйверы Phase 3 будут подменять MMIO этими объектами.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include <cstdint>
@@ -84,4 +78,4 @@ constexpr uint32_t kGpioModeOutput = 1u;
 constexpr uint32_t kSpiCr1Spe = 1u << 6;
 constexpr uint32_t kTimCr1Cen = 1u << 0;
 
-} // namespace fake_stm32f4
+}

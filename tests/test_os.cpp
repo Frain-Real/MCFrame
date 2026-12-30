@@ -1,10 +1,4 @@
-// tests/test_os.cpp
-// ---------------------------------------------------------------------------
-// Самотесты ядра (запускаются на mock-платформе).
-//
-// Смысл: каждый исправленный баг зафиксирован проверкой, чтобы он не вернулся.
-// Запуск: ctest --test-dir .build/mock --output-on-failure
-// ---------------------------------------------------------------------------
+// Самотесты ядра (mock): каждый исправленный баг зафиксирован проверкой.
 #include "os/big_math.hpp"
 #include "os/common.hpp"
 #include "os/core/memory/memory_manager.hpp"
@@ -38,7 +32,6 @@ void check_eq(const char* what, T got, T expected) {
                       static_cast<long long>(expected));
 }
 
-// ─────────────────────────────── big_math ───────────────────────────────
 void test_big_math() {
     (void)std::puts("big_math:");
     using embed::BigInt;
@@ -81,7 +74,6 @@ void test_big_math() {
     check("деление на ноль -> NotSupported", a.last_status() == Status::NotSupported);
 }
 
-// ─────────────────────────────── память ───────────────────────────────
 void test_memory() {
     (void)std::puts("memory:");
 
@@ -95,7 +87,7 @@ void test_memory() {
     check("heap_free_bytes() <= heap_total()",
           embed::g_memory_manager.heap_free_bytes() <= embed::g_memory_manager.heap_total());
 
-    // Цикл alloc/free: статистика обязана вернуться к исходной.
+    // Цикл alloc/free: статистика возвращается к исходной.
     const embed::Size before = embed::g_memory_manager.heap_free_bytes();
     void* p = embed::g_memory_manager.heap_alloc(128u);
     check("heap_alloc(128) != nullptr", p != nullptr);
@@ -111,7 +103,7 @@ void test_memory() {
     check_eq<unsigned long long>("двойной free -> heap_faults() == 1",
           embed::g_memory_manager.heap_faults(), 1ull);
 
-    // Запрос больше кучи обязан вернуть nullptr.
+    // Запрос больше кучи — nullptr.
     check("запрос > кучи -> nullptr",
           embed::g_memory_manager.heap_alloc(embed::g_memory_manager.heap_total() + 1u)
               == nullptr);
@@ -136,14 +128,7 @@ void test_memory() {
           embed::g_memory_manager.heap_free_bytes() == before);
 }
 
-// ─────────── Куча: слияние свободных блоков В ОБЕ стороны ───────────
-//
-// Регресс: heap_coalesce() сливал блок только со СЛЕДУЮЩИМ по адресу соседом.
-// Освобождение «A, затем C, затем B» (A, B, C идут подряд) оставляло в
-// free-list два соседних свободных блока — A и B+C, — которые больше никогда
-// не сольются: слияние запускается только при free() освобождаемого блока.
-// heap_free_ сходился, поэтому heap_check() проходил, но first-fit не видел
-// сплошного куска, а heap_largest_free() занижал отчёт.
+// Регресс: heap_coalesce() сливал только со следующим соседом; порядок free «A, C, B» оставлял несшитые блоки.
 void test_heap_coalesce() {
     (void)std::puts("heap coalesce:");
     using embed::g_memory_manager;
@@ -155,14 +140,11 @@ void test_heap_coalesce() {
     }
     const Size total = g_memory_manager.heap_total();
 
-    // Предусловие: куча обязана быть одним сплошным блоком — иначе провал
-    // ниже нельзя однозначно отнести к проверяемому сценарию (например, если
-    // предыдущий тест оставил фрагментацию).
+    // Предусловие: куча одним сплошным блоком.
     check("перед тестом куча — один сплошной блок",
           g_memory_manager.heap_largest_free() == total);
 
-    // Три раунда подряд: слияние обязано быть идемпотентным, а не
-    // «сработать один раз», и не должно терять/задваивать байты.
+    // Три раунда: слияние идемпотентно и не теряет байты.
     for (unsigned round = 0; round < 3u; ++round) {
         void* a = g_memory_manager.heap_alloc(64u);
         void* b = g_memory_manager.heap_alloc(64u);
@@ -170,7 +152,7 @@ void test_heap_coalesce() {
         check("A, B, C выделены", a != nullptr && b != nullptr && c != nullptr);
         if (a == nullptr || b == nullptr || c == nullptr) return;
 
-        // Ключевой порядок освобождения: сначала крайние, потом СЕРЕДИНА.
+        // Ключевой порядок: сначала крайние, потом середина.
         g_memory_manager.heap_free(a);
         g_memory_manager.heap_free(c);
         g_memory_manager.heap_free(b);
@@ -183,7 +165,7 @@ void test_heap_coalesce() {
               g_memory_manager.heap_largest_free(), total);
     }
 
-    // Обратный порядок освобождения (сосед справа) тоже обязан давать один блок.
+    // Обратный порядок (сосед справа) тоже даёт один блок.
     void* x = g_memory_manager.heap_alloc(96u);
     void* y = g_memory_manager.heap_alloc(160u);
     check("X, Y выделены", x != nullptr && y != nullptr);
@@ -194,8 +176,7 @@ void test_heap_coalesce() {
               g_memory_manager.heap_largest_free(), total);
     }
 
-    // Середина занята: слияние назад не должно «проскочить» через занятый
-    // блок и склеить чужие области.
+    // Занятая середина не даёт склеить чужие области.
     void* p1 = g_memory_manager.heap_alloc(128u);
     void* p2 = g_memory_manager.heap_alloc(128u);
     void* p3 = g_memory_manager.heap_alloc(128u);
@@ -208,7 +189,7 @@ void test_heap_coalesce() {
               largest_with_allocated_middle < total);
         check("куча цела при занятой середине", g_memory_manager.heap_check());
 
-        // Освобождаем середину — только теперь всё обязано слиться в один блок.
+        // Освобождаем середину — только теперь всё сливается в один блок.
         g_memory_manager.heap_free(p2);
         check_eq<unsigned long long>("после free(P2) — один блок",
               g_memory_manager.heap_largest_free(), total);
@@ -216,10 +197,7 @@ void test_heap_coalesce() {
               g_memory_manager.heap_check());
     }
 
-    // Стресс: случайные alloc/free. Свойство, которое обязано держаться
-    // всегда: после освобождения ВСЕГО куча снова состоит из ОДНОГО блока,
-    // а free-list не разъезжается с обходом по адресам. Именно это ломало
-    // слияние «только вперёд» на длинной последовательности.
+    // Стресс: после освобождения всего куча снова из одного блока — это и ломало слияние «вперёд».
     {
         constexpr unsigned kSlots = 16u;
         void* slots[kSlots]{};
@@ -256,15 +234,13 @@ void test_heap_coalesce() {
     }
 }
 
-// ─────────────────────────────── планировщик ───────────────────────────────
 namespace {
 embed::task     g_t1, g_t2;
 uint32_t        g_s1[128], g_s2[128];
 
-/// Тело задачи. Без реального переключения контекста (mock) оно не
-/// выполняется, поэтому здесь достаточно пустой реализации.
+/// Тело задачи: на mock без переключения контекста не выполняется.
 void entry(void*) noexcept {}
-} // namespace
+}
 
 void test_scheduler() {
     (void)std::puts("scheduler:");
@@ -283,8 +259,7 @@ void test_scheduler() {
     check("t2.init() == Ok",
           g_t2.init(&entry, nullptr, "t2", 128u, 2u) == Status::Ok);
 
-    // Регистрация должна проходить: раньше add_task() отклонял задачу,
-    // потому что узел уже принадлежал реестру задач.
+    // Регистрация проходит: раньше add_task() отклонял задачу (узел уже в реестре).
     check("add_task(t1) == true", s.add_task(&g_t1, g_s1, 128u));
     check("add_task(t2) == true", s.add_task(&g_t2, g_s2, 128u));
     check_eq<unsigned long long>("task_count() == 2", s.task_count(), 2ull);
@@ -297,14 +272,7 @@ void test_scheduler() {
           s.remove_task(&g_t2) == Status::NotFound);
 }
 
-// ─────────── Пул стеков: только LIFO, учёт без «сирот» ───────────
-//
-// Регресс: stack_free() уменьшал stack_pool_used_ на размер ЛЮБОГО региона, а
-// не только последнего. После free(A) при живом B (выделен позже) вершина
-// уезжала вниз, и следующий stack_alloc() выдавал участок, который уже занят
-// живым стеком. Плюс stack_alloc() не связывал регион со слотом, а
-// task_stack_init() искал слот по задаче — получались «осиротевшие» записи и
-// две записи на одну базу.
+// Регресс пула стеков: stack_free() снимал размер любого региона, а не вершины, и выдавал занятый стек.
 void test_stack_pool() {
     (void)std::puts("stack pool:");
     using embed::g_memory_manager;
@@ -325,7 +293,7 @@ void test_stack_pool() {
     check_eq<unsigned long long>("пул пуст (0 слов занято)",
           g_memory_manager.stack_pool_used(), 0ull);
 
-    // ── 1. Регионы выдаются от вершины, адреса строго возрастают ──
+    // 1. Регионы выдаются от вершины, адреса возрастают.
     uint32_t* a = g_memory_manager.stack_alloc(64u);
     uint32_t* b = g_memory_manager.stack_alloc(64u);
     uint32_t* c = g_memory_manager.stack_alloc(32u);
@@ -335,8 +303,7 @@ void test_stack_pool() {
     check_eq<unsigned long long>("учтено 160 слов",
           g_memory_manager.stack_pool_used(), 160ull);
 
-    // ── 2. Освобождение ИЗ СЕРЕДИНЫ запрещено ──
-    // Прежде именно здесь вершина уезжала вниз, и B/C доставались дважды.
+    // 2. Освобождение из середины запрещено: прежде вершина уезжала и B/C выдавались дважды.
     check("free(A) из середины -> NotSupported",
           g_memory_manager.stack_free(a) == Status::NotSupported);
     check("free(B) из середины -> NotSupported",
@@ -344,8 +311,7 @@ void test_stack_pool() {
     check_eq<unsigned long long>("после отказа учёт не изменился",
           g_memory_manager.stack_pool_used(), 160ull);
 
-    // Вершина обязана остаться на месте: следующий регион получает адрес
-    // сразу за C, а не поверх B.
+    // Вершина остаётся на месте: следующий регион сразу за C, а не поверх B.
     uint32_t* probe = g_memory_manager.stack_alloc(16u);
     check("после отказов вершина не съехала", probe == c + 32u);
     check("пробный регион возвращён (вершина) -> Ok",
@@ -353,9 +319,7 @@ void test_stack_pool() {
     check_eq<unsigned long long>("учёт вернулся к 160",
           g_memory_manager.stack_pool_used(), 160ull);
 
-    // ── 3. LIFO-порядок работает, учёт возвращается к нулю ──
-    // Настоящий bug-сценарий: A и C освобождаются, пока B жив; C — вершина и
-    // возвращается, после чего возвращать A ещё нельзя (сверху B).
+    // 3. LIFO: A и C освобождены при живом B, вершина C вернулась.
     check("free(C) (вершина) -> Ok", g_memory_manager.stack_free(c) == Status::Ok);
     check("free(A) после C -> NotSupported (сверху B)",
           g_memory_manager.stack_free(a) == Status::NotSupported);
@@ -365,7 +329,7 @@ void test_stack_pool() {
     check("free(A) -> Ok", g_memory_manager.stack_free(a) == Status::Ok);
     check_eq<unsigned long long>("пул пуст", g_memory_manager.stack_pool_used(), 0ull);
 
-    // ── 4. Чужие и повторные освобождения не портят учёт ──
+    // 4. Чужие и повторные освобождения не портят учёт.
     check("повторный free(A) -> NotFound",
           g_memory_manager.stack_free(a) == Status::NotFound);
     static uint32_t static_stack[64]{};
@@ -376,9 +340,7 @@ void test_stack_pool() {
     check_eq<unsigned long long>("учёт не поехал",
           g_memory_manager.stack_pool_used(), 0ull);
 
-    // ── 5. Регион, которому задача ещё не отдана, тоже возвращается ──
-    // Прежде такой регион был невидим для stack_free (поиск требовал
-    // task != nullptr): слова пула утекали молча.
+    // 5. Регион без задачи тоже возвращается (прежде был невидим, слова пула утекали).
     uint32_t* d = g_memory_manager.stack_alloc(64u);
     check("D выделен", d != nullptr);
     if (d != nullptr) {
@@ -391,7 +353,7 @@ void test_stack_pool() {
         check("... освобождаем", g_memory_manager.stack_free(d) == Status::Ok);
     }
 
-    // ── 6. Привязка региона к задаче ──
+    // 6. Привязка региона к задаче.
     embed::task t1;
     check("t1.init() == Ok",
           t1.init(&entry, nullptr, "pool1", 64u, 1u) == Status::Ok);
@@ -402,7 +364,7 @@ void test_stack_pool() {
         check("task_stack_init привязал регион E",
               g_memory_manager.task_stack_init(&t1, e, 64u) != nullptr);
 
-        // Тот же размер, но база занята: повторно она выдаваться не должна.
+        // Тот же размер, но база занята: повторно она не выдаётся.
         uint32_t* probe2 = g_memory_manager.stack_alloc(64u);
         check("занятая база не выдаётся второй раз", probe2 != e && probe2 != nullptr);
         if (probe2 != nullptr) {
@@ -412,11 +374,9 @@ void test_stack_pool() {
         check("стек работающей задачи не возвращается -> Busy",
               g_memory_manager.stack_free(e) == Status::Busy);
 
-        // task_unregister() снимает задачу с учёта, но запись региона пула
-        // оставляет — иначе его слова утекли бы (прежнее поведение).
+        // task_unregister() снимает задачу, но запись региона остаётся — иначе утечка.
         g_memory_manager.task_unregister(&t1);
-        // Отказ здесь именно из-за LIFO (сверху F), а НЕ из-за потери записи:
-        // прежде на этом месте был бы NotFound.
+        // Отказ из-за LIFO (сверху F), а не из-за потери записи.
         check("после task_unregister регион всё ещё на учёте",
               g_memory_manager.stack_free(e) == Status::NotSupported);
         check("free(F) (вершина) -> Ok", g_memory_manager.stack_free(f) == Status::Ok);
@@ -426,7 +386,7 @@ void test_stack_pool() {
               g_memory_manager.stack_pool_used(), 0ull);
     }
 
-    // ── 7. Размер в task_stack_init обязан совпасть с размером региона ──
+    // 7. Размер task_stack_init совпадает с размером региона.
     uint32_t* g = g_memory_manager.stack_alloc(48u);
     check("G выделен", g != nullptr);
     if (g != nullptr) {
@@ -439,7 +399,7 @@ void test_stack_pool() {
               g_memory_manager.stack_free(g) == Status::Ok);
     }
 
-    // ── 8. Исчерпание: таблица учёта или размер пула, но не «в минус» ──
+    // 8. Исчерпание — отказ, а не отрицательный учёт.
     {
         constexpr unsigned kMax = 32u;
         uint32_t* blocks[kMax]{};
@@ -471,9 +431,7 @@ void test_stack_pool() {
               g_memory_manager.stack_pool_used(), 0ull);
     }
 
-    // ── 9. Сквозной путь через планировщик ──
-    // alloc -> add_task -> remove_task -> stack_free. Ровно так пул и должен
-    // использоваться: задача не знает, откуда стек, а учёт не теряется.
+    // 9. Сквозной путь: alloc -> add_task -> remove_task -> stack_free.
     embed::task t3;
     check("t3.init() == Ok",
           t3.init(&entry, nullptr, "pool3", 96u, 5u) == Status::Ok);
@@ -490,14 +448,12 @@ void test_stack_pool() {
               g_memory_manager.stack_pool_used(), 0ull);
     }
 
-    // Статический стек задачи в пул не возвращается: он не регион пула.
+    // Статический стек в пул не возвращается.
     check("статический стек задачи -> NotFound",
           g_memory_manager.stack_free(g_s1) == Status::NotFound);
 }
 
-// ─────────────────────── сон -> тик -> пробуждение ───────────────────────
-// Этот путь прежде не покрывался: задача могла уйти в sleep_list и не
-// вернуться (context_switch обнулял current до сохранения SP).
+// Сон -> тик -> пробуждение: прежде задача могла уйти в sleep_list и не вернуться.
 void test_sleep_wake() {
     (void)std::puts("sleep / wake:");
     using embed::Status;
@@ -506,20 +462,17 @@ void test_sleep_wake() {
 
     scheduler& s = scheduler::instance();
 
-    // Время нужно, чтобы тик вообще шёл.
+    // Время нужно, чтобы тик шёл.
     embed::config::OsTimer::Config tcfg{};
     tcfg.default_tick_ms = 10;
     check("OsTimer::Init() == Ok",
           embed::config::OsTimer::Init(tcfg) == Status::Ok);
 
-    // Без регистрации хука TickIsr() не вызывает scheduler::tick(), и тики
-    // не обрабатываются вовсе. Ровно на этой ошибке и был пойман тест.
+    // Без хука TickIsr() тики не обрабатываются — на этом тест и был пойман.
     check("RegisterSystemHook(tick_hook) == Ok",
           embed::config::OsTimer::RegisterSystemHook(&scheduler::tick_hook, nullptr)
               == Status::Ok);
 
-    // Задачи с высоким приоритетом создаём отдельно, чтобы не мешать
-    // предыдущему тесту.
     static task sa, sb;
     static uint32_t sa_stack[48], sb_stack[48];
     auto body = [](void*) noexcept {};
@@ -540,29 +493,25 @@ void test_sleep_wake() {
     check_eq<unsigned long long>("задача ушла в sleep_list",
           s.sleep_count(), 1ull);
 
-    // 2 тика — задача ещё спит.
     embed::config::OsTimer::TickIsr();
     embed::config::OsTimer::TickIsr();
     check_eq<unsigned long long>("через 2 тика ещё спит", s.sleep_count(), 1ull);
 
-    // 3-й тик — задержка истекла.
     embed::config::OsTimer::TickIsr();
     check_eq<unsigned long long>("через 3 тика проснулась", s.sleep_count(), 0ull);
 
-    // Главное: задача НЕ потеряна — либо выполняется, либо в очереди готовых.
+    // Главное: задача не потеряна — выполняется или в очереди готовых.
     check("задача не потеряна (running или ready)",
           s.current_task() == &sa || sa.is_ready());
 
-    // Водяной знак стека должен измеряться и не превышать выданный размер.
+    // Водяной знак стека измеряется и не превышает размер.
     embed::g_memory_manager.update_all_high_water();
     check("водяной знак стека в пределах размера",
           embed::g_memory_manager.task_stack_high_water(&sa) <= 48u);
     check("стек не переполнен",
           !embed::g_memory_manager.task_stack_overflow(&sa));
 
-    // Граничные значения задержки проверяем на самой модели task:
-    // sleep_for(1) обязан разбудить ровно через 1 тик (прежде — через 2),
-    // иначе период сна систематически смещён на тик.
+    // sleep_for(1) будит ровно через 1 тик (прежде — через 2).
     {
         static task probe;
         probe.reset();
@@ -574,8 +523,6 @@ void test_sleep_wake() {
         check("probe.sleep_for(1)", probe.sleep_for(1u));
         check("после sleep_for(1) задача спит", probe.is_sleeping());
         check("tick_delay() — 1-й тик: истекло", probe.tick_delay());
-        // tick_delay() только считает тики; перевод в ready делает
-        // wake_from_sleep(), который вызывает планировщик.
         check("wake_from_sleep() переводит в ready",
               probe.wake_from_sleep() && probe.is_ready());
 
@@ -586,31 +533,19 @@ void test_sleep_wake() {
         check("после 3-го тика истекло", probe.tick_delay());
     }
 
-    // sleep_for(0) — это просто уступка, блокировки быть не должно.
+    // sleep_for(0) — уступка без блокировки.
     sa.set_running();
     check("sleep_for(0) == Ok", s.sleep_for(0u) == Status::Ok);
     check_eq<unsigned long long>("sleep_for(0) не блокирует задачу",
           s.sleep_count(), 0ull);
 
-    // Тик не должен ломать очередь готовых.
     for (unsigned i = 0; i < 20u; ++i) embed::config::OsTimer::TickIsr();
     check("после 20 тиков куча цела", embed::g_memory_manager.heap_check());
     check("после 20 тиков задача всё ещё учтена",
           s.current_task() == &sa || sa.is_ready() || sb.is_ready());
 }
 
-// ─────────── Краевые случаи: remove_task(current) и exit() ───────────
-//
-// Прежде remove_task() для ТЕКУЩЕЙ задачи только обнулял cores_[i].current:
-// задача продолжала исполняться (её уже нет ни в ready, ни в sleep_list —
-// вытеснить некому), а следующее переключение контекста заставало current
-// == nullptr. exit() вообще не инициировал переключение.
-//
-// На mock реального переключения нет (platform trigger_context_switch — пустая
-// функция), поэтому проверяем УЧЁТНУЮ часть: снятие с очередей, выбор новой
-// текущей задачи и состояние завершённой задачи. Для этого вызываем
-// scheduler::context_switch() явно — он делает ту же работу, что делает
-// PendSV-обработчик на железе (save/load контекста на mock — заглушки).
+// Краевые случаи remove_task(current) и exit(): на mock проверяется учётная часть.
 void test_remove_current_and_exit() {
     (void)std::puts("remove current / exit:");
     using embed::Size;
@@ -627,9 +562,7 @@ void test_remove_current_and_exit() {
 
     auto body = [](void*) noexcept {};
 
-    // ── 1. remove_task(ТЕКУЩЕЙ задачи) ──
-    // Свежая задача с высшим приоритетом (0) гарантирует, что pick_next()
-    // выберет именно задачу, а не idle (у idle приоритет самый низкий).
+    // 1. remove_task(текущей): задача с приоритетом 0, чтобы pick_next() выбрал её.
     static task tc;
     static uint32_t tc_stack[64];
     check("tc.init() == Ok", tc.init(body, nullptr, "cur", 64u, 0u) == Status::Ok);
@@ -653,29 +586,26 @@ void test_remove_current_and_exit() {
     check("повторный remove_task -> NotFound",
           s.remove_task(cur) == Status::NotFound);
 
-    // Ядро обязано получить новую задачу, а не остаться без current.
     s.context_switch();
     check("после remove_task(current) ядро получило задачу",
           s.current_task() != nullptr);
     check("... и это НЕ удалённая задача", s.current_task() != cur);
 
-    // А удаление НЕ текущей задачи переключения не требует: проверяем, что
-    // исправление точечное, а не «дёргаем переключение всегда».
+    // Удаление не текущей задачи переключения не требует.
     {
         static task tidle;
         static uint32_t tidle_stack[32];
         check("tidle.init() == Ok",
               tidle.init(body, nullptr, "other", 32u, 1u) == Status::Ok);
         check("add_task(tidle)", s.add_task(&tidle, tidle_stack, 32u));
-        // add_task() сам может запросить вытеснение (если новая задача
-        // приоритетнее текущей) — поэтому снимок берём ПОСЛЕ него.
+        // add_task() сам может запросить вытеснение — снимок берём после него.
         const Size sw = s.switch_requests();
         check("remove_task(не текущей) == Ok", s.remove_task(&tidle) == Status::Ok);
         check("remove_task(не текущей) не просит переключение",
               s.switch_requests() == sw);
     }
 
-    // ── 2. exit() текущей задачи ──
+    // 2. exit() текущей задачи.
     static task te;
     static uint32_t te_stack[64];
     check("te.init() == Ok", te.init(body, nullptr, "exit", 64u, 0u) == Status::Ok);
@@ -699,20 +629,11 @@ void test_remove_current_and_exit() {
         check("exit() не оставил задачу в ready", !ex->is_ready());
     }
 
-    // Планировщик возвращаем в рабочее состояние: ядру нужен current.
     s.context_switch();
     check("после exit() ядро получило задачу", s.current_task() != nullptr);
 }
 
-// ─────────── Подготовка переключения (то, что делает PendSV) ───────────
-//
-// context_switch() = save_context → prepare_context_switch → load_context.
-// На МКУ СЕРЕДИНУ вызывает обработчик PendSV, и он обязан ВЕРНУТЬСЯ: если бы
-// загрузку контекста делал C-код (platform_load_context с `bx 0xFFFFFFFD`),
-// кадры обработчика остались бы в MSP навсегда и стек кончился бы за десятки
-// переключений (см. platforms/stm32/platform_ops.cpp). Поэтому выбор следующей
-// задачи вынесен в отдельную функцию, и её учётную часть можно проверить на
-// хосте — здесь проверяется именно она.
+// prepare_context_switch() проверяется отдельно: на МКУ её середину вызывает PendSV.
 void test_prepare_context_switch() {
     (void)std::puts("подготовка переключения (середина PendSV):");
     using embed::Status;
@@ -727,15 +648,13 @@ void test_prepare_context_switch() {
 
     auto body = [](void*) noexcept {};
 
-    // Задача с высшим приоритетом: она обязана быть выбрана, если текущая
-    // задача не running (в этом случае вытеснять нечего).
+    // Задача с высшим приоритетом выбирается, если текущая не running.
     static task hi;
     static uint32_t hi_stack[64];
     check("hi.init() == Ok", hi.init(body, nullptr, "pendsv", 64u, 0u) == Status::Ok);
     check("hi добавлена", s.add_task(&hi, hi_stack, 64u));
 
-    // «SP, который вернул save_context()» — на хосте его роль играет любой
-    // указатель: важно, куда планировщик его запишет.
+    // Роль SP на хосте играет любой указатель.
     static uint32_t fake_frame[16];
     uint32_t* const saved_sp = &fake_frame[8];
 
@@ -744,9 +663,7 @@ void test_prepare_context_switch() {
 
     uint32_t* next_sp = s.prepare_context_switch(saved_sp);
 
-    // Главный инвариант: вернулся SP ИМЕННО той задачи, которая стала текущей.
-    // Обработчик загрузит контекст ровно отсюда, поэтому расхождение означало
-    // бы запуск одной задачи по кадрам другой.
+    // Вернулся SP именно той задачи, которая стала текущей.
     check("вернулся не nullptr (загружать контекст есть откуда)", next_sp != nullptr);
     check("вернулся SP новой текущей задачи",
           next_sp != nullptr && next_sp == s.current_task()->load_sp());
@@ -754,33 +671,27 @@ void test_prepare_context_switch() {
           s.current_task() != nullptr && s.current_task()->is_running());
 
     if (was_running) {
-        // Уходящая задача обязана быть сохранена ДО выбора следующей: её SP
-        // записан в её же TCB, а сама она возвращена в очередь готовых.
+        // Уходящая задача сохраняется до выбора следующей.
         check("SP уходящей задачи записан в её TCB", before->load_sp() == saved_sp);
-        // Состояние вытесненной задачи — suspended («вытеснена и стоит в
-        // ready-очереди»): это то, что ставит task::suspend(), и именно его
-        // разбирает wakeup(). Здесь важно, что задача НЕ потеряна.
+        // Вытесненная задача — suspended в ready-очереди (её разбирает wakeup()).
         check("уходящая задача не потеряна (в очереди готовых)",
               before->state() == embed::task_state::suspended || before->is_ready());
         check("уходящая задача больше не current", s.current_task() != before);
     }
 
-    // Повторный вызов без сохранённого SP (так делает первый вызов обработчика
-    // на mock, где save_context возвращает nullptr) не должен ничего ломать.
+    // Повторный вызов без сохранённого SP ничего не ломает.
     TaskHandler cur = s.current_task();
     uint32_t* again = s.prepare_context_switch(nullptr);
     check("без сохранённого SP переключение всё равно состоялось", again != nullptr);
     check("и вернулся SP текущей задачи",
           again != nullptr && again == s.current_task()->load_sp());
     if (cur != nullptr && cur != s.current_task()) {
-        // Прежняя задача была running — её сняли с ядра, но не потеряли.
         check("снятая задача не потеряна",
               cur->state() == embed::task_state::suspended ||
               cur->is_ready() || cur->is_sleeping() || cur->is_blocked());
     }
 }
 
-// ─────────────────────────────── утилиты ───────────────────────────────
 void test_utilities() {
     (void)std::puts("utilities:");
     using namespace embed::utilities;
@@ -792,7 +703,6 @@ void test_utilities() {
     os_rand_init(&ctx, 0u);
     check("seed == 0 заменяется (xorshift не залипает)", os_rand(&ctx) != 0u);
 
-    // Диапазон не выходит за границы.
     os_rand_ctx_t rctx{12345u};
     bool in_range = true;
     for (int i = 0; i < 1000; ++i) {
@@ -812,12 +722,7 @@ void test_utilities() {
     check("memset_ зануляет весь буфер", zeroed);
 }
 
-// ───────────────────────────── atomic_t ─────────────────────────────
-//
-// atomic_t — единственный способ атомарного доступа в MCFrame (замена
-// std::atomic и «голым» __atomic_*-встройкам), поэтому его контракт должен
-// быть зафиксирован проверками: у builtin-функций нет ни типовой проверки,
-// ни защиты от потери порядка доступа к памяти.
+// atomic_t — единственный способ атомарного доступа; контракт фиксируется проверками.
 void test_atomic() {
     (void)std::puts("atomic_t:");
     using embed::atomic_bool;
@@ -832,8 +737,7 @@ void test_atomic() {
     n.store(9u, MemoryOrderRelease);
     check_eq<unsigned>("store/load с заданным порядком", n.load(MemoryOrderAcquire), 9u);
 
-    // exchange обязан вернуть ПРЕЖНЕЕ значение, иначе на нём нельзя
-    // строить захват (как в completion::post).
+    // exchange возвращает ПРЕЖНЕЕ значение (на этом строится захват).
     check_eq<unsigned>("exchange возвращает прежнее", n.exchange(11u), 9u);
     check_eq<unsigned>("exchange записал новое", n.load(), 11u);
 
@@ -882,11 +786,7 @@ void test_atomic() {
     check("store(false) снимает флаг", !flag.load());
 }
 
-// ─────────────────────── счётчик семафора (atomic_t) ───────────────────────
-//
-// Раньше счётчик был обычным uint32_t, а value() читал его «голым»
-// __atomic_load_n. Проверяем оба пути: под критической секцией (wait/
-// try_wait/signal) и БЕЗ неё (signal_from_isr), включая ограничение MaxCount.
+// Счётчик семафора — atomic_t: проверяются пути под Lock и из ISR, включая MaxCount.
 void test_semaphore_counters() {
     (void)std::puts("semaphore:");
     using embed::sem_type;
@@ -922,10 +822,7 @@ void test_semaphore_counters() {
           bs_isr.wait() == Status::Ok);
 
 #if MCFRAME_TEST_HOOKS
-    // Регресс B1: signal_from_isr при непустой очереди ожидания будил задачу,
-    // но НЕ клал ресурс в счётчик. Проснувшаяся задача видела 0 и снова
-    // засыпала — сигнал терялся. Хук сигналит ровно в момент, когда задача
-    // уже стоит в wait_queue (под тем же Lock).
+    // Регресс B1: signal_from_isr будил задачу, но не клал ресурс в счётчик — сигнал терялся.
     struct WaiterHook {
         semaphore<sem_type::binary>* sem;
         unsigned signals;
@@ -952,10 +849,7 @@ void test_semaphore_counters() {
 #endif
 }
 
-// ───────────────────────── вложенная критическая секция ─────────────────────
-// Mock считает уровень вложенности: critical_enter() возвращает предыдущий
-// уровень. Если деструктор Lock после unlock_early() вызовет critical_exit()
-// ещё раз, внешняя секция окажется преждевременно снята.
+// Mock считает вложенность: деструктор Lock после unlock_early() не должен снимать внешнюю секцию.
 uint32_t critical_level_probe() {
     const uint32_t level = embed::platform::ops().critical_enter();
     embed::platform::ops().critical_exit(level);
@@ -987,7 +881,7 @@ void test_nested_critical_section() {
                        critical_level_probe(), 0u);
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== MCFrame self-tests (mock) ===");

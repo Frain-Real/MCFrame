@@ -1,13 +1,4 @@
-// tests/test_smp.cpp
-// ---------------------------------------------------------------------------
-// Межъядерные проверки планировщика на mock-платформе.
-//
-// Настоящего SMP на хосте нет: mock умеет лишь «притворяться» несколькими
-// ядрами — тест вручную выбирает, от имени какого ядра работает планировщик,
-// и подменяет контекстные функции. Поэтому проверяется УЧЁТНАЯ часть:
-// платформенный контракт IPI и то, что удаление текущей задачи одного ядра
-// с другого ядра действительно шлёт IPI и оставляет ядро без current.
-// ---------------------------------------------------------------------------
+// Межъядерные проверки на mock: IPI и удаление текущей задачи другого ядра.
 #include "os/core/memory/memory_manager.hpp"
 #include "os/core/task/sheduler.hpp"
 #include "os/iplatform.hpp"
@@ -39,7 +30,6 @@ void check_eq(const char* what, T got, T expected) {
 
 void body(void*) noexcept {}
 
-// ─────────────────────── платформенный контракт IPI ───────────────────────
 void test_ipi_contract() {
     (void)std::puts("platform IPI:");
 
@@ -62,7 +52,6 @@ void test_ipi_contract() {
     embed::mock_platform::reset_ipi_counters();
 }
 
-// ───────────── удаление текущей задачи другого ядра ─────────────
 void test_remove_task_other_core() {
     (void)std::puts("remove_task on another core:");
 
@@ -97,8 +86,7 @@ void test_remove_task_other_core() {
     check("add fallback на ядро 1",
           s.add_task(&fallback, fallback_stack, 96u, 1u));
 
-    // Имитируем выбор задачи ядром 1. На mock context_switch() не трогает
-    // регистры, но обновляет учёт current/ready — этого достаточно.
+    // Имитируем выбор задачи ядром 1: context_switch() обновляет учёт current/ready.
     embed::mock_platform::set_current_core(1u);
     s.context_switch();
     check("ядро 1: victim стала текущей", s.current_task() == &victim);
@@ -120,9 +108,7 @@ void test_remove_task_other_core() {
     check_eq<unsigned long long>("victim удалена из реестра",
                                  s.task_count(), 1u);
 
-    // Ядро 1 получило IPI: current обнулён, но контекст удалённой задачи
-    // ещё исполняется. Тик (или обработчик IPI) обязан запросить смену, а
-    // переключение — выбрать следующую задачу, а не оставить current пустым.
+    // Ядро 1 получило IPI: current обнулён, но контекст ещё исполняется — нужна смена.
     embed::mock_platform::set_current_core(1u);
     check("ядро 1: current удалён", s.current_task() == nullptr);
     const embed::Size before_ipi = s.switch_requests();
@@ -144,7 +130,7 @@ void test_remove_task_other_core() {
                                  s.task_count(), 1u);
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== MCFrame SMP tests ===");

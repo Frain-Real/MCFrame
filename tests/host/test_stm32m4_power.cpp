@@ -1,9 +1,4 @@
-// tests/host/test_stm32m4_power.cpp
-// ---------------------------------------------------------------------------
-// Регрессия deep sleep STM32F4/G4. Собирается настоящий power_m4.cpp с
-// моделью регистров: проверяется, что RTC wakeup настроен на 1 Гц (WUCKSEL),
-// проходит через EXTI line 22 и NVIC, а после STOP снят.
-// ---------------------------------------------------------------------------
+// Регрессия deep sleep F4/G4: RTC wakeup 1 Гц (WUCKSEL) -> EXTI22 -> NVIC, снимается после STOP.
 #include "stm32m4_regs_fake.hpp"
 #include "rtc_m4.hpp"
 
@@ -52,7 +47,7 @@ void fakeWfi() noexcept {
     }
 }
 
-} // namespace embed::test
+}
 
 uint32_t SystemCoreClock = 16000000u;
 static uint32_t g_system_init_calls = 0u;

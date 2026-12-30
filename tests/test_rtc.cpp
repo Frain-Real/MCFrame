@@ -1,4 +1,3 @@
-// tests/test_rtc.cpp
 #include "os/time/rtc.hpp"
 #include "os/config/time_config.hpp"
 
@@ -49,11 +48,11 @@ int main() {
     const DateTime dt = clock.now();
     check("calendar year", dt.year == 2026u && dt.month == 1u && dt.day == 1u);
 
-    // Потеря RTC (например, села батарейка) не должна выдавать ложное время.
+    // Потеря RTC не должна выдавать ложное время.
     backend.invalidate();
     check("invalid RTC rejected", clock.sync_from_rtc() == Status::TimeNotSynced);
 
-    // persist() должен сохранить уже установленное системное время.
+    // persist() должен сохранить установленное системное время.
     clock.set_epoch(kEpoch + 10u);
     backend.invalidate();
     check("persist after re-set", clock.persist() == Status::Ok);

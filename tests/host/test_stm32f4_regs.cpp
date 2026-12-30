@@ -1,4 +1,3 @@
-// tests/host/test_stm32f4_regs.cpp
 #include "stm32f4_regs_fake.hpp"
 
 #include <cstdio>
@@ -11,7 +10,7 @@ void check(const char* what, bool ok) {
     if (!ok) ++g_failed;
     (void)std::printf("  [%s] %s\n", ok ? "OK  " : "FAIL", what);
 }
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== F4/G4 register models ===");

@@ -1,23 +1,12 @@
-// tests/test_power.cpp
-// ---------------------------------------------------------------------------
-// Супервизор энергосбережения: учёт нагрузки, горизонт сна, допуск глубокого
-// сна, корректировка времени после STOP и профили частоты.
-//
-// ПОЧЕМУ НА МОДЕЛЬНОЙ ПЛАТФОРМЕ
-// Цена ошибки в этой подсистеме — не «медленно», а «уснул и не проснулся»:
-// в STOP гаснет тактирование, и незавершённый обмен или неразбуженный таймер
-// не лечатся ничем, кроме Reset. Модель (platform_power_mock.hpp) позволяет
-// воспроизвести все такие состояния явно: источника пробуждения нет,
-// будильник грубый, платформа отказала во входе, сон оказался длиннее
-// запрошенного. Каждое решение супервизора здесь проверяется числом.
-// ---------------------------------------------------------------------------
+// Супервизор энергосбережения: учёт нагрузки, горизонт сна, допуск глубокого сна и профили частоты.
+// Цена ошибки — «уснул и не проснулся»: модель позволяет воспроизвести все состояния явно.
 #include "os/power/power.hpp"
 
 #include "os/config/time_config.hpp"
 #include "os/core/memory/memory_manager.hpp"
 #include "os/core/task/sheduler.hpp"
 
-#include "platform_power_mock.hpp"   // модель энергосбережения mock-платформы
+#include "platform_power_mock.hpp"
 #include "platform_critical_mock.hpp"
 
 #include <cstdio>
@@ -64,15 +53,10 @@ void tick(uint32_t times) {
     for (uint32_t i = 0; i < times; ++i) OsTimer::TickIsr();
 }
 
-// ─────────────────────────── Арифметика частоты ─────────────────────────────
-
 void test_project_load() {
     (void)std::puts("проекция нагрузки на другую частоту:");
 
-    // Нагрузка обратно пропорциональна частоте: 50 % на 72 МГц — это 450 %
-    // на 8 МГц. Это и есть инструмент выбора СТАТИЧЕСКОГО профиля: цифра
-    // >100 означает «на этой частоте система не успеет», какой бы
-    // экономичной она ни выглядела.
+    // Нагрузка обратно пропорциональна частоте: 50 % на 72 МГц — это 450 % на 8 МГц.
     check_eq<unsigned long long>(
         "50 % на 72 МГц -> 450 % на 8 МГц",
         embed::power::project_load_percent(50u, 72000000u, 8000000u), 450ull);
@@ -92,8 +76,6 @@ void test_project_load() {
         "неизвестная частота — вход без изменений",
         embed::power::project_load_percent(40u, 0u, 8000000u), 40ull);
 }
-
-// ─────────────────────────────── Настройка ─────────────────────────────────
 
 void test_init_and_profile() {
     (void)std::puts("инициализация и профиль частоты:");
@@ -118,8 +100,7 @@ void test_init_and_profile() {
     check("configure() на инициализированном == Ok",
           P0().configure(cfg) == Status::Ok);
 
-    // DeepSleep, которого у платформы нет, обязан быть ошибкой конфигурации,
-    // а не тихим «мы не спим» — иначе отчёт введёт в заблуждение.
+    // DeepSleep, которого у платформы нет, — ошибка конфигурации, а не тихое «не спим».
     mock::PowerModel saved = mock::power_model();
     mock::power_model().caps = static_cast<uint32_t>(embed::platform::PowerCaps::Sleep);
     Config deep_cfg = cfg;
@@ -139,14 +120,11 @@ void test_init_and_profile() {
           static_cast<unsigned long long>(P0().profile()),
           static_cast<unsigned long long>(Profile::LowPower));
 
-    // Обратно в Performance: mock это позволяет (на STM32 LowPower — выбор
-    // на всю загрузку, там set_profile вернул бы 0).
+    // Обратно в Performance: на STM32 LowPower — выбор на всю загрузку.
     check("возврат в Performance == Ok", P0().configure(cfg) == Status::Ok);
     check_eq<unsigned long long>("частота снова 72 МГц",
           P0().sysclk_hz(), 72000000ull);
 }
-
-// ──────────────────────────── Учёт нагрузки ────────────────────────────────
 
 void test_load_accounting() {
     (void)std::puts("учёт нагрузки:");
@@ -161,9 +139,7 @@ void test_load_accounting() {
     tcfg.default_tick_ms = 1;
     check("OsTimer::Init == Ok", OsTimer::Init(tcfg) == Status::Ok);
 
-    // Порядок регистрации важен: супервизор должен увидеть, ЧТО исполнялось
-    // в момент прерывания, ДО того как планировщик в этом же тике сменит
-    // задачу. Поэтому его хук — первым.
+    // Хук супервизора — первым: он должен видеть, что исполнялось в момент тика.
     check("hook(power) == Ok",
           OsTimer::RegisterSystemHook(&Supervisor::tick_hook, nullptr) == Status::Ok);
     check("hook(scheduler) == Ok",
@@ -171,17 +147,15 @@ void test_load_accounting() {
     check("OsTimer::Start == Ok", OsTimer::Start() == Status::Ok);
     check_eq<unsigned long long>("тик = 1 мс", OsTimer::TickMs(), 1ull);
 
-    // Без start() планировщик не обрабатывает тики (tick() сразу выходит), и
-    // спящие задачи не просыпаются — на это и был пойман первый прогон.
+    // Без start() тики не обрабатываются, и спящие задачи не просыпаются.
     check("scheduler::start == Ok", s.start() == Status::Ok);
     check("исполняется idle-задача после start()", s.idle_running());
 
-    // ── Окно 1: 400 мс простоя, затем 600 мс работы ──
     tick(400u);
 
     auto body = [](void*) noexcept {};
     check("задача создана",
-          g_busy.init(body, nullptr, "busy", 48u, /*priority*/ 1u) == Status::Ok);
+          g_busy.init(body, nullptr, "busy", 48u,1u) == Status::Ok);
     check("задача добавлена", s.add_task(&g_busy, g_busy_stack, 48u));
     s.context_switch();
     check("исполняется задача, а не idle", !s.idle_running());
@@ -193,10 +167,7 @@ void test_load_accounting() {
     check_eq<unsigned long long>("пик, %", s1.peak_load_percent, 60ull);
     check_eq<unsigned long long>("средняя, %", s1.avg_load_percent, 60ull);
 
-    // ── Окно 2: 200 мс простоя, 800 мс работы ──
-    // Задача сама уходит в сон на 200 тиков: пока она спит, ядро занимает
-    // idle. Просыпается она ровно на 200-м тике — это и есть проверка, что
-    // «простой» считается по фактическому исполнению, а не по календарю.
+    // Задача сама спит 200 тиков: «простой» считается по фактическому исполнению, а не календарю.
     check("задача уснула на 200 тиков", s.sleep_for(200u) == Status::Ok);
     s.context_switch();
     check("пока задача спит, исполняется idle", s.idle_running());
@@ -214,8 +185,6 @@ void test_load_accounting() {
     check_eq<unsigned long long>("простой второго окна, мс", s2.idle_ms, 0ull);
     check("текущее окно начато заново", s2.window_ms < 1000u);
 }
-
-// ─────────────────────────── Горизонт сна ──────────────────────────────────
 
 void test_horizon() {
     (void)std::puts("горизонт сна (сколько можно спать):");
@@ -239,7 +208,7 @@ void test_horizon() {
     tick(5u);
     check("задача проснулась", s.sleep_count() == 0u);
 
-    // Программный таймер ОС: его срок тоже граница сна.
+    // Таймер ОС — тоже граница сна.
     OsTimer::TimerHandle th{};
     auto cb = [](void*) noexcept {};
     check("таймер создан",
@@ -256,8 +225,6 @@ void test_horizon() {
           OsTimer::TickMs(), 1ull);
 }
 
-// ───────────────────────── Допуск глубокого сна ────────────────────────────
-
 void test_deep_sleep_policy() {
     (void)std::puts("допуск глубокого сна:");
 
@@ -269,7 +236,7 @@ void test_deep_sleep_policy() {
     cfg.allow_deep_sleep   = true;
     cfg.deep_sleep_min_ms  = 8u;
 
-    // ── Источник пробуждения не вооружён ──
+    // Источник пробуждения не вооружён.
     m.deep_horizon_ms = 0u;
     check("configure(deep) == Ok", P0().configure(cfg) == Status::Ok);
 
@@ -283,7 +250,7 @@ void test_deep_sleep_policy() {
     check_eq<unsigned long long>("в DeepSleep не входили",
           m.deep_calls, 0ull);
 
-    // ── Будильник есть, но горизонт короче порога окупаемости ──
+    // Будильник есть, но горизонт короче порога окупаемости.
     m.deep_horizon_ms     = 5000u;
     m.deep_granularity_ms = 1000u;
     P0().set_wake_hint_ms(500u);
@@ -293,7 +260,7 @@ void test_deep_sleep_policy() {
     check_eq<unsigned long long>("отказ: горизонт короче порога + гранулярность",
           stats().refused_short - before.refused_short, 1ull);
 
-    // ── Систему удерживает незавершённый обмен ──
+    // Незавершённый обмен удерживает систему.
     P0().set_wake_hint_ms(0u);
     {
         auto lease = P0().keep_awake();
@@ -308,7 +275,7 @@ void test_deep_sleep_policy() {
     check_eq<unsigned long long>("удержание отпущено",
           P0().keep_awake_count(), 0ull);
 
-    // ── Никто не мешает: уходим в глубокий сон ──
+    // Никто не мешает — глубокий сон.
     const uint64_t now_before = OsTimer::NowMs();
     const uint64_t ticks_before = s.tick_count();
     const uint32_t deep_before = stats().deep_sleep_entries;
@@ -327,7 +294,7 @@ void test_deep_sleep_policy() {
     check_eq<unsigned long long>("тики планировщика «догнали» сон",
           s.tick_count() - ticks_before, 5000ull);
 
-    // ── Платформа отказала во входе ──
+    // Платформа отказала во входе.
     m.deep_enter = false;
     uint32_t idle2 = m.idle_calls;
     P0().on_idle();
@@ -338,16 +305,13 @@ void test_deep_sleep_policy() {
     m.deep_enter = true;
 }
 
-// ───────────── Время сна и спящие задачи (главная проверка) ────────────────
-
 void test_deep_sleep_time_accounting() {
     (void)std::puts("сон и сроки задач:");
 
     scheduler& s = scheduler::instance();
     mock::PowerModel& m = mock::power_model();
 
-    // ── Задача, срок которой истекает ВНУТРИ сна ──
-    // Горизонт берётся по её сроку: спать дольше — проспать задачу.
+    // Задача с дедлайном внутри сна: горизонт по её сроку, иначе проспим.
     P0().set_wake_hint_ms(5000u);
     m.deep_horizon_ms = 5000u;
     s.context_switch();                       // задача снова на ядре
@@ -369,15 +333,11 @@ void test_deep_sleep_time_accounting() {
           s.sleep_count(), 0ull);
     check("задача стала готовой", g_busy.is_ready());
 
-    // ── Задача, чей срок НЕ истёк внутри сна ──
-    // Здесь проверяется именно «догон» задержек: без него задача ждала бы
-    // ещё столько же тиков, сколько проспала система.
+    // «Догон» задержек: без него задача ждала бы ещё столько же тиков.
     P0().set_wake_hint_ms(4000u);
     s.context_switch();
     check("задача уснула на 5000 тиков", s.sleep_for(5000u) == Status::Ok);
-    // На реальном МКУ спящая задача немедленно уступает ядро (yield внутри
-    // sleep_for); на хосте переключения нет, поэтому делаем его явно — иначе
-    // последующие тики записались бы в «занято» и статистика соврала бы.
+    // На хосте переключения нет — делаем явно, иначе тики запишутся в «занято».
     s.context_switch();
     P0().on_idle();
     check_eq<unsigned long long>("спали по подсказке", m.last_request_ms, 4000ull);
@@ -386,15 +346,11 @@ void test_deep_sleep_time_accounting() {
     check_eq<unsigned long long>("задача всё ещё в sleep_list",
           s.sleep_count(), 1ull);
 
-    // Досыпаем остаток обычными тиками — задача обязана проснуться ровно
-    // через 1000 тиков, а не через 5000.
+    // Досыпаем остаток: задача обязана проснуться через 1000 тиков, а не 5000.
     tick(1000u);
     check_eq<unsigned long long>("доспала ровно остаток", s.sleep_count(), 0ull);
 
-    // ── Сон оказался длиннее запрошенного (гранулярность будильника) ──
-    // RTC на STM32F1 будит с точностью до секунды, поэтому платформа вправе
-    // вернуть больше, чем просили. Время ОС обязано продвинуться на
-    // ИЗМЕРЕННОЕ значение, иначе таймеры уедут назад.
+    // RTC будит с точностью до секунды: время ОС должно продвинуться на ИЗМЕРЕННОЕ.
     P0().set_wake_hint_ms(6000u);
     m.deep_slept_ms = 7000u;
     const uint64_t now_before = OsTimer::NowMs();
@@ -406,21 +362,17 @@ void test_deep_sleep_time_accounting() {
     m.deep_slept_ms = 0u;
     P0().set_wake_hint_ms(0u);
 
-    // ── Остановленный таймер: продвигать время нечем ──
     check("OsTimer::Stop == Ok", OsTimer::Stop() == Status::Ok);
     check("AdvanceMs при остановленном таймере -> Unavailable",
           OsTimer::AdvanceMs(10u) == Status::Unavailable);
     check("AdvanceMs(0) == Ok", OsTimer::AdvanceMs(0u) == Status::Ok);
 }
 
-// ─────────────────────────────── Статистика ────────────────────────────────
-
 void test_stats_summary() {
     (void)std::puts("итоговая статистика:");
 
     const Stats s = stats();
-    // Значения по конкретным окнам проверены в тесте нагрузки; здесь важно,
-    // что счётчики не «поехали» и что отказы посчитаны по причинам.
+    // Здесь важно, что счётчики не «поехали» и отказы посчитаны по причинам.
     check("окон измерения не меньше двух", s.windows >= 2u);
     check_eq<unsigned long long>("пик загрузки, % (второе окно)", s.peak_load_percent, 80ull);
     check_eq<unsigned long long>("входов в Sleep > 0", s.sleep_entries > 0u, 1ull);
@@ -434,7 +386,7 @@ void test_stats_summary() {
           Supervisor::static_bytes() > 0u);
 }
 
-} // namespace
+}
 
 int main() {
     using namespace embed;

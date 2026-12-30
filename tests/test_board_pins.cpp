@@ -1,12 +1,4 @@
-// tests/test_board_pins.cpp
-// ---------------------------------------------------------------------------
-// Декларативная карта пинов: поиск слотов и обнаружение конфликтов.
-//
-// Проверки делятся на две группы:
-//   * static_assert — ошибки платы обязаны быть ошибкой КОМПИЛЯЦИИ, а не
-//     рантайм-диагностикой (именно ради этого карта constexpr);
-//   * runtime — позитивные запросы к карте (какой пин у USART1_TX, какой AF).
-// ---------------------------------------------------------------------------
+// Декларативная карта пинов: поиск слотов и конфликты (static_assert + runtime).
 #include "boards/pin_map.hpp"
 #include "boards/f103_generic/pins.hpp"
 
@@ -34,7 +26,7 @@ constexpr Pin PA10{Port::A, 10u};
 constexpr Pin PA5{Port::A, 5u};
 constexpr Pin PA0{Port::A, 0u};
 
-// ── Пригодная карта: USART1 + SPI1 + PWM + ADC + LED ──
+// Пригодная карта: USART1 + SPI1 + PWM + ADC + LED.
 constexpr PinMap<6> kGood = PinMap<6>{{
     {PA9,   Signal::UartTx, 1u, 7u, 0u},
     {PA10,  Signal::UartRx, 1u, 7u, 0u},
@@ -47,21 +39,21 @@ static_assert(kGood.valid(), "пригодная карта не должна к
 static_assert(kGood.pin(Signal::UartTx, 1u) == PA9, "USART1_TX должен быть на PA9");
 static_assert(kGood.alternate(Signal::UartTx, 1u) == 7u, "AF USART1_TX должен быть 7");
 
-// ── Одна нога в двух ролях ──
+// Одна нога в двух ролях.
 constexpr PinMap<2> kSamePin = PinMap<2>{{
     {PA9, Signal::UartTx, 1u, 7u, 0u},
     {PA9, Signal::SpiSck, 1u, 5u, 0u},
 }};
 static_assert(!kSamePin.valid(), "PA9 не может быть одновременно USART1_TX и SPI1_SCK");
 
-// ── Один слот на двух ногах ──
+// Один слот на двух ногах.
 constexpr PinMap<2> kSameSlot = PinMap<2>{{
     {PA9,  Signal::UartTx, 1u, 7u, 0u},
     {PA10, Signal::UartTx, 1u, 7u, 0u},
 }};
 static_assert(!kSameSlot.valid(), "USART1_TX не может быть на двух ногах");
 
-// ── Незаданный пин и AF вне диапазона ──
+// Незаданный пин и AF вне диапазона.
 constexpr PinMap<2> kBadPin = PinMap<2>{{
     {Pin{}, Signal::Led, 0u, 0u, 0u},
     {PA9,   Signal::UartTx, 1u, 7u, 0u},
@@ -73,14 +65,14 @@ constexpr PinMap<1> kBadAf = PinMap<1>{{
 }};
 static_assert(!kBadAf.valid(), "AF 16 не существует");
 
-// ── GPIO/LED не считаются «слотом периферии»: два LED на разных ногах законны ──
+// GPIO/LED не считаются слотом периферии.
 constexpr PinMap<2> kTwoLeds = PinMap<2>{{
     {Pin{Port::C, 13u}, Signal::Led, 0u, 0u, 0u},
     {Pin{Port::C, 14u}, Signal::Led, 1u, 0u, 0u},
 }};
 static_assert(kTwoLeds.valid(), "два LED — не конфликт функционального слота");
 
-} // namespace
+}
 
 int main() {
     std::printf("=== Декларативная карта пинов ===\n");

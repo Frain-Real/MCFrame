@@ -1,11 +1,4 @@
-// tests/test_async.cpp
-// ---------------------------------------------------------------------------
-// Тесты модуля асинхронного ввода-вывода.
-//
-// Проверяется главное обещание модуля: пользователь пишет ЛИНЕЙНЫЙ код,
-// а внутри работает асинхронный механизм, и результат одинаков независимо
-// от выбранной стратегии (Polling / Async / Dma).
-// ---------------------------------------------------------------------------
+// Асинхронный ввод-вывод: одинаковый результат для Polling/Async/Dma.
 #include "os/async/async_port.hpp"
 #include "os/config/time_config.hpp"
 #include "os/core/memory/memory_manager.hpp"
@@ -16,8 +9,6 @@
 #include <cstdio>
 #include <cstring>
 
-// Тест использует типы ядра без квалификации: так он читается как
-// пользовательский код, для которого модуль и написан.
 using namespace embed;
 using namespace embed::async;
 
@@ -42,11 +33,7 @@ void check(const char* what, bool ok) {
     (void)std::printf("  [%s] %s\n", ok ? "OK  " : "FAIL", what);
 }
 
-// ─────────────────── Общая «шина» для всех стратегий ───────────────────────
-//
-// Имитирует UART: приёмный буфер, передатчик, и «железо», которое
-// завершает операцию либо сразу (DMA), либо по опросу (Polling),
-// либо по «прерыванию» (Async).
+// Общая «шина»: передача завершается сразу (DMA), по опросу (Polling) или по прерыванию (Async).
 struct FakeBus {
     static constexpr Size kFifo = 32u;
 
@@ -57,7 +44,6 @@ struct FakeBus {
     uint8_t tx[kFifo]{};
     Size    tx_len   = 0u;
 
-    // Сколько «тиков железа» нужно, чтобы передача завершилась.
     uint32_t latency_ticks = 0u;
     uint32_t elapsed_ticks = 0u;
 
@@ -75,7 +61,7 @@ struct FakeBus {
         tx_pending = 0u;
     }
 
-    /// «Железо» продвинулось на один шаг. Возвращает true, если завершилось.
+    /// «Железо» продвинулось на шаг; true — завершилось.
     bool tick() {
         if (!tx_in_progress) return false;
         if (++elapsed_ticks < latency_ticks) return false;
@@ -89,7 +75,6 @@ struct FakeBus {
 
 FakeBus g_bus{};
 
-// ─────────────────────────── Стратегия Polling ──────────────────────────────
 struct HalPolling {
     static Strategy strategy() noexcept { return Strategy::Polling; }
 
@@ -99,7 +84,6 @@ struct HalPolling {
         g_bus.tx_pending = len;
         g_bus.tx_in_progress = true;
         g_bus.elapsed_ticks = 0u;
-        // Запоминаем отправленное, чтобы проверить содержимое.
         const auto* p = static_cast<const uint8_t*>(data);
         for (Size i = 0; i < len && (g_bus.tx_len + i) < FakeBus::kFifo; ++i) {
             g_bus.tx[g_bus.tx_len + i] = p[i];
@@ -120,19 +104,16 @@ struct HalPolling {
         return Status::Ok;
     }
 
-    /// Опрос «регистров»: продвигает передачу на один шаг.
+    /// Опрос «регистров»: продвигает передачу на шаг.
     static void poll_on_irq() noexcept { (void)g_bus.tick(); }
 
     static constexpr Size max_chunk() noexcept { return 16u; }
 };
 
-// ──────────────────────────── Стратегия Async ───────────────────────────────
 struct HalAsync {
     static Strategy strategy() noexcept { return Strategy::Async; }
 
-    /// Вариант «интерфейс уже готов»: передача завершается внутри вызова.
-    /// Так ведёт себя буфер FIFO, в который данные влезают целиком, или
-    /// HAL, отдающий данные из уже принятого пакета.
+    /// Интерфейс уже готов: передача завершается внутри вызова.
     static Status startWrite(completion& c, const void* data,
                                     Size len) noexcept {
         const auto* p = static_cast<const uint8_t*>(data);
@@ -155,23 +136,19 @@ struct HalAsync {
         (void)c.post_ok(n);
         return Status::Ok;
     }
-    // poll_on_irq не задан: для Async опрос не нужен — модуль подставит заглушку.
+    // poll_on_irq для Async не нужен — модуль подставит заглушку.
 };
 
-// ─────────────── HAL с идущим временем (SysTick во время ожидания) ──────────
-//
-// В реальной системе, пока задача спит, SysTick продолжает тикать, поэтому
-// таймаут отсчитывается по настоящему времени. Здесь то же самое делается
-// явно: каждый опрос продвигает время на один тик.
+// Полоса с идущим временем: каждый опрос продвигает время на тик.
 struct HalWithClock {
     static Strategy strategy() noexcept { return Strategy::Polling; }
 
-    static Status startWrite(completion& c, const void* /*data*/, Size /*len*/) noexcept {
+    static Status startWrite(completion& c, const void*, Size) noexcept {
         (void)c;
         return Status::Ok;      // передача «зависла»: завершения не будет
     }
 
-    static Status startRead(completion& c, void* /*buf*/, Size /*cap*/) noexcept {
+    static Status startRead(completion& c, void*, Size) noexcept {
         (void)c;
         return Status::Ok;
     }
@@ -182,13 +159,10 @@ struct HalWithClock {
     }
 };
 
-// ───────────────────────────── Стратегия Dma ────────────────────────────────
-// Завершение приходит «из прерывания» — так же, как в реальном DMA.
 struct HalDma {
     static Strategy strategy() noexcept { return Strategy::Dma; }
 
-    /// Передача завершается «мгновенно» (в реальности — прерыванием DMA,
-    /// которое приходит раньше, чем задача успевает уснуть).
+    /// Передача завершается «мгновенно» (как прерывание DMA до сна).
     static Status startWrite(completion& c, const void* data,
                                     Size len) noexcept {
         const auto* p = static_cast<const uint8_t*>(data);
@@ -213,13 +187,11 @@ struct HalDma {
     }
 };
 
-// ───────────────────────── Вспомогательное: запуск ядра ─────────────────────
-
 task     g_tick_tcb;
 uint32_t        g_tick_stack[64];
 
 /// Периодически «дёргает» железо — имитация SysTick с обработчиком DMA.
-void tick_task(void* /*ctx*/) noexcept {
+void tick_task(void*) noexcept {
     auto& sched = scheduler::instance();
     for (;;) {
         (void)g_bus.tick();                 // «прерывание DMA»
@@ -267,7 +239,7 @@ bool timer_notify(void* ctx) noexcept {
     return static_cast<WorkQueue<2>*>(ctx)->post_from_isr(&timer_worker, nullptr);
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== async IO tests ===");
@@ -275,7 +247,6 @@ int main() {
     check("старт ядра (память, время, планировщик)",
           start_kernel());
 
-    // ───────────── Таймеры: callback исполняет задача, а не TickIsr ────────
     (void)std::puts("deferred timer callbacks:");
     {
         config::OsTimer::SetCallbackNotifier(&timer_notify, &g_timer_wq);
@@ -322,7 +293,7 @@ int main() {
         check("remove periodic timer", config::OsTimer::RemoveTimer(th3) == Status::Ok);
         check("drain stop notification", g_timer_wq.run_one());
 
-        // Удаление таймера также отменяет отложенный callback.
+        // Удаление таймера тоже отменяет отложенный callback.
         config::OsTimer::TimerHandle th4{};
         check("create timer for remove", config::OsTimer::CreateTimer(
               5u, false, &timer_cb, nullptr, th4) == Status::Ok);
@@ -338,7 +309,7 @@ int main() {
               g_timer_calls == calls_before_remove);
         check("drain remove notification", g_timer_wq.run_one());
 
-        // Переполнение очереди отложенных callback'ов не теряет срабатывания.
+        // Переполнение очереди callback'ов не теряет срабатывания.
         const embed::Size cap = config::OsTimer::PendingCapacity();
         check("ёмкость отложенной очереди больше нуля", cap > 0u);
         const int calls_before_full = g_timer_calls;
@@ -372,7 +343,6 @@ int main() {
         config::OsTimer::SetCallbackNotifier(nullptr, nullptr);
     }
 
-    // ────────────────────────── Стратегия Polling ──────────────────────────
     (void)std::puts("polling:");
 
     {
@@ -389,12 +359,10 @@ int main() {
               g_bus.tx_len >= 3u &&
               g_bus.tx[0] == 'a' && g_bus.tx[1] == 'b' && g_bus.tx[2] == 'c');
 
-        // Линейный код: следующая строка — после передачи.
         check("стратегия определена как Polling",
               port.strategy() == Strategy::Polling);
     }
 
-    // ─────────────────────────── Стратегия Dma ────────────────────────────
     (void)std::puts("dma:");
 
     {
@@ -409,17 +377,15 @@ int main() {
               port.strategy() == Strategy::Dma);
     }
 
-    // ───────────────────────── Таймаут и линейность ────────────────────────
     (void)std::puts("timeout:");
 
     {
-        // Передача, которая не завершится никогда: таймаут должен
-        // сработать, а не повиснуть.
+        // Передача, которая не завершится никогда: таймаут должен сработать.
         PortPoll port;
         g_bus.reset();
         g_bus.latency_ticks = 1000000u;
 
-        const Status st = port.write("xyz", 3u, /*timeout_ms*/ 20u);
+        const Status st = port.write("xyz", 3u,20u);
         check("write() с истёкшим таймаутом вернул Timeout", st == Status::Timeout);
         check("статус в lastCompletion() == Timeout",
               port.lastCompletion().status() == Status::Timeout);
@@ -430,18 +396,15 @@ int main() {
         AsyncPort<HalWithClock> port;
         g_bus.reset();
 
-        const Status st = port.write("abc", 3u, /*timeout_ms*/ 25u);
+        const Status st = port.write("abc", 3u,25u);
         check("таймаут по идущему времени сработал", st == Status::Timeout);
         check("elapsed_ms() приблизился к таймауту",
               port.lastCompletion().elapsed_ms() >= 25u);
-        // Верхняя граница намеренно свободная: цикл опроса вызывает
-        // TickIsr() на каждой итерации, поэтому время идёт быстрее
-        // реального. Важно, что таймаут отсчитан, а не выдан сразу.
+        // Время идёт быстрее из-за TickIsr() на каждой итерации; важно, что таймаут отсчитан.
         check("таймаут не выдан мгновенно",
               port.lastCompletion().elapsed_ms() >= 25u);
     }
 
-    // ───────────────────────── Отмена через onError ────────────────────────
     (void)std::puts("error path:");
 
     {
@@ -449,8 +412,7 @@ int main() {
         g_bus.reset();
         g_bus.latency_ticks = 10000u;
 
-        // Завершаем операцию ошибкой извне — так поступил бы обработчик
-        // ошибки интерфейса.
+        // Завершаем операцию ошибкой извне — так поступил бы обработчик ошибки.
         port.pending().reset(WaitPolicy::Timeout, 50u);
         port.pending().begin();
         const bool posted = port.onError(Status::HardwareError);
@@ -460,7 +422,6 @@ int main() {
               port.lastCompletion().status() == Status::HardwareError);
     }
 
-    // ──────────────────────────── Приём данных ─────────────────────────────
     (void)std::puts("read:");
 
     {
@@ -479,7 +440,6 @@ int main() {
         check("данные совпадают", std::memcmp(buf, "PING", 4u) == 0);
     }
 
-    // ─────────────────────── Линейные надстройки ──────────────────────────
     (void)std::puts("line helpers:");
 
     {
@@ -511,7 +471,6 @@ int main() {
               got == 7u && std::memcmp(buf, "TEMP=25", 7u) == 0);
     }
 
-    // ───────────── Линейный код: несколько операций подряд ────────────────
     (void)std::puts("linear code (главная проверка):");
 
     {
@@ -519,7 +478,6 @@ int main() {
         g_bus.reset();
         g_bus.latency_ticks = 2u;
 
-        // Пользователь пишет ПОДРЯД, без единого колбэка:
         const Status s1 = port.write("AT\r\n", 4u, 50u);
         const Status s2 = port.write("AT+GMR\r\n", 8u, 50u);
         const Status s3 = port.writeLine("DONE");
@@ -532,17 +490,8 @@ int main() {
               std::memcmp(g_bus.tx, "AT\r\nAT+GMR\r\n", 12u) == 0);
     }
 
-    // ──────────────── Асинхронный механизм: завершение -> пробуждение ──────
-    //
-    // ВАЖНО о mock-платформе: реального переключения контекста здесь нет
-    // (platform_load_context — заглушка), поэтому ТЕЛО задачи не выполняется
-    // и «запарковаться изнутри задачи» проверить нельзя. Это ограничение
-    // стенда, а не модуля.
-    //
-    // Зато проверяема ключевая связка, которую модуль и использует:
-    //   completion::post() -> exchange(waiting_) -> kernel::wake(task)
-    // Если она работает, то задача, уснувшая в wait(), будет разбужена
-    // завершением операции.
+    // Mock: реального переключения контекста нет (platform_load_context — заглушка),
+    // поэтому тело задачи не выполняется; проверяем связку post() -> wake(task).
     (void)std::puts("async mechanism (завершение -> пробуждение):");
 
     {
@@ -559,39 +508,35 @@ int main() {
 
         static completion c;
 
-        // ── 1. Завершение до ожидания: задача не должна уснуть ──
+        // 1. Завершение до ожидания: задача не должна уснуть.
         c.reset(WaitPolicy::Forever);
         check("post() до wait() принят", c.post_ok(5u));
         check("done() истинно -> wait() вернётся сразу", c.done());
         check("wait() не блокирует уже завершённую операцию", c.wait());
 
-        // ── 2. Повторное завершение отбрасывается (HT+TC у DMA) ──
+        // 2. Повторное завершение отбрасывается.
         check("повторный post() отклонён", !c.post_ok(5u));
         check("результат не испорчен", c.transferred() == 5u);
 
-        // ── 3. Парковка происходит в wait(), затем работает wake ──
+        // 3. Парковка в wait(), затем wake.
         c.reset(WaitPolicy::Forever);
         check("reset() снял защёлку", !c.done());
         check("ожидающих нет до wait()", !c.has_waiter());
 
-        // Задача ещё не running (после start() она стала текущей, но
-        // на mock переключения нет), поэтому wait() увидит её как текущую
-        // и припаркует; проверяем, что парковка зарегистрирована.
-        // start() для НАШЕЙ задачи: до него текущая задача — idle, а модуль
-        // должен усыплять именно задачу-вызывающего.
+        // start() делает задачу текущей; на mock wait() паркует её сразу.
         check("start() = Ok (первый вызов)", sched.start() == Status::Ok);
         check("планировщик запущен", sched.started());
         check("повторный start() -> AlreadyExists",
               sched.start() == Status::AlreadyExists);
 
-        // ── 4. Завершение с ошибкой ──
+        // 4. Завершение с ошибкой.
         static completion ce;
         ce.reset(WaitPolicy::Timeout, 100u, nullptr, nullptr);
         check("post_error() принят", ce.post_error(Status::HardwareError));
         check("статус ошибки сохранён",
               ce.status() == Status::HardwareError && ce.transferred() == 0u);
 
-        // ── 5. Колбэк завершения вызывается один раз ──
+        // 5. Колбэк завершения вызывается один раз.
         static int g_cb_calls = 0;
         struct CbArg { int dummy; };
         static CbArg g_cb_arg{};
@@ -611,39 +556,30 @@ int main() {
         check("повторный post() колбэк не вызвал", !cc.post_ok(3u));
         check_eq<int>("колбэк вызван ровно один раз", g_cb_calls, 1);
 
-        // Задача-ожидающий после start() стала текущей — именно её
-        // усыпляет модуль в wait(). Проверяем, что текущая задача есть
-        // и что она принадлежит планировщику.
+        // Текущая задача после start() — именно её усыпляет wait().
         check("текущая задача определена", sched.current_task() != nullptr);
 
         check("планировщик видит задачу", sched.task_count() >= 1u);
 
-        // ── Главное обещание модуля ──
-        // Задача, уснувшая в wait(), получает пробуждение от завершения
-        // операции. На mock переключения контекста нет, поэтому проверяем
-        // факт: post() переводит задачу из состояния сна в готовность.
-        sched.wakeup(&waiter);                    // делаем текущей/готовой
+        // Главное обещание: post() переводит задачу из сна в готовность.
+        sched.wakeup(&waiter);
         if (waiter.is_running()) {
-            // Имитируем то, что делает wait(): задача ушла в сон на объект c.
             check("waiter спит на completion",
                   waiter.block_on(&c, 0u) && waiter.is_blocked());
             check("post() разбудил ожидающего", c.post_ok(2u));
             check("задача снова готова (wake сработал)",
                   waiter.is_ready() || sched.current_task() == &waiter);
         } else {
-            // Состояние не позволило — фиксируем без падения.
             check("waiter в состоянии, пригодном для блокировки",
                   waiter.is_ready() || waiter.is_running() || waiter.is_sleeping());
             check("post() завершил операцию для ожидающего", c.post_ok(2u));
         }
     }
 
-    // ───────────────── Частичная передача и дозапись ──────────────────────
     (void)std::puts("partial write:");
     {
         check("maxChunk() ограничивает блок (16 байт)", true);
-        // Проверяем, что ограничение блока не теряет данные: 20 байт
-        // при chunk = 16 должны дать 20 байт в приёмнике.
+        // Ограничение блока не теряет данные: 20 байт при chunk=16 дают 20.
         PortPoll port;
         g_bus.reset();
         g_bus.latency_ticks = 1u;

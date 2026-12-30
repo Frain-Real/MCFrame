@@ -1,5 +1,3 @@
-// tests/test_w5500.cpp
-
 #include "os/net/w5500.hpp"
 #include "os/config/time_config.hpp"
 #include "hal/mock/mock_hal.hpp"
@@ -140,7 +138,7 @@ private:
     uint32_t tx_bytes_ = 0u;
 };
 
-} // namespace
+}
 
 int main() {
     std::puts("=== W5500 SPI Ethernet ===");
@@ -175,7 +173,7 @@ int main() {
 
     Size got = 0u;
     char b[8]{};
-    // B13: recv обязан дождаться данных, а не вернуть Timeout на пустом RSR.
+    // B13: recv должен дождаться данных, а не вернуть Timeout на пустом RSR.
     const uint8_t payload[4] = {0x11u, 0x22u, 0x33u, 0x44u};
     spi.arm_rx(0u, 3u, payload, sizeof(payload));
     char rx[8]{};
@@ -209,7 +207,7 @@ int main() {
     if (second != nullptr) second->close();
     if (server != nullptr) server->close();
 
-    // B13: при частичной записи send() обязан вернуть фактические байты.
+    // B13: при частичной записи send() возвращает фактические байты.
     net::Socket* partial = nullptr;
     check("partial socket create",
           net.create(net::Protocol::Tcp, partial) == Status::Ok && partial != nullptr);
@@ -232,8 +230,7 @@ int main() {
     spi.set_tx_free(2048u);
     spi.set_tx_free_after_send(2048u);
 
-    // Контракт сокета: ошибки транспорта закрывают сокет, а sent/received
-    // содержат только фактически переданные транспортом байты.
+    // Контракт сокета: ошибки транспорта закрывают сокет; sent/received — только фактически переданное.
     net::Socket* c = nullptr;
     check("contract create", net.create(net::Protocol::Tcp, c) == Status::Ok && c != nullptr);
     check("contract connect", c != nullptr && c->connect(ep2, 100u) == Status::Ok);
@@ -251,7 +248,7 @@ int main() {
     check("send error connect", c != nullptr && c->connect(ep2, 100u) == Status::Ok);
     spi.set_tx_free(64u);
     spi.set_tx_free_after_send(0u);
-    spi.fail_after(9u);           // 8 обменов на первый фрагмент, затем ошибка
+    spi.fail_after(9u);
     Size part = 5u;
     const Status serr = (c != nullptr)
         ? c->send(chunk, sizeof(chunk), part) : Status::Unavailable;
@@ -310,7 +307,6 @@ int main() {
     check("peer close returns Unavailable", peer == Status::Unavailable && got == 0u);
     check("peer close closes socket", c != nullptr && !c->open());
     if (c != nullptr) c->close();
-
 
     // DNS parser: A-record с compression pointer.
     const uint8_t dns[] = {
