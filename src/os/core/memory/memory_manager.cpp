@@ -311,6 +311,17 @@ uint32_t* embed::memory_manager::task_stack_init(TaskHandler t, uint32_t* stack,
     if (heap_hook_ != nullptr) heap_hook_(heap_hook_ctx_);
 #endif
     if (!t || !stack || words < config::kMinStackWords) return nullptr;
+    // Выравнивание: стартовый кадр пишется вниз от вершины, которую
+    // build_task_frame округляет к 8 байтам. Проверяем, что даже после
+    // округления под кадр (kMinStackWords - 2 слов) и слово-страж stack[0]
+    // хватает места в пределах [stack, stack + words).
+    const uintptr_t base_addr = reinterpret_cast<uintptr_t>(stack);
+    const uintptr_t top_addr  = base_addr + static_cast<uintptr_t>(words) * sizeof(uint32_t);
+    const uintptr_t frame_top = top_addr & ~static_cast<uintptr_t>(0x07u);
+    const Size      frame_words = config::kMinStackWords - 2u;
+    if (frame_top < base_addr + static_cast<uintptr_t>(frame_words + 1u) * sizeof(uint32_t)) {
+        return nullptr;
+    }
 
     // Запись учёта: 1) по задаче; 2) по базе стека (регион stack_alloc());
     // 3) первая полностью свободная (статический массив).
@@ -339,16 +350,17 @@ uint32_t* embed::memory_manager::task_stack_init(TaskHandler t, uint32_t* stack,
     info->stack_base  = stack;
     info->stack_words = words;
     info->high_water  = words - 1u;     // страж (stack[0]) не считается свободным
-    t->set_stack_base(stack);
 
     uint32_t* sp = stack + words;
     if (p.stack_init_frame) sp = p.stack_init_frame(sp, t->fn(), t->ctx());
-    if (sp == nullptr) {
-        // Кадр не собрался: снимаем привязку задачи (база/размер пула сохраняются).
+    // Кадр не собрался или залез на слово-страж/за пределы буфера — отказ.
+    if (sp == nullptr || sp < stack + 1 || sp > stack + words) {
+        // Снимаем привязку задачи (база/размер пула сохраняются).
         info->task = nullptr;
         return nullptr;
     }
 
+    t->set_stack_base(stack);
     t->save_sp(sp);
     return sp;
 }

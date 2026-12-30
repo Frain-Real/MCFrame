@@ -2,6 +2,9 @@
 // Логика проверяется через global_allocator_core.hpp: подменить malloc глобально нельзя (ASan).
 #include "os/core/memory/global_allocator_core.hpp"
 #include "os/core/memory/memory_manager.hpp"
+#include "os/core/task/task.hpp"
+#include "arch/armv7m/frame.hpp"
+#include "os/config/os_config.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +24,27 @@ void check(const char* what, bool ok) {
 
 bool is_aligned(const void* ptr, embed::Size align) {
     return (reinterpret_cast<uintptr_t>(ptr) % align) == 0u;
+}
+
+void stack_entry(void*) noexcept {}
+
+// Строит реальный ARMv7-M стартовый кадр ровно в буфере words и проверяет,
+// что слово-страж stack[0] не тронуто, SP ниже вершины и выровнен по 8 байтам,
+// а за вершину буфера ничего не записано.
+bool arm_frame_keeps_guard(bool fpu, embed::Size words) {
+    if (words > 64u) return false;
+    alignas(8) uint32_t storage[64]{};
+    storage[0] = embed::kStackGuardMagic;
+    for (embed::Size i = 1u; i < words; ++i) storage[i] = 0xA5A5A5A5u;
+    uint32_t* sp = embed::arch::armv7m::build_task_frame(
+        storage + words, &stack_entry, nullptr, fpu);
+    if (sp == nullptr || sp < storage + 1 || sp > storage + words) return false;
+    if ((reinterpret_cast<uintptr_t>(sp) % 8u) != 0u) return false;
+    if (storage[0] != embed::kStackGuardMagic) return false;
+    for (embed::Size i = words; i < 64u; ++i) {
+        if (storage[i] != 0u) return false;
+    }
+    return true;
 }
 
 }
@@ -174,6 +198,59 @@ int main() {
               g_memory_manager.heap_check());
         check("две задачи: вся память вернулась",
               g_memory_manager.heap_free_bytes() == before);
+    }
+
+    // Минимальный стек: стартовый ARM-кадр (16 слов, с FPU 50) + отдельное
+    // слово-страж + допуск на выравнивание вершины к 8 байтам.
+    (void)std::printf("task stack guard:\n");
+    {
+        using embed::task;
+        using embed::Status;
+        using embed::config::kMinStackWords;
+#if defined(MCFRAME_ARCH_FPU) && (MCFRAME_ARCH_FPU != 0)
+        constexpr Size kArmFrameWords = 50u;
+        constexpr bool kArmFpu = true;
+#else
+        constexpr Size kArmFrameWords = 16u;
+        constexpr bool kArmFpu = false;
+#endif
+        check("kMinStackWords = кадр + страж + выравнивание",
+              kMinStackWords == kArmFrameWords + 2u);
+        check("ARM-кадр 16 слов сохраняет страж при 18 словах",
+              arm_frame_keeps_guard(false, 18u));
+        check("ARM-кадр 50 слов (FPU) сохраняет страж при 52 словах",
+              arm_frame_keeps_guard(true, 52u));
+        check("реальный ARM-кадр ровно в kMinStackWords сохраняет страж",
+              arm_frame_keeps_guard(kArmFpu, kMinStackWords));
+
+        static task mint;
+        mint.reset();
+        check("min task init",
+              mint.init(&stack_entry, nullptr, "min", kMinStackWords, 0u) == Status::Ok);
+        alignas(8) static uint32_t min_stack[kMinStackWords]{};
+        check("task_stack_init(kMinStackWords - 1) -> nullptr",
+              g_memory_manager.task_stack_init(&mint, min_stack, kMinStackWords - 1u) == nullptr);
+        uint32_t* sp = g_memory_manager.task_stack_init(&mint, min_stack, kMinStackWords);
+        check("task_stack_init(kMinStackWords) принят",
+              sp != nullptr && sp >= min_stack + 1 && sp <= min_stack + kMinStackWords);
+        check("страж на дне минимального стека цел",
+              min_stack[0] == embed::kStackGuardMagic &&
+              !g_memory_manager.task_stack_overflow(&mint));
+        g_memory_manager.task_unregister(&mint);
+
+        // База, выровненная лишь по 4 байтам (как обычный массив uint32_t на ARM):
+        // кадр не должен затронуть ни страж, ни слово перед буфером.
+        alignas(8) static uint32_t raw_stack[kMinStackWords + 1u]{};
+        raw_stack[0] = 0x12345678u;
+        uint32_t* base4 = raw_stack + 1u;
+        mint.reset();
+        check("min task init (4-байтовая база)",
+              mint.init(&stack_entry, nullptr, "min4", kMinStackWords, 0u) == Status::Ok);
+        uint32_t* sp4 = g_memory_manager.task_stack_init(&mint, base4, kMinStackWords);
+        check("4-байтовая база: стек принят, страж и канарейка целы",
+              sp4 != nullptr && base4[0] == embed::kStackGuardMagic &&
+              raw_stack[0] == 0x12345678u);
+        g_memory_manager.task_unregister(&mint);
     }
 
     (void)std::printf("%d/%d проверок пройдено%s\n",
