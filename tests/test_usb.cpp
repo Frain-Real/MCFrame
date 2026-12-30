@@ -740,6 +740,47 @@ void pack_setup(uint8_t* b, uint8_t type, uint8_t req, uint16_t value,
     b[7] = static_cast<uint8_t>(len >> 8);
 }
 
+void test_g4_epn_r_toggle() {
+    std::puts("G4 USB EPnR/toggle/EP0:");
+    usb::fake::g4_reset_fake();
+    embed::stm32g4::usb::UsbFsG4Hal hal;
+    usb::cdc::Acm acm;
+    usb::Port port(hal, acm);
+    check("G4 init", hal.init(usb::Port::on_setup, nullptr, &port) == Status::Ok);
+    check("G4 EP0R: CONTROL + RX VALID + TX NAK",
+          usb::fake::g4_reg(0x00u) == 0x3220u);
+    check("G4 EP1R: BULK + EA1 + RX VALID + TX NAK",
+          usb::fake::g4_reg(0x04u) == 0x3021u);
+    hal.stall_ep0();
+    check("G4 stall_ep0 sets STALL on both directions",
+          (usb::fake::g4_reg(0x00u) & 0x3030u) == 0x1010u &&
+          (usb::fake::g4_reg(0x00u) & 0x0200u) == 0x0200u);
+
+    uint8_t setup[8]{};
+    pack_setup(setup, 0x80u, 0x06u, 0x0100u, 0u, 18u);
+    usb::fake::g4_inject_packet(0u, true, setup, sizeof(setup));
+    hal.poll();
+    check("G4 EP0 IN armed after SETUP",
+          (usb::fake::g4_reg(0x00u) & 0x0030u) == 0x0030u &&
+          (usb::fake::g4_reg(0x00u) & 0x0800u) == 0u);
+    check("G4 EP0 TX count = 18", (usb::fake::g4_pma16(2u) & 0x3FFu) == 18u);
+    usb::fake::g4_inject_in_done(0u);
+    hal.poll();
+    check("G4 EP0 IN captured device descriptor",
+          usb::fake::g_g4_tx_log_len[0] == 18u &&
+          usb::fake::g_g4_tx_log[0][0] == 18u &&
+          usb::fake::g_g4_tx_log[0][1] == 1u);
+    check("G4 EP0 TX CTR cleared", (usb::fake::g4_reg(0x00u) & 0x0080u) == 0u);
+
+    pack_setup(setup, 0x00u, 0x05u, 9u, 0u, 0u);
+    usb::fake::g4_inject_packet(0u, true, setup, sizeof(setup));
+    hal.poll();
+    check("G4 SET_ADDRESS: DADDR не меняется до status", usb::fake::g4_reg(0x4Cu) == 0x80u);
+    usb::fake::g4_inject_in_done(0u);
+    hal.poll();
+    check("G4 SET_ADDRESS: DADDR = 0x89", usb::fake::g4_reg(0x4Cu) == 0x89u);
+}
+
 void test_f4_set_address() {
     std::puts("F4 OTG SET_ADDRESS:");
     usb::fake::otg_reset_fake();
@@ -807,6 +848,7 @@ int main() {
     test_usb_hal_fake_smoke();
     test_f4_rx_grxstsp();
     test_f4_set_address();
+    test_g4_epn_r_toggle();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return g_failed == 0 ? 0 : 1;

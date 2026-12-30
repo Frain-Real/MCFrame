@@ -29,22 +29,31 @@ constexpr uint16_t kBcdr = 0x58u;
 
 constexpr uint16_t kEpEaMask = 0x000Fu;
 constexpr uint16_t kEpStatTx = 0x0030u;
-constexpr uint16_t kEpStatRx = 0x00C0u;
+constexpr uint16_t kEpDtoTx = 0x0040u;
+constexpr uint16_t kEpCtrTx = 0x0080u;
+constexpr uint16_t kEpKind = 0x0100u;
+constexpr uint16_t kEpTypeMask = 0x0600u;
+constexpr uint16_t kEpTypeControl = 0x0200u;
+constexpr uint16_t kEpTypeBulk = 0x0000u;
+constexpr uint16_t kEpSetup = 0x0800u;
+constexpr uint16_t kEpStatRx = 0x3000u;
+constexpr uint16_t kEpDtoRx = 0x4000u;
+constexpr uint16_t kEpCtrRx = 0x8000u;
 constexpr uint16_t kEpTxValid = 0x0030u;
 constexpr uint16_t kEpTxNak = 0x0020u;
 constexpr uint16_t kEpTxStall = 0x0010u;
-constexpr uint16_t kEpRxValid = 0x00C0u;
-constexpr uint16_t kEpRxStall = 0x0040u;
-constexpr uint16_t kEpCtrTx = 0x0100u;
-constexpr uint16_t kEpCtrRx = 0x8000u;
-constexpr uint16_t kEpSetup = 0x0800u;
+constexpr uint16_t kEpRxValid = 0x3000u;
+constexpr uint16_t kEpRxNak = 0x2000u;
+constexpr uint16_t kEpRxStall = 0x1000u;
+constexpr uint16_t kEpRcW0Mask = static_cast<uint16_t>(kEpSetup | kEpCtrRx | kEpCtrTx);
+constexpr uint16_t kEpToggleMask =
+    static_cast<uint16_t>(kEpStatTx | kEpDtoTx | kEpStatRx | kEpDtoRx);
 constexpr uint16_t kCntrFres = 0x0001u;
 constexpr uint16_t kCntrResetM = 0x0400u;
 constexpr uint16_t kCntrCtrM = 0x8000u;
 constexpr uint16_t kIstReset = 0x0400u;
 constexpr uint16_t kIstCtr = 0x8000u;
 constexpr uint16_t kIstEpMask = 0x000Fu;
-constexpr uint16_t kIstDir = 0x0010u;
 constexpr uint16_t kBcdrDppu = 0x8000u;
 
 // PMA layout: BTABLE=0, descriptors 0..7 (64 B), buffers from 0x40.
@@ -85,6 +94,26 @@ void ep_addr(uint8_t ep, uint16_t rx, uint16_t tx) noexcept {
     pma_write16(static_cast<uint16_t>(ep * 8u), tx);
 }
 
+uint16_t ep_reg(uint8_t ep) noexcept { return USB_REG(static_cast<uint16_t>(ep * 4u)); }
+
+// Запись EPnR с учётом toggle-семантики STM32 USB FS:
+//  * EA/EP_TYPE/EP_KIND — обычные rw-биты (пишем желаемое значение);
+//  * STAT_TX/STAT_RX/DTOG_TX/DTOG_RX — toggle (пишем 1 там, где нужно
+//    инвертировать текущее значение);
+//  * CTR_TX/CTR_RX/SETUP — rc_w0 (1 сохраняет бит, 0 сбрасывает).
+void ep_write_state(uint8_t ep, uint16_t ep_type, uint16_t stat_tx, uint16_t stat_rx,
+                    uint16_t clear_bits, uint16_t toggle_extra = 0u) noexcept {
+    const uint16_t e = ep_reg(ep);
+    uint16_t w = static_cast<uint16_t>(e & kEpRcW0Mask);
+    w = static_cast<uint16_t>(w & static_cast<uint16_t>(~clear_bits));
+    w = static_cast<uint16_t>(w | (static_cast<uint16_t>(ep) & kEpEaMask) |
+                              (ep_type & kEpTypeMask) | (e & kEpKind));
+    w = static_cast<uint16_t>(w | static_cast<uint16_t>((e ^ stat_tx) & kEpStatTx));
+    w = static_cast<uint16_t>(w | static_cast<uint16_t>((e ^ stat_rx) & kEpStatRx));
+    w = static_cast<uint16_t>(w | (toggle_extra & kEpToggleMask));
+    USB_REG(static_cast<uint16_t>(ep * 4u)) = w;
+}
+
 } // namespace
 
 Status UsbFsG4Hal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) noexcept {
@@ -111,8 +140,8 @@ Status UsbFsG4Hal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) n
     ep_addr(1u, kEp1Rx, kEp1Tx);
     ep_rx_count(0u, 64u);
     ep_rx_count(1u, 64u);
-    USB_REG(kEp0r) = static_cast<uint16_t>(kEpRxValid | kEpTxNak);
-    USB_REG(kEp1r) = static_cast<uint16_t>(kEpRxValid | kEpTxNak | 1u);
+    ep_write_state(0u, kEpTypeControl, kEpTxNak, kEpRxValid, 0u);
+    ep_write_state(1u, kEpTypeBulk, kEpTxNak, kEpRxValid, 0u);
     USB_REG(kDaddr) = 0x80u;
     USB_REG(kBcdr) |= kBcdrDppu;
     USB_REG(kCntr) = static_cast<uint16_t>(kCntrCtrM | kCntrResetM);
@@ -137,8 +166,8 @@ void UsbFsG4Hal::poll() noexcept {
 
 void UsbFsG4Hal::handle_reset() noexcept {
     USB_REG(kDaddr) = 0x80u;
-    USB_REG(kEp0r) = static_cast<uint16_t>(kEpRxValid | kEpTxNak);
-    USB_REG(kEp1r) = static_cast<uint16_t>(kEpRxValid | kEpTxNak | 1u);
+    ep_write_state(0u, kEpTypeControl, kEpTxNak, kEpRxValid, 0u);
+    ep_write_state(1u, kEpTypeBulk, kEpTxNak, kEpRxValid, 0u);
     ep_rx_count(0u, 64u);
     ep_rx_count(1u, 64u);
     ctrl_in_ = nullptr; ctrl_in_len_ = ctrl_in_pos_ = 0u; ctrl_in_active_ = false;
@@ -148,7 +177,7 @@ void UsbFsG4Hal::handle_reset() noexcept {
 }
 
 void UsbFsG4Hal::handle_ep0() noexcept {
-    uint16_t e = USB_REG(kEp0r);
+    uint16_t e = ep_reg(0u);
     if ((e & kEpCtrRx) != 0u) {
         if ((e & kEpSetup) != 0u) {
             uint8_t b[8]{};
@@ -162,6 +191,9 @@ void UsbFsG4Hal::handle_ep0() noexcept {
             ctrl_pos_ = 0u;
             pending_setup_ = s;
             expect_out_ = (s.length != 0u && !s.in());
+            ep_write_state(0u, kEpTypeControl, kEpTxNak,
+                           expect_out_ ? kEpRxValid : kEpRxNak,
+                           static_cast<uint16_t>(kEpCtrRx | kEpSetup));
             if (!expect_out_) {
                 if (setup_cb_ != nullptr) setup_cb_(ctx_, s, nullptr, 0u);
                 else stall_ep0();
@@ -176,17 +208,25 @@ void UsbFsG4Hal::handle_ep0() noexcept {
                 (ctrl_out_len_ >= pending_setup_.length || cnt < 64u)) {
                 expect_out_ = false;
                 ctrl_pos_ = 0u;
+                ep_write_state(0u, kEpTypeControl, kEpTxNak, kEpRxNak,
+                               static_cast<uint16_t>(kEpCtrRx));
                 if (setup_cb_ != nullptr) {
                     setup_cb_(ctx_, pending_setup_, ctrl_out_, ctrl_out_len_);
                 }
+            } else if (expect_out_) {
+                ep_write_state(0u, kEpTypeControl, kEpTxNak, kEpRxValid,
+                               static_cast<uint16_t>(kEpCtrRx));
+            } else {
+                // Status OUT (ZLP) после IN data stage.
+                ep_write_state(0u, kEpTypeControl, kEpTxNak, kEpRxNak,
+                               static_cast<uint16_t>(kEpCtrRx));
             }
         }
-        e &= static_cast<uint16_t>(~kEpCtrRx);
-        e |= kEpRxValid;
-        USB_REG(kEp0r) = e;
     }
-    if ((USB_REG(kEp0r) & kEpCtrTx) != 0u) {
-        USB_REG(kEp0r) = static_cast<uint16_t>(kEpRxValid | kEpTxNak);
+    e = ep_reg(0u);
+    if ((e & kEpCtrTx) != 0u) {
+        ep_write_state(0u, kEpTypeControl, kEpTxNak, kEpRxValid,
+                       static_cast<uint16_t>(kEpCtrTx));
         if (ctrl_in_active_) {
             send_ep0_next();
         } else if (address_pending_) {
@@ -197,7 +237,7 @@ void UsbFsG4Hal::handle_ep0() noexcept {
 }
 
 void UsbFsG4Hal::handle_ep1() noexcept {
-    uint16_t e = USB_REG(kEp1r);
+    uint16_t e = ep_reg(1u);
     if ((e & kEpCtrRx) != 0u) {
         const uint16_t cnt = USB_PMA(14u) & 0x3FFu;
         const Size n = (cnt > sizeof(bulk_out_) - bulk_out_len_)
@@ -206,14 +246,13 @@ void UsbFsG4Hal::handle_ep1() noexcept {
         bulk_out_len_ += n;
         if (out_cb_ != nullptr) out_cb_(ctx_, 1u, bulk_out_ + bulk_out_pos_, bulk_out_len_ - bulk_out_pos_);
         bulk_out_pos_ = bulk_out_len_;
-        e &= static_cast<uint16_t>(~kEpCtrRx);
-        e |= kEpRxValid;
-        USB_REG(kEp1r) = e;
+        ep_write_state(1u, kEpTypeBulk, kEpTxNak, kEpRxValid,
+                       static_cast<uint16_t>(kEpCtrRx));
     }
+    e = ep_reg(1u);
     if ((e & kEpCtrTx) != 0u) {
-        e &= static_cast<uint16_t>(~kEpCtrTx);
-        e = static_cast<uint16_t>((e & ~kEpStatTx) | kEpTxNak);
-        USB_REG(kEp1r) = e;
+        ep_write_state(1u, kEpTypeBulk, kEpTxNak, kEpRxValid,
+                       static_cast<uint16_t>(kEpCtrTx));
     }
 }
 
@@ -223,7 +262,8 @@ void UsbFsG4Hal::send_ep0_next() noexcept {
     if (n > 64u) n = 64u;
     if (n != 0u) pma_write(kEp0Tx, ctrl_in_ + ctrl_in_pos_, n);
     ep_tx_count(0u, static_cast<uint16_t>(n));
-    USB_REG(kEp0r) = static_cast<uint16_t>(kEpRxValid | kEpTxValid);
+    ep_write_state(0u, kEpTypeControl, kEpTxValid, kEpRxValid,
+                   static_cast<uint16_t>(kEpCtrTx));
     ctrl_in_pos_ += n;
     if (ctrl_in_pos_ >= ctrl_in_len_) ctrl_in_active_ = false;
 }
@@ -251,10 +291,8 @@ Status UsbFsG4Hal::ep_write(uint8_t ep, const void* data, Size len) noexcept {
     if (!inited_ || ep != 1u || len > 64u) return Status::InvalidArg;
     if (len != 0u) pma_write(kEp1Tx, data, len);
     ep_tx_count(1u, static_cast<uint16_t>(len));
-    uint16_t e = USB_REG(kEp1r);
-    e &= static_cast<uint16_t>(~(kEpStatTx | kEpCtrTx));
-    e |= static_cast<uint16_t>(kEpTxValid | 1u | kEpRxValid);
-    USB_REG(kEp1r) = e;
+    ep_write_state(1u, kEpTypeBulk, kEpTxValid, kEpRxValid,
+                   static_cast<uint16_t>(kEpCtrTx));
     return Status::Ok;
 }
 
@@ -270,10 +308,7 @@ Status UsbFsG4Hal::ep_read(uint8_t ep, void* data, Size cap, Size& got) noexcept
 }
 
 void UsbFsG4Hal::stall_ep0() noexcept {
-    uint16_t e = USB_REG(kEp0r);
-    e &= static_cast<uint16_t>(~(kEpStatTx | kEpStatRx));
-    e |= static_cast<uint16_t>(kEpTxStall | kEpRxStall);
-    USB_REG(kEp0r) = e;
+    ep_write_state(0u, kEpTypeControl, kEpTxStall, kEpRxStall, 0u);
 }
 
 Status UsbFsG4Hal::suspend() noexcept {
