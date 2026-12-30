@@ -351,6 +351,12 @@ extern "C" void app_main(void) {
     g_net_cfg.password = creds.password;
     g_ble_cfg.name = "MCFrame-C3";
     g_ble_cfg.auto_advertise = false;
+    // Провижининг меняет Wi-Fi-креды: требуем pairing с отображением
+    // случайного passkey в serial-консоли и разрешаем запись только в
+    // защищённом соединении. Реклама при этом открывается лишь командой
+    // `ble prov` на ограниченное время.
+    g_ble_cfg.security = embed::hal::BleSecurity::Mitm;
+    g_ble_cfg.passkey = 0u;
     embed::shell::set_init_status(Status::Unavailable, Status::Unavailable);
 
     g_ble_queue = xQueueCreateStatic(
