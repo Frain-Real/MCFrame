@@ -252,6 +252,20 @@ void test_deep_sleep_clears_stale_pending() {
     check("старый EXTI17 не остался после сна", !g_exti.pending(kExtiRtcLine));
 }
 
+void test_rtc_enabled_when_source_preselected() {
+    (void)std::puts("включение RTCEN при уже выбранном RTCSEL:");
+    resetHardware();
+
+    // RTCSEL уже указывает на LSI, но RTCEN снят.
+    g_rcc.regs.BDCR = RCC_BDCR_RTCSEL_LSI;
+    stm32::power::Config cfg{};
+    cfg.deep_sleep_enabled = true;
+    cfg.rtc_clock          = stm32::power::RtcClock::Lsi;
+    check("init при выбранном RTCSEL == Ok", stm32::power::init(cfg) == Status::Ok);
+    check("RTCEN включён, хотя RTCSEL уже был выбран",
+          (g_rcc.regs.BDCR & RCC_BDCR_RTCEN) != 0u);
+}
+
 }
 
 int main() {
@@ -261,6 +275,7 @@ int main() {
     test_rtc_init();
     test_deep_sleep_sequence();
     test_deep_sleep_clears_stale_pending();
+    test_rtc_enabled_when_source_preselected();
     test_refuses_without_wake_source();
     test_model_catches_missing_wake_source();
     test_profiles();

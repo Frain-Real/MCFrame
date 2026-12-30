@@ -161,7 +161,13 @@ bool select_rtc_clock(RtcClock clk) noexcept {
     const uint32_t wanted = (clk == RtcClock::Lse) ? RCC_BDCR_RTCSEL_LSE
                                                    : RCC_BDCR_RTCSEL_LSI;
 
-    if ((RCC->BDCR & RCC_BDCR_RTCSEL) == wanted) return true;   // уже выбран
+    if ((RCC->BDCR & RCC_BDCR_RTCSEL) == wanted) {
+        // Источник уже выбран, но RTCEN мог остаться снятым (например, после
+        // сброса/отключения RTC): init обязан включить RTC, иначе счётчик
+        // и будильник не работают.
+        RCC->BDCR |= RCC_BDCR_RTCEN;
+        return true;
+    }
     if ((RCC->BDCR & RCC_BDCR_RTCSEL) != 0u) return false;      // выбран другой
 
     if (clk == RtcClock::Lse) {
