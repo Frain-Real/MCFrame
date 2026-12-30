@@ -56,6 +56,7 @@ void Console::init(Writer writer, void* ctx) noexcept {
     write_ctx_ = ctx;
     restricted_ = false;
     echo_ = true;
+    last_cr_ = false;
     reset_line();
     clear_history();
     swallow_lf_ = false;
@@ -612,7 +613,26 @@ void Console::execute(const char* text) noexcept {
 }
 
 void Console::write(const char* text) noexcept {
-    if (write_ != nullptr && text != nullptr) write_(write_ctx_, text);
+    if (write_ == nullptr || text == nullptr) return;
+
+    // Терминалы ожидают CRLF: каждая одиночная '\n' превращается в "\r\n",
+    // уже готовые "\r\n" и разбитые между вызовами пары не дублируются.
+    char buf[128];
+    Size n = 0u;
+    for (const char* p = text; *p != '\0'; ++p) {
+        if (n + 2u >= sizeof(buf)) {
+            buf[n] = '\0';
+            write_(write_ctx_, buf);
+            n = 0u;
+        }
+        if (*p == '\n' && !last_cr_) buf[n++] = '\r';
+        buf[n++] = *p;
+        last_cr_ = (*p == '\r');
+    }
+    if (n > 0u) {
+        buf[n] = '\0';
+        write_(write_ctx_, buf);
+    }
 }
 
 void Console::write_u32(uint32_t value) noexcept {

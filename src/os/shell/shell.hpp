@@ -79,6 +79,7 @@ private:
     bool         restricted_ = false;
     bool         echo_ = true;
     bool         in_history_ = false;
+    bool         last_cr_ = false;
     uint8_t      escape_ = 0u;
     uint32_t     csi_param_ = 0u;
     Writer       write_ = nullptr;

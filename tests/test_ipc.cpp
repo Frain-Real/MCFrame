@@ -758,6 +758,43 @@ void test_shell_editor_extended() {
 
 unsigned g_danger_runs = 0u;
 
+bool output_uses_crlf(const char* text) {
+    if (text == nullptr) return true;
+    for (embed::Size i = 0u; text[i] != '\0'; ++i) {
+        if (text[i] == '\n' && (i == 0u || text[i - 1u] != '\r')) return false;
+        if (text[i] == '\r' && text[i + 1u] == '\r' &&
+            text[i + 2u] == '\n') return false;
+    }
+    return true;
+}
+
+void test_shell_crlf_output() {
+    (void)std::puts("shell CRLF output:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("help");
+    check("help: все переводы строк CRLF", output_uses_crlf(out.buf));
+    check("help: contains CRLF", contains(out.buf, "commands:\r\n"));
+    check("help: нет двойного CR", !contains(out.buf, "\r\r"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("unknown_test");
+    check("unknown: все переводы строк CRLF",
+          output_uses_crlf(out.buf) && contains(out.buf, "\r\n"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help\r");
+    check("feed: эхо и вывод CRLF", output_uses_crlf(out.buf));
+    check("feed: нет \\r\\r\\n", !contains(out.buf, "\r\r\n"));
+}
+
 void cmd_danger_test(embed::shell::Console& c, const char*) noexcept {
     ++g_danger_runs;
     c.write("danger-ran\n");
@@ -1085,6 +1122,7 @@ int main() {
     test_shell_command_tables();
     test_shell_line_editor();
     test_shell_editor_extended();
+    test_shell_crlf_output();
     test_dangerous_confirmation();
     test_diagnostics_commands();
 
