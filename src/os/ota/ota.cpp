@@ -30,23 +30,6 @@ namespace {
 /// Признак «нужна подпись» в detail ответа (хост понимает, чего ждёт устройство).
 constexpr uint16_t kDetailSignatureRequired = 1u;
 
-/// Тег подписываемого сообщения. Защищает от подписи «похожего» сообщения из
-/// другого протокола (та же длина, другие поля).
-constexpr char kSignTag[8] = {'M', 'C', 'F', 'R', 'A', 'M', 'E', 'O'};
-
-/// Размер сообщения, которое подписывается: 8 + 4 + 4 + 4 + 32.
-constexpr Size kSignMessageSize = 8u + 4u + 4u + 4u + 32u;
-
-/// Собрать подписываемое сообщение.
-Size build_sign_message(const SlotRecord& rec, uint8_t* out) noexcept {
-    for (Size i = 0u; i < 8u; ++i) out[i] = static_cast<uint8_t>(kSignTag[i]);
-    proto::put_u32(out + 8u, rec.image_size);
-    proto::put_u32(out + 12u, rec.image_crc32);
-    proto::put_u32(out + 16u, rec.fw_version);
-    for (Size i = 0u; i < 32u; ++i) out[20u + i] = rec.sha256[i];
-    return kSignMessageSize;
-}
-
 /// Сравнение двух буферов постоянным временем.
 ///
 /// Да, для «просто CRC/хеша» это выглядит избыточным, но сравнение подписи и
@@ -893,8 +876,9 @@ void Service::on_sign(const proto::Frame& f) noexcept {
                       : static_cast<uint16_t>(rec.state));
         return;
     }
-    uint8_t message[kSignMessageSize];
-    const Size message_len = build_sign_message(rec, message);
+    uint8_t message[proto::kSignMessageSize];
+    const Size message_len = proto::build_sign_message(
+        rec.image_size, rec.image_crc32, rec.fw_version, rec.sha256, message);
 
     const bool ok = cfg_.verify_signature(cfg_.signature_ctx, signature_kind_,
                                           message, message_len,

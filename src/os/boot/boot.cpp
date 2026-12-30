@@ -519,13 +519,10 @@ Status Loader::evaluate(Decision& out) noexcept {
                       (rec.signature_len == 64u) &&
                       (cfg_.verify_signature != nullptr);
         if (sig_ok) {
-            uint8_t message[52];
-            const uint8_t tag[8] = {'M','C','F','R','A','M','E','O'};
-            for (uint32_t i = 0u; i < 8u; ++i) message[i] = tag[i];
-            ota::proto::put_u32(message + 8u, rec.image_size);
-            ota::proto::put_u32(message + 12u, rec.image_crc32);
-            ota::proto::put_u32(message + 16u, rec.fw_version);
-            for (uint32_t i = 0u; i < 32u; ++i) message[20u + i] = digest[i];
+            // Сообщение собирает общий с сервисом OTA построитель (ota_protocol.hpp).
+            uint8_t message[ota::proto::kSignMessageSize];
+            (void)ota::proto::build_sign_message(rec.image_size, rec.image_crc32,
+                                                 rec.fw_version, digest, message);
             sig_ok = cfg_.verify_signature(cfg_.signature_ctx, rec.signature_kind,
                                            message, sizeof(message),
                                            rec.signature, rec.signature_len);
