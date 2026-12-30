@@ -11,6 +11,7 @@ public:
     Status ep0_write(const void*, Size) noexcept override { return Status::Ok; }
     Status ep0_read(void*, Size, Size& got) noexcept override { got = 0u; return Status::Timeout; }
     Status ep_write(uint8_t ep, const void* d, Size n) noexcept override {
+        ++writes_;
         ep_ = ep; len_ = n;
         if (n <= sizeof(buf_)) { const auto* p = static_cast<const uint8_t*>(d); for (Size i = 0; i < n; ++i) buf_[i] = p[i]; }
         last_ep_ = ep; last_len_ = n;
@@ -21,6 +22,7 @@ public:
     void stall_ep0() noexcept override {}
     uint8_t ep_ = 0u; Size len_ = 0u; uint8_t buf_[2048]{};
     uint8_t last_ep_ = 0u; Size last_len_ = 0u; uint8_t last_buf_[2048]{};
+    uint32_t writes_ = 0u;
 };
 
 namespace {
@@ -45,6 +47,7 @@ struct Peer {
     bool arp_done = false;
     bool synack_done = false;
     bool udp_done = false;
+    bool rst_on_syn = false;
     uint16_t syn_window = 0u;
     uint32_t peer_ack = 0u;
     uint32_t host_seq = 0u;
@@ -62,27 +65,30 @@ struct Peer {
         if (rndis->receive(pkt, 44u + len) == Status::Ok) rndis->pop_rx();
     }
 
-    void send_tcp(uint8_t flags, uint32_t seq, const uint8_t* data, Size len) {
-        uint8_t out[14 + 20 + 20 + 1460]{};
+    void send_tcp(uint8_t flags, uint32_t seq, const uint8_t* data, Size len,
+                  uint16_t win = 8192u, bool ip_opts = false) {
+        uint8_t out[14 + 24 + 20 + 1460]{};
         for (int i = 0; i < 6; ++i) { out[i] = dev_mac[i]; out[6 + i] = host_mac[i]; }
         put16(out + 12, 0x0800u);
         uint8_t* ip = out + 14;
-        ip[0] = 0x45u; put16(ip + 2, static_cast<uint16_t>(20u + 20u + len));
+        const Size iphdr = ip_opts ? 24u : 20u;
+        ip[0] = static_cast<uint8_t>(0x40u | (iphdr / 4u));
+        put16(ip + 2, static_cast<uint16_t>(iphdr + 20u + len));
         ip[8] = 64u; ip[9] = 6u;
         for (int i = 0; i < 4; ++i) { ip[12 + i] = host_ip[i]; ip[16 + i] = dev_ip[i]; }
-        put16(ip + 10, csum(ip, 20u));
-        uint8_t* tcp = ip + 20;
+        put16(ip + 10, csum(ip, iphdr));
+        uint8_t* tcp = ip + iphdr;
         put16(tcp + 0, host_port); put16(tcp + 2, dev_port);
         put32(tcp + 4, seq); put32(tcp + 8, peer_ack);
         tcp[12] = 5u << 4u; tcp[13] = flags;
-        put16(tcp + 14, 8192u);
+        put16(tcp + 14, win);
         for (Size i = 0u; i < len; ++i) tcp[20u + i] = data[i];
         uint8_t cbuf[12 + 20 + 1460]{};
         for (int i = 0; i < 4; ++i) { cbuf[i] = host_ip[i]; cbuf[4 + i] = dev_ip[i]; }
         cbuf[9] = 6u; put16(cbuf + 10, static_cast<uint16_t>(20u + len));
         for (Size i = 0u; i < 20u + len; ++i) cbuf[12u + i] = tcp[i];
         put16(tcp + 16, csum(cbuf, static_cast<Size>(12u + 20u + len)));
-        feed(out, 14u + 20u + 20u + len);
+        feed(out, 14u + iphdr + 20u + len);
     }
 
     void pump() {
@@ -118,6 +124,28 @@ struct Peer {
             host_port = dport;
             peer_ack = get32(tcp + 4) + 1u;
             syn_window = static_cast<uint16_t>((tcp[14] << 8) | tcp[15]);
+            if (rst_on_syn) {
+                uint8_t out[14 + 20 + 20]{};
+                for (int i = 0; i < 6; ++i) { out[i] = dev_mac[i]; out[6 + i] = host_mac[i]; }
+                put16(out + 12, 0x0800u);
+                uint8_t* oip = out + 14;
+                oip[0] = 0x45; put16(oip + 2, 40u); oip[8] = 64; oip[9] = 6;
+                for (int i = 0; i < 4; ++i) { oip[12 + i] = host_ip[i]; oip[16 + i] = dev_ip[i]; }
+                put16(oip + 10, csum(oip, 20u));
+                uint8_t* ot = oip + 20;
+                put16(ot + 0, dport); put16(ot + 2, sport);
+                put32(ot + 4, 0u); put32(ot + 8, get32(tcp + 4) + 1u);
+                ot[12] = 5u << 4u; ot[13] = 0x14u;
+                uint8_t ps[12 + 20]{};
+                for (int i = 0; i < 4; ++i) { ps[i] = oip[12 + i]; ps[4 + i] = oip[16 + i]; }
+                ps[9] = 6; put16(ps + 10, 20u);
+                for (int i = 0; i < 20; ++i) ps[12 + i] = ot[i];
+                put16(ot + 16, csum(ps, sizeof(ps)));
+                feed(out, sizeof(out));
+                synack_done = true;
+                hal->len_ = 0u;
+                return;
+            }
             uint8_t out[14 + 20 + 20]{};
             for (int i = 0; i < 6; ++i) { out[i] = dev_mac[i]; out[6 + i] = host_mac[i]; }
             put16(out + 12, 0x0800u);
@@ -340,6 +368,101 @@ int main() {
     rst = t != nullptr ? t->recv(rbuf, 1u, rgot, 50u) : Status::Unavailable;
     check("tcp closed after fin", rst == Status::Unavailable && rgot == 0u);
     if (t != nullptr) t->close();
+
+    // --- TCP correctness: window, address/ihl filtering, FIN, RST ---
+    net::Socket* u = nullptr;
+    check("tcp3 create", f.create(net::Protocol::Tcp, u) == Status::Ok && u != nullptr);
+    peer.synack_done = false;
+    peer.rst_on_syn = false;
+    check("tcp3 connect", u != nullptr && u->connect(remote, 50u) == Status::Ok);
+    peer.host_seq = 0x5001u;
+    const uint32_t dev_start = peer.peer_ack;
+
+    uint8_t sendbuf[9000]{};
+    for (Size i = 0u; i < sizeof(sendbuf); ++i) sendbuf[i] = static_cast<uint8_t>(i * 13u + 7u);
+    Size dsent = 0u;
+    check("tcp send respects peer window",
+          u != nullptr && u->send(sendbuf, sizeof(sendbuf), dsent) == Status::Ok &&
+          dsent == 8192u);
+    tf = last_tcp(hal);
+    check("tcp windowed last segment",
+          tf.ok && tf.checksum_ok && (tf.flags & 0x18u) == 0x18u &&
+          (tf.seq + 152u) == dev_start + 8192u);
+    dsent = 55u;
+    check("tcp send blocked by zero window",
+          u != nullptr && u->send(sendbuf, 1u, dsent) == Status::Busy && dsent == 0u);
+
+    peer.peer_ack = dev_start + 8192u;
+    peer.send_tcp(0x10u, peer.host_seq, nullptr, 0u, 4096u);
+    dsent = 0u;
+    check("tcp send respects new window",
+          u != nullptr && u->send(sendbuf, 5000u, dsent) == Status::Ok && dsent == 4096u);
+    peer.peer_ack += 4096u;
+    peer.send_tcp(0x10u, peer.host_seq, nullptr, 0u, 8192u);
+    dsent = 0u;
+    check("tcp send after window reopen",
+          u != nullptr && u->send(sendbuf, 3u, dsent) == Status::Ok && dsent == 3u);
+
+    uint32_t wr = hal.writes_;
+    peer.host_ip[3] ^= 0x0Fu;
+    peer.send_tcp(0x18u, peer.host_seq, reinterpret_cast<const uint8_t*>("BAD"), 3u);
+    peer.host_ip[3] ^= 0x0Fu;
+    check("tcp rejects foreign source ip", hal.writes_ == wr);
+    peer.dev_ip[3] ^= 0x0Fu;
+    peer.send_tcp(0x18u, peer.host_seq, reinterpret_cast<const uint8_t*>("BAD"), 3u);
+    peer.dev_ip[3] ^= 0x0Fu;
+    check("tcp rejects foreign destination ip", hal.writes_ == wr);
+
+    peer.send_tcp(0x18u, peer.host_seq, reinterpret_cast<const uint8_t*>("OPT"), 3u, 8192u, true);
+    peer.host_seq += 3u;
+    tf = last_tcp(hal);
+    check("tcp accepts ip options/ihl",
+          tf.ok && tf.checksum_ok && tf.flags == 0x10u && tf.ack == peer.host_seq);
+    uint8_t r3[4]{};
+    Size rg = 0u;
+    check("tcp delivers data after ip options",
+          u != nullptr && u->recv(r3, sizeof(r3), rg, 50u) == Status::Ok &&
+          rg == 3u && r3[0] == 'O' && r3[1] == 'P' && r3[2] == 'T');
+
+    peer.send_tcp(0x11u, peer.host_seq, nullptr, 0u);
+    peer.host_seq += 1u;
+    tf = last_tcp(hal);
+    check("tcp fin acked",
+          tf.ok && tf.checksum_ok && tf.flags == 0x10u && tf.ack == peer.host_seq);
+    rg = 7u;
+    check("tcp recv closedbypeer",
+          u != nullptr && u->recv(r3, 1u, rg, 50u) == Status::Unavailable && rg == 0u);
+    wr = hal.writes_;
+    if (u != nullptr) u->close();
+    tf = last_tcp(hal);
+    check("tcp close in closedbypeer sends fin",
+          hal.writes_ == wr + 1u && tf.ok && tf.checksum_ok && (tf.flags & 0x01u) != 0u);
+
+    net::Socket* v = nullptr;
+    check("tcp4 create", f.create(net::Protocol::Tcp, v) == Status::Ok && v != nullptr);
+    peer.synack_done = false;
+    peer.rst_on_syn = true;
+    check("tcp connect refused by rst",
+          v != nullptr && v->connect(remote, 50u) == Status::Unavailable);
+    peer.rst_on_syn = false;
+    check("tcp rst connect socket closed", v != nullptr && !v->open());
+    if (v != nullptr) v->close();
+
+    net::Socket* w = nullptr;
+    check("tcp5 create", f.create(net::Protocol::Tcp, w) == Status::Ok && w != nullptr);
+    peer.synack_done = false;
+    check("tcp5 connect", w != nullptr && w->connect(remote, 50u) == Status::Ok);
+    peer.host_seq = 0x5001u;
+    peer.send_tcp(0x04u, peer.host_seq, nullptr, 0u);
+    check("tcp rst closes socket", w != nullptr && !w->open());
+    Size rsent = 9u;
+    check("tcp send after rst unavailable",
+          w != nullptr && w->send("x", 1u, rsent) == Status::Unavailable && rsent == 0u);
+    Size rg2 = 9u; uint8_t rb[1]{};
+    check("tcp recv after rst unavailable",
+          w != nullptr && w->recv(rb, 1u, rg2, 50u) == Status::Unavailable && rg2 == 0u);
+    if (w != nullptr) w->close();
+
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return failed == 0 ? 0 : 1;
