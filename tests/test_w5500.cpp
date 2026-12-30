@@ -1,6 +1,7 @@
 // tests/test_w5500.cpp
 
 #include "os/net/w5500.hpp"
+#include "os/config/time_config.hpp"
 #include "hal/mock/mock_hal.hpp"
 
 #include <cstdio>
@@ -24,6 +25,7 @@ public:
 
     Status transfer(const void* tx, void* rx, Size n, Timeout) noexcept override {
         if (tx == nullptr || n < 3u) return Status::InvalidArg;
+        if (tick_time) config::OsTimer::TickIsr();
         const auto* t = static_cast<const uint8_t*>(tx);
         auto* r = static_cast<uint8_t*>(rx);
         const uint8_t ctrl = t[0];
@@ -47,10 +49,20 @@ public:
         const uint8_t s = static_cast<uint8_t>((bsb - 1u) / 4u);
         if (s >= 8u) return 0u;
         if (bsb == net::W5500Core::kSock(s)) {
+            if (addr == 0x0026u && delayed_active_[s]) {
+                if (--delayed_polls_[s] == 0u) {
+                    sock_[s][0x0026] = static_cast<uint8_t>(delayed_len_[s]);
+                    sock_[s][0x0027] = static_cast<uint8_t>(delayed_len_[s] >> 8);
+                    delayed_active_[s] = false;
+                }
+            }
             if (addr == 0x0020u) return 0x00u;  // TX_FSR low = 2048? separate
             if (addr == 0x0021u) return 0x08u;
             if (addr == 0x0003u) return sr_[s];
             if (addr <= 0x2Fu) return sock_[s][addr];
+        }
+        if (bsb == net::W5500Core::kRx(s) && addr < sizeof(rx_mem_[s])) {
+            return rx_mem_[s][addr];
         }
         return 0u;
     }
@@ -66,6 +78,10 @@ public:
                 else if (v == 0x04u) sr_[s] = 0x17u; // CONNECT -> ESTABLISHED
                 else if (v == 0x10u) sr_[s] = 0x00u; // CLOSE
                 else if (v == 0x20u) { ++sends_; sock_[s][0x02] |= 0x20u; }
+                else if (v == 0x40u) {              // RECV: RSR уменьшается
+                    sock_[s][0x0026] = 0u;
+                    sock_[s][0x0027] = 0u;
+                }
             }
         } else if (bsb == net::W5500Core::kTx(s)) {
             ++tx_bytes_;
@@ -73,13 +89,27 @@ public:
     }
 
     void set_state(uint8_t s, uint8_t v) noexcept { if (s < 8u) sr_[s] = v; }
+    /// Данные появятся после `after_polls` пустых опросов RSR.
+    void arm_rx(uint8_t s, uint32_t after_polls, const void* data, Size n) noexcept {
+        if (s >= 8u || data == nullptr || n > sizeof(rx_mem_[s]) || n > 0xFFFFu) return;
+        const auto* p = static_cast<const uint8_t*>(data);
+        for (Size i = 0u; i < n; ++i) rx_mem_[s][i] = p[i];
+        delayed_len_[s] = static_cast<uint16_t>(n);
+        delayed_polls_[s] = after_polls + 1u;
+        delayed_active_[s] = true;
+    }
     uint32_t sends() const noexcept { return sends_; }
     uint32_t tx_bytes() const noexcept { return tx_bytes_; }
+    bool tick_time = false;
     bool locked = false;
 
 private:
     uint8_t sock_[8][0x30]{};
     uint8_t sr_[8]{};
+    uint8_t rx_mem_[8][2048]{};
+    uint16_t delayed_len_[8]{};
+    uint32_t delayed_polls_[8]{};
+    bool delayed_active_[8]{};
     uint32_t sends_ = 0u;
     uint32_t tx_bytes_ = 0u;
 };
@@ -104,6 +134,13 @@ int main() {
           ep.addr[0] == 192 && ep.addr[3] == 10);
     check("resolve name without DNS answer is not Ok",
           net.resolve("example.com", ep) != Status::Ok);
+    config::OsTimer::Config tcfg{};
+    tcfg.min_tick_ms = 1u;
+    tcfg.max_tick_ms = 1000u;
+    tcfg.default_tick_ms = 1u;
+    check("timer init", config::OsTimer::Init(tcfg) == Status::Ok);
+    check("timer start", config::OsTimer::Start() == Status::Ok);
+    spi.tick_time = true;
     ep.port = 1883;
     check("connect", s->connect(ep, 100u) == Status::Ok);
 
@@ -112,7 +149,21 @@ int main() {
 
     Size got = 0u;
     char b[8]{};
-    check("empty recv timeout", s->recv(b, sizeof(b), got, 1u) == Status::Timeout);
+    // B13: recv обязан дождаться данных, а не вернуть Timeout на пустом RSR.
+    const uint8_t payload[4] = {0x11u, 0x22u, 0x33u, 0x44u};
+    spi.arm_rx(0u, 3u, payload, sizeof(payload));
+    char rx[8]{};
+    check("recv waits for delayed data",
+          s->recv(rx, sizeof(rx), got, 100u) == Status::Ok && got == 4u &&
+          static_cast<uint8_t>(rx[0]) == 0x11u &&
+          static_cast<uint8_t>(rx[3]) == 0x44u);
+    const uint64_t t0 = config::OsTimer::NowMs();
+    got = 7u;
+    const Status empty = s->recv(b, sizeof(b), got, 5u);
+    const uint64_t t1 = config::OsTimer::NowMs();
+    check("empty recv timeout", empty == Status::Timeout && got == 0u &&
+          t1 - t0 >= 5u);
+    check("timeout keeps socket open", s->open());
     s->close();
     check("closed", !s->open());
     net::Socket* server = nullptr;
