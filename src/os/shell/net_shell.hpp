@@ -37,6 +37,7 @@ public:
         }
         console.set_restricted(!allow_dangerous);
         console.reset_input();
+        console.clear_history();
         closed_ = false;
     }
 

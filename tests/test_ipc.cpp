@@ -45,6 +45,16 @@ bool contains(const char* hay, const char* needle) {
            std::strstr(hay, needle) != nullptr;
 }
 
+unsigned count_substr(const char* hay, const char* needle) {
+    unsigned count = 0u;
+    if (hay == nullptr || needle == nullptr || needle[0] == '\0') return 0u;
+    for (const char* p = hay; (p = std::strstr(p, needle)) != nullptr;
+         p += std::strlen(needle)) {
+        ++count;
+    }
+    return count;
+}
+
 void body(void*) noexcept {}
 
 #if MCFRAME_TEST_HOOKS
@@ -539,6 +549,146 @@ void test_shell_line_endings() {
     check("после overflow консоль работает", contains(out.buf, "commands:"));
 }
 
+void feed_text(embed::shell::Console& sh, const char* text) {
+    while (*text != '\0') sh.feed(*text++);
+}
+
+void test_shell_line_editor() {
+    (void)std::puts("shell line editor:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+
+    // Эхо ввода.
+    sh.feed('h');
+    sh.feed('e');
+    sh.feed('l');
+    check("echo: ввод виден", contains(out.buf, "hel"));
+    sh.feed('p');
+    sh.feed('\r');
+    check("echo: команда исполнена", contains(out.buf, "commands:"));
+
+    // Стрелка влево и backspace в середине строки.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "helpp");
+    feed_text(sh, "\x1b[D");
+    sh.feed('\b');
+    sh.feed('\r');
+    check("left + backspace: строка исправлена", contains(out.buf, "commands:"));
+
+    // Delete удаляет символ под курсором.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "helXp");
+    feed_text(sh, "\x1b[D\x1b[D");
+    feed_text(sh, "\x1b[3~");
+    sh.feed('\r');
+    check("delete под курсором", contains(out.buf, "commands:"));
+
+    // Home/End и вставка в середину.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "lp");
+    feed_text(sh, "\x1b[H");
+    feed_text(sh, "he");
+    feed_text(sh, "\x1b[F");
+    sh.feed('\r');
+    check("home + вставка + end", contains(out.buf, "commands:"));
+
+    // История: две команды, Up загружает последнюю, повторный Up — предыдущую.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help\r");
+    feed_text(sh, "ps\r");
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "\x1b[A");
+    sh.feed('\r');
+    check("history: Up загружает ps", contains(out.buf, "prio/base"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "\x1b[A\x1b[A");
+    sh.feed('\r');
+    check("history: два Up грузят help", contains(out.buf, "commands:"));
+
+    // Черновик восстанавливается по Down.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "fr");
+    feed_text(sh, "\x1b[A\x1b[B");
+    feed_text(sh, "ee");
+    sh.feed('\r');
+    check("history: Down возвращает черновик", contains(out.buf, "heap:"));
+
+    // Tab: единственное совпадение дополняется и исполняется.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "s");
+    sh.feed('\t');
+    check("tab: дополнение stats", contains(out.buf, "stats "));
+    sh.feed('\r');
+    check("tab: stats исполнен", contains(out.buf, "ticks="));
+
+    // Tab на пустой строке перечисляет команды.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.feed('\t');
+    check("tab: список help", contains(out.buf, "help"));
+    check("tab: список reboot", contains(out.buf, "reboot"));
+    check("tab: список не исполняет команду", !contains(out.buf, "unknown command"));
+
+    // Ctrl+C очищает строку и не исполняет её.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help");
+    sh.feed(0x03);
+    check("ctrl+c: есть ^C", contains(out.buf, "^C"));
+    check("ctrl+c: команда не исполнена", !contains(out.buf, "commands:"));
+    feed_text(sh, "ps\r");
+    check("ctrl+c: консоль работает", contains(out.buf, "prio/base"));
+
+    // Переполнение: сообщение один раз, дальнейшие символы игнорируются.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
+    feed_text(sh, "\x1b[D");
+    sh.feed('\b');
+    sh.feed('b');
+    check("overflow: одно сообщение", count_substr(out.buf, "line too long") == 1u);
+    check("overflow: сказано о сбросе", contains(out.buf, "command discarded"));
+    sh.feed('\r');
+    check("overflow: ничего не исполнено", !contains(out.buf, "unknown command"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help\r");
+    check("overflow: следующая команда работает", contains(out.buf, "commands:"));
+
+    // История очищается явно (новый TCP-клиент ее не наследует).
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.clear_history();
+    sh.reset_input();
+    feed_text(sh, "\x1b[A\x1b[A");
+    sh.feed('\r');
+    check("history: clear_history", !contains(out.buf, "commands:") &&
+          !contains(out.buf, "prio/base"));
+
+    // Отключение эха для терминалов с локальным эхом.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.set_echo(false);
+    sh.feed('p');
+    sh.feed('s');
+    check("echo off: ввод не эхоится", out.len == 0u);
+    sh.feed('\r');
+    check("echo off: команда исполнена", contains(out.buf, "prio/base"));
+    sh.set_echo(true);
+    check("echo on: состояние", sh.echo());
+}
+
 } // namespace
 
 int main() {
@@ -553,6 +703,7 @@ int main() {
     test_log_shell();
     test_optional_shell_commands();
     test_shell_line_endings();
+    test_shell_line_editor();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {
