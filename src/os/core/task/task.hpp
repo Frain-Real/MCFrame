@@ -56,7 +56,6 @@ namespace embed {
         TaskHandler wait_next_ = nullptr;
         TaskHandler wait_prev_ = nullptr;
         wait_queue* wait_queue_ = nullptr;
-        Size        wait_depth_ = 0;
 
         // timed_out_ — проснулась ИМЕННО по таймауту; deadline_armed_ отличает
         // block_on(t != 0) от sleep_for(t).
@@ -110,7 +109,6 @@ namespace embed {
             wait_next_   = nullptr;
             wait_prev_   = nullptr;
             wait_queue_  = nullptr;
-            wait_depth_  = 0u;
             timed_out_   = false;
             deadline_armed_ = false;
             wake_pending_   = false;
@@ -139,7 +137,6 @@ namespace embed {
             wait_next_   = nullptr;
             wait_prev_   = nullptr;
             wait_queue_  = nullptr;
-            wait_depth_  = 0u;
             timed_out_   = false;
             deadline_armed_ = false;
             wake_pending_   = false;
@@ -320,7 +317,6 @@ namespace embed {
             if (*link != nullptr) (*link)->wait_prev_ = t;
             *link = t;
             t->wait_queue_ = this;
-            t->wait_depth_ = count_ + 1u;
             ++count_;
             return true;
         }
@@ -335,7 +331,6 @@ namespace embed {
             t->wait_next_  = nullptr;
             t->wait_prev_  = nullptr;
             t->wait_queue_ = nullptr;
-            t->wait_depth_ = 0u;
             if (count_ > 0u) --count_;
             return true;
         }
@@ -357,7 +352,6 @@ namespace embed {
                 t->wait_next_  = nullptr;
                 t->wait_prev_  = nullptr;
                 t->wait_queue_ = nullptr;
-                t->wait_depth_ = 0u;
                 (void)push(t);
             }
         }
@@ -373,7 +367,6 @@ namespace embed {
                 t->wait_next_  = nullptr;
                 t->wait_prev_  = nullptr;
                 t->wait_queue_ = nullptr;
-                t->wait_depth_ = 0u;
                 t = next;
             }
             head_  = nullptr;
