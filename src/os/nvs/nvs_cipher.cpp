@@ -14,6 +14,19 @@ bool constant_time_equal(const uint8_t* a, const uint8_t* b, Size n) noexcept {
     return diff == 0u;
 }
 
+void mac_update_prefix(crypto::HmacSha256& hmac, uint64_t nonce,
+                       const void* aad, Size aad_len) noexcept {
+    uint8_t prefix[24]{};
+    const char domain[8] = {'M', 'C', 'F', 'N', 'V', 'S', '0', '1'};
+    for (uint8_t i = 0u; i < 8u; ++i) {
+        prefix[i] = static_cast<uint8_t>(domain[i]);
+        prefix[8u + i] = static_cast<uint8_t>(nonce >> (8u * i));
+        prefix[16u + i] = static_cast<uint8_t>(uint64_t(aad_len) >> (8u * i));
+    }
+    hmac.update(prefix, sizeof(prefix));
+    if (aad != nullptr && aad_len != 0u) hmac.update(aad, aad_len);
+}
+
 } // namespace
 
 AesCtrHmac::AesCtrHmac(const uint8_t key[KeySize]) noexcept {
@@ -52,7 +65,7 @@ Status AesCtrHmac::seal(uint64_t nonce, const void* aad, Size aad_len,
     }
 
     crypto::HmacSha256 hmac(mac_key_, sizeof(mac_key_));
-    if (aad != nullptr && aad_len != 0u) hmac.update(aad, aad_len);
+    mac_update_prefix(hmac, nonce, aad, aad_len);
     hmac.update(out, len);
     uint8_t tag[crypto::HmacSha256OutSize]{};
     hmac.finalize(tag);
@@ -70,7 +83,7 @@ Status AesCtrHmac::open(uint64_t nonce, const void* aad, Size aad_len,
     const Size body = len - TagSize;
 
     crypto::HmacSha256 hmac(mac_key_, sizeof(mac_key_));
-    if (aad != nullptr && aad_len != 0u) hmac.update(aad, aad_len);
+    mac_update_prefix(hmac, nonce, aad, aad_len);
     hmac.update(in, body);
     uint8_t tag[crypto::HmacSha256OutSize]{};
     hmac.finalize(tag);

@@ -1,6 +1,7 @@
 // Phase 6: NVS — две копии банка, CRC, wear leveling, атомарность.
 #include "os/nvs/nvs.hpp"
 #include "os/nvs/nvs_cipher.hpp"
+#include "os/crypto/crc.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -51,6 +52,26 @@ bool contains_bytes(const uint8_t* hay, Size hay_len, const char* needle) {
         if (std::memcmp(hay + i, needle, n) == 0) return true;
     }
     return false;
+}
+
+uint16_t test_get_u16(const uint8_t* p) noexcept {
+    return uint16_t(p[0]) | uint16_t(uint16_t(p[1]) << 8);
+}
+uint32_t test_get_u32(const uint8_t* p) noexcept {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
+           (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+void test_fix_record_crc(uint8_t* rec) noexcept {
+    const uint32_t key_len = rec[4];
+    const uint32_t value_len = test_get_u16(rec + 6u);
+    const uint32_t data_len =
+        nvs::kRecordHeaderSize + ((key_len + 3u) & ~3u) + value_len;
+    rec[16] = rec[17] = rec[18] = rec[19] = 0u;
+    const uint32_t c = crypto::Crc32Zlib::compute(rec, data_len);
+    rec[16] = static_cast<uint8_t>(c);
+    rec[17] = static_cast<uint8_t>(c >> 8);
+    rec[18] = static_cast<uint8_t>(c >> 16);
+    rec[19] = static_cast<uint8_t>(c >> 24);
 }
 
 nvs::Store* g_migrate_store = nullptr;
@@ -298,6 +319,91 @@ int main() {
         check("enc compact wrong key rejected",
               compact_bad.get("secret", cb, sizeof(cb), clen) == Status::Corruption);
         compact_bad.deinit();
+    }
+
+    // ── Шифрование: аутентификация заголовка, nonce и флагов записи ──
+    {
+        static uint8_t auth_data[2u * kBank]{};
+        ota::MemoryStorage auth_mem;
+        auth_mem.attach(auth_data, sizeof(auth_data), false);
+        uint8_t akey[32]{};
+        for (uint32_t i = 0u; i < sizeof(akey); ++i) {
+            akey[i] = static_cast<uint8_t>(0x50u + i);
+        }
+        nvs::AesCtrHmac auth_cipher(akey);
+        nvs::Config acfg{&auth_mem, kBank};
+        acfg.cipher = &auth_cipher;
+        nvs::Store auth;
+        check("auth init", auth.init(acfg) == Status::Ok);
+        const char* auth_secret = "AUTH-SECRET-123";
+        check("auth set",
+              auth.set("secret", auth_secret, std::strlen(auth_secret)) == Status::Ok);
+        auth.deinit();
+
+        // Тот же шифротекст с изменённым nonce не должен открываться.
+        uint8_t nct[32]{};
+        uint8_t nout[32]{};
+        Size nlen = 0u;
+        check("cipher seal",
+              auth_cipher.seal(0x1122334455667788ull, "aad", 3u,
+                               auth_secret, std::strlen(auth_secret), nct) == Status::Ok);
+        check("cipher wrong nonce rejected",
+              auth_cipher.open(0x1122334455667789ull, "aad", 3u, nct,
+                               std::strlen(auth_secret) + nvs::AesCtrHmac::TagSize,
+                               nout, nlen) == Status::Corruption);
+
+        static uint8_t auth_pristine[2u * kBank]{};
+        std::memcpy(auth_pristine, auth_data, sizeof(auth_data));
+        const uint32_t rec_off = nvs::kBankHeaderSize;
+        check("auth record magic",
+              test_get_u32(auth_data + rec_off) == nvs::kRecordMagic);
+        check("auth bank encrypted",
+              (test_get_u32(auth_data + 12u) & nvs::kBankFlagEncrypted) != 0u);
+        char abuf[64]{};
+        Size alen = 0u;
+
+        // Лишний бит в flags записи покрыт MAC (AAD).
+        std::memcpy(auth_data, auth_pristine, sizeof(auth_data));
+        auth_data[rec_off + 5u] |= 0x04u;
+        test_fix_record_crc(auth_data + rec_off);
+        nvs::Store af;
+        check("auth flags tamper init", af.init(acfg) == Status::Ok);
+        check("auth flags tamper rejected",
+              af.get("secret", abuf, sizeof(abuf), alen) == Status::Corruption);
+        af.deinit();
+
+        // Увеличенная value_len покрыта MAC (AAD).
+        std::memcpy(auth_data, auth_pristine, sizeof(auth_data));
+        const uint16_t tampered_vlen =
+            static_cast<uint16_t>(test_get_u16(auth_data + rec_off + 6u) + 1u);
+        auth_data[rec_off + 6u] = static_cast<uint8_t>(tampered_vlen);
+        auth_data[rec_off + 7u] = static_cast<uint8_t>(tampered_vlen >> 8);
+        test_fix_record_crc(auth_data + rec_off);
+        nvs::Store av;
+        check("auth value length tamper init", av.init(acfg) == Status::Ok);
+        check("auth value length tamper rejected",
+              av.get("secret", abuf, sizeof(abuf), alen) == Status::Corruption);
+        av.deinit();
+
+        // Подменённый nonce записи отклоняется сканером банка.
+        std::memcpy(auth_data, auth_pristine, sizeof(auth_data));
+        auth_data[rec_off + 8u] ^= 0x01u;
+        test_fix_record_crc(auth_data + rec_off);
+        nvs::Store an;
+        check("auth nonce tamper init", an.init(acfg) == Status::Ok);
+        check("auth nonce tamper rejected",
+              an.get("secret", abuf, sizeof(abuf), alen) == Status::NotFound);
+        an.deinit();
+
+        // Зашифрованный банк не принимает запись со снятым флагом шифрования.
+        std::memcpy(auth_data, auth_pristine, sizeof(auth_data));
+        auth_data[rec_off + 5u] &= static_cast<uint8_t>(~0x02u);
+        test_fix_record_crc(auth_data + rec_off);
+        nvs::Store acl;
+        check("auth clear flag init", acl.init(acfg) == Status::Ok);
+        check("auth clear flag rejected",
+              acl.get("secret", abuf, sizeof(abuf), alen) == Status::NotFound);
+        acl.deinit();
     }
 
     // ── InternalFlashStorage: тот же путь, что у board::nvs() ──
