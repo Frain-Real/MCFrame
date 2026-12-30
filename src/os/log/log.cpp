@@ -133,6 +133,16 @@ bool pop(Entry& out) noexcept {
     return true;
 }
 
+Size peek(Entry* out, Size max) noexcept {
+    if (out == nullptr || max == 0u) return 0u;
+    Lock l;
+    const Size n = g_count < max ? g_count : max;
+    for (Size i = 0u; i < n; ++i) {
+        out[i] = g_ring[(g_tail + i) % kEntries];
+    }
+    return n;
+}
+
 Size pending() noexcept {
     Lock l;
     return g_count;

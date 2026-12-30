@@ -63,13 +63,17 @@ public:
         Size n = 0u;
         while (text[n] != '\0') ++n;
         Size sent = 0u;
-        (void)self->acm_->write(*self->hal_, text, n, sent);
+        const Status st = self->acm_->write(*self->hal_, text, n, sent);
+        if (st != Status::Ok || sent < n) self->tx_dropped_ += (n - sent);
     }
+
+    Size dropped() const noexcept { return tx_dropped_; }
 
 private:
     Acm* acm_ = nullptr;
     Hal* hal_ = nullptr;
     shell::Console* console_ = nullptr;
+    Size tx_dropped_ = 0u;
 };
 
 } // namespace embed::usb::cdc

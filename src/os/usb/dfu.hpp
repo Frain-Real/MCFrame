@@ -17,7 +17,8 @@ class Dfu final : public Class {
 public:
     enum class State : uint8_t {
         AppIdle = 0u, AppDetach = 1u, DfuIdle = 2u, DnloadSync = 3u,
-        DnBusy = 4u, ManifestSync = 5u, Manifest = 6u, Error = 7u
+        DnBusy = 4u, DnloadIdle = 5u, ManifestSync = 6u, Manifest = 7u,
+        ManifestWaitReset = 8u, UploadIdle = 9u, Error = 10u
     };
 
     explicit Dfu(Target* target = nullptr) noexcept : target_(target) {}
@@ -39,6 +40,10 @@ public:
                 if (s.length == 0u) return manifest();
                 return dnload(out, out_len, s.length);
             case 0x02u: {                     // UPLOAD
+                if (state_ != State::DfuIdle && state_ != State::DnloadIdle &&
+                    state_ != State::UploadIdle) {
+                    return Status::InvalidArg;
+                }
                 if (upload_pos_ >= size_) return Status::NotFound;
                 Size n = size_ - upload_pos_;
                 if (n > s.length) n = s.length;
@@ -55,10 +60,25 @@ public:
                 }
                 in_len = n;
                 upload_pos_ += n;
-                state_ = State::DfuIdle;
+                state_ = State::UploadIdle;
                 return Status::Ok;
             }
-            case 0x03u:                       // GETSTATUS
+            case 0x03u: {                     // GETSTATUS
+                // DFU 1.1: GETSTATUS завершает SYNC-состояния.
+                if (state_ == State::DnloadSync) {
+                    state_ = State::DnloadIdle;
+                } else if (state_ == State::ManifestSync) {
+                    state_ = State::Manifest;
+                    const Status st = finish_manifest();
+                    if (st != Status::Ok) {
+                        state_ = State::Error;
+                        status_code_ = 1u;
+                    } else {
+                        state_ = State::ManifestWaitReset;
+                    }
+                } else if (state_ == State::UploadIdle) {
+                    state_ = State::DfuIdle;
+                }
                 status_[0] = status_code_;
                 status_[1] = 0u; status_[2] = 0u; status_[3] = 0u;
                 status_[4] = static_cast<uint8_t>(state_);
@@ -66,9 +86,11 @@ public:
                 in = status_;
                 in_len = sizeof(status_);
                 return Status::Ok;
+            }
             case 0x04u:                       // CLRSTATUS
                 status_code_ = 0u;
                 state_ = State::DfuIdle;
+                reset_download();
                 return Status::Ok;
             case 0x05u:                       // GETSTATE
                 state_byte_ = static_cast<uint8_t>(state_);
@@ -76,10 +98,8 @@ public:
                 in_len = 1u;
                 return Status::Ok;
             case 0x06u:                       // ABORT
-                state_ = State::DfuIdle;
-                offset_ = 0u;
-                upload_pos_ = 0u;
-                begun_ = false;
+                state_ = (state_ == State::AppIdle) ? State::AppIdle : State::DfuIdle;
+                reset_download();
                 status_code_ = 0u;
                 return Status::Ok;
             default:
@@ -93,16 +113,24 @@ public:
     uint8_t status_code() const noexcept { return status_code_; }
 
 private:
+    void reset_download() noexcept {
+        offset_ = 0u;
+        size_ = 0u;
+        upload_pos_ = 0u;
+        begun_ = false;
+    }
+
+    Status finish_manifest() noexcept {
+        if (target_ == nullptr) return Status::Ok;
+        return target_->finish();
+    }
+
     Status manifest() noexcept {
-        if (target_ != nullptr) {
-            const Status st = target_->finish();
-            if (st != Status::Ok) {
-                state_ = State::Error;
-                status_code_ = 1u;
-                return st;
-            }
+        if (state_ != State::DfuIdle && state_ != State::DnloadIdle &&
+            state_ != State::DnloadSync) {
+            return Status::InvalidArg;
         }
-        state_ = State::Manifest;
+        state_ = State::ManifestSync;
         status_code_ = 0u;
         return Status::Ok;
     }
@@ -111,6 +139,17 @@ private:
         if (out == nullptr || out_len == 0u) return Status::InvalidArg;
         if (out_len > wlength) out_len = wlength;
         if (out_len == 0u) return Status::InvalidArg;
+
+        if (state_ != State::DfuIdle && state_ != State::DnloadIdle &&
+            state_ != State::DnloadSync && state_ != State::ManifestWaitReset &&
+            state_ != State::Error && state_ != State::AppIdle) {
+            return Status::InvalidArg;
+        }
+        // Новая загрузка (из idle/после manifest/ошибки) начинается с нуля.
+        if (state_ == State::DfuIdle || state_ == State::ManifestWaitReset ||
+            state_ == State::Error || state_ == State::AppIdle) {
+            reset_download();
+        }
 
         if (target_ != nullptr) {
             if (!begun_) {
@@ -161,7 +200,7 @@ private:
     Target* target_ = nullptr;
     bool    begun_ = false;
     uint8_t upload_buf_[64]{};
-    State   state_ = State::AppIdle;
+    State   state_ = State::DfuIdle;
     uint8_t status_code_ = 0u;
     uint8_t status_[6]{};
     uint8_t state_byte_ = 0u;

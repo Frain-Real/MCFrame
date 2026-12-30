@@ -48,6 +48,8 @@ Level level() noexcept;
 
 /// Достать самое старое сообщение; false — кольцо пусто.
 bool pop(Entry& out) noexcept;
+/// Скопировать до max записей от старых к новым, не извлекая их.
+Size peek(Entry* out, Size max) noexcept;
 Size pending() noexcept;
 void clear() noexcept;
 

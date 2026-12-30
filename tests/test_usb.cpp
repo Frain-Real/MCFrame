@@ -32,6 +32,7 @@ public:
         (void)d; (void)cap; got = 0u; return Status::NotSupported;
     }
     Status ep_write(uint8_t e, const void* d, Size n) noexcept override {
+        if (writes >= fail_after) return Status::Aborted;
         ep = e; ep_len = n; if (n <= sizeof(out)) std::memcpy(out, d, n); ++writes;
         return Status::Ok;
     }
@@ -40,6 +41,7 @@ public:
     }
     void stall_ep0() noexcept override { stalled = true; }
     Status set_address(uint8_t a) noexcept override { address = a; return Status::Ok; }
+    usb::Speed speed() const noexcept override { return speed_; }
 
     uint8_t ep0[256]{};
     Size ep0_len = 0u;
@@ -47,8 +49,10 @@ public:
     Size ep_len = 0u;
     uint8_t ep = 0u;
     uint32_t writes = 0u;
+    uint32_t fail_after = 0xFFFFFFFFu;
     bool stalled = false;
     uint8_t address = 0xFFu;
+    usb::Speed speed_ = usb::Speed::Full;
     uint32_t suspends = 0u;
     uint32_t resumes = 0u;
     Status suspend() noexcept override { ++suspends; return Status::Ok; }
@@ -60,6 +64,18 @@ usb::Setup mk(uint8_t type, uint8_t req, uint16_t value = 0u,
     usb::Setup s{};
     s.type = type; s.request = req; s.value = value; s.index = index; s.length = len;
     return s;
+}
+
+void put_le32(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>(v);
+    p[1] = static_cast<uint8_t>(v >> 8);
+    p[2] = static_cast<uint8_t>(v >> 16);
+    p[3] = static_cast<uint8_t>(v >> 24);
+}
+
+uint32_t get_le32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
 bool interface_ep_counts_match(const uint8_t* d, Size n) {
@@ -139,6 +155,24 @@ private:
     };
 };
 
+struct RndisSinkState {
+    uint32_t calls = 0u;
+    Size last_len = 0u;
+    uint8_t first = 0xFFu;
+    uint8_t last = 0xFFu;
+};
+
+void rndis_sink(void* ctx, const uint8_t* frame, Size len) noexcept {
+    auto* s = static_cast<RndisSinkState*>(ctx);
+    if (s == nullptr || frame == nullptr) return;
+    ++s->calls;
+    s->last_len = len;
+    if (len > 0u) {
+        s->first = frame[0];
+        s->last = frame[len - 1u];
+    }
+}
+
 void test_core_cdc() {
     std::puts("USB core + CDC-ACM:");
     MockHal hal;
@@ -153,6 +187,8 @@ void test_core_cdc() {
           hal.ep0[1] == 2u && hal.ep0[2] == 67u);
     check("CDC interface 0 advertises 1 endpoint", hal.ep0[13] == 1u);
     check("CDC interface 1 advertises 2 endpoints", hal.ep0[48] == 2u);
+    check("CDC ACM interface class/subclass/protocol",
+          hal.ep0[14] == 2u && hal.ep0[15] == 2u && hal.ep0[16] == 0u);
     check("CDC interface bNumEndpoints match descriptors",
           interface_ep_counts_match(hal.ep0, hal.ep0_len));
     check("GET_DESCRIPTOR string manufacturer",
@@ -173,6 +209,37 @@ void test_core_cdc() {
     check("SET_CONFIGURATION", dev.setup(mk(0x00, 9, 1)) == Status::Ok && dev.configured() &&
           hal.ep0_len == 0u);
     check("class configured", acm.is_configured());
+    check("SET_CONFIGURATION invalid value",
+          dev.setup(mk(0x00, 9, 2)) == Status::InvalidArg);
+    check("GET_DESCRIPTOR wrong direction",
+          dev.setup(mk(0x00, 6, 0x0100, 0, 8)) == Status::InvalidArg);
+    check("SET_CONFIGURATION wrong direction",
+          dev.setup(mk(0x80, 9, 1)) == Status::InvalidArg);
+    check("GET_STATUS bad recipient",
+          dev.setup(mk(0x83, 0, 0, 0, 2)) == Status::InvalidArg);
+    check("SET_FEATURE halt endpoint",
+          dev.setup(mk(0x02, 3, 0, 0x81, 0)) == Status::Ok);
+    check("GET_STATUS endpoint halted",
+          dev.setup(mk(0x82, 0, 0, 0x81, 2)) == Status::Ok && hal.ep0_len == 2u &&
+          hal.ep0[0] == 1u);
+    check("CLEAR_FEATURE halt endpoint",
+          dev.setup(mk(0x02, 1, 0, 0x81, 0)) == Status::Ok &&
+          dev.setup(mk(0x82, 0, 0, 0x81, 2)) == Status::Ok && hal.ep0[0] == 0u);
+    check("GET_DESCRIPTOR string bad language id",
+          dev.setup(mk(0x80, 6, 0x0301, 0x0407, 64)) == Status::InvalidArg);
+    check("GET_DESCRIPTOR qualifier full-speed unsupported",
+          dev.setup(mk(0x80, 6, 0x0600, 0, 64)) == Status::NotSupported);
+    hal.speed_ = usb::Speed::High;
+    check("GET_DESCRIPTOR qualifier high-speed",
+          dev.setup(mk(0x80, 6, 0x0600, 0, 64)) == Status::Ok && hal.ep0_len == 10u &&
+          hal.ep0[0] == 10u && hal.ep0[1] == 6u && hal.ep0[8] == 1u);
+    hal.speed_ = usb::Speed::Full;
+    check("SET_CONFIGURATION 0 unconfigures",
+          dev.setup(mk(0x00, 9, 0)) == Status::Ok && !dev.configured() &&
+          !acm.is_configured());
+    check("reconfigure",
+          dev.setup(mk(0x00, 9, 1)) == Status::Ok && dev.configured() &&
+          acm.is_configured());
 
     uint8_t line[7] = {0x00, 0xC2u, 0x01u, 0x00, 0x00, 0x00, 0x08u};
     check("SET_LINE_CODING",
@@ -190,6 +257,21 @@ void test_core_cdc() {
     Size sent = 0u;
     check("CDC write", acm.write(hal, "pong", 4u, sent) == Status::Ok && sent == 4u &&
           hal.ep == usb::cdc::Acm::kEpIn && hal.ep_len == 4u);
+
+    uint8_t flood[300]{};
+    std::memset(flood, 'x', sizeof(flood));
+    acm.on_out(flood, sizeof(flood));
+    char sink[300]{};
+    check("CDC buffer full drops counted",
+          acm.read(sink, sizeof(sink)) == 256u && acm.dropped() == 44u);
+
+    MockHal fail_hal;
+    fail_hal.fail_after = 1u;
+    uint8_t long_out[200]{};
+    Size psent = 0u;
+    check("CDC write partial reports sent",
+          acm.write(fail_hal, long_out, sizeof(long_out), psent) == Status::Aborted &&
+          psent == 64u);
 }
 
 void test_dfu() {
@@ -208,12 +290,25 @@ void test_dfu() {
     check("GETSTATE",
           dev.setup(mk(0xA1, 5, 0, 0, 1)) == Status::Ok && hal.ep0_len == 1u &&
           hal.ep0[0] == static_cast<uint8_t>(usb::dfu::Dfu::State::DnloadSync));
-    check("GETSTATUS",
-          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok && hal.ep0_len == 6u);
+    check("GETSTATUS leaves DnloadSync to DnloadIdle",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok && hal.ep0_len == 6u &&
+          hal.ep0[4] == static_cast<uint8_t>(usb::dfu::Dfu::State::DnloadIdle));
     check("UPLOAD",
           dev.setup(mk(0xA1, 2, 0, 0, 4)) == Status::Ok && hal.ep0_len == 4u &&
           std::memcmp(hal.ep0, image, 4) == 0);
+    check("UPLOAD state", dfu.state() == usb::dfu::Dfu::State::UploadIdle);
+    check("GETSTATUS after UPLOAD returns to DfuIdle",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          hal.ep0[4] == static_cast<uint8_t>(usb::dfu::Dfu::State::DfuIdle));
     check("ABORT", dev.setup(mk(0x21, 6)) == Status::Ok);
+    check("ABORT resets download state", dfu.size() == 0u &&
+          dfu.state() == usb::dfu::Dfu::State::DfuIdle);
+    check("new DNLOAD starts clean",
+          dev.setup(mk(0x21, 1, 0, 0, 4), image, sizeof(image)) == Status::Ok &&
+          dfu.size() == 4u && dfu.state() == usb::dfu::Dfu::State::DnloadSync);
+    check("CLRSTATUS resets download",
+          dev.setup(mk(0x21, 4)) == Status::Ok && dfu.size() == 0u &&
+          dfu.state() == usb::dfu::Dfu::State::DfuIdle);
 }
 
 void test_interface_requests() {
@@ -302,6 +397,46 @@ void test_composite_msc() {
           hal.ep == 0x83u);
 }
 
+void test_composite_cdc_second() {
+    std::puts("USB composite MSC+CDC:");
+    MockHal hal;
+    RamBlock block;
+    usb::msc::Msc msc(block);
+    usb::cdc::Acm acm;
+    usb::Class* kids[] = {&msc, &acm};
+    usb::Composite<3> comp(kids, 2u);
+    usb::Device dev;
+    check("MSC+CDC composite init", dev.init(hal, comp) == Status::Ok);
+    Size n = 0u;
+    const uint8_t* d = comp.config_descriptor(n);
+    int ctrl = -1;
+    bool call_ok = false, union_ok = false, data_ok = false;
+    for (Size pos = 9u; d != nullptr && pos + 2u <= n; ) {
+        const uint8_t blen = d[pos];
+        if (blen < 2u || pos + blen > n) break;
+        const uint8_t type = d[pos + 1u];
+        if (type == 4u && blen >= 9u && d[pos + 5u] == 2u && d[pos + 6u] == 2u) {
+            ctrl = d[pos + 2u];
+        }
+        if (type == 0x24u && blen >= 5u && d[pos + 2u] == 0x01u && ctrl >= 0) {
+            call_ok = d[pos + 4u] == static_cast<uint8_t>(ctrl + 1);
+        }
+        if (type == 0x24u && blen >= 5u && d[pos + 2u] == 0x06u && ctrl >= 0) {
+            union_ok = d[pos + 3u] == static_cast<uint8_t>(ctrl) &&
+                       d[pos + 4u] == static_cast<uint8_t>(ctrl + 1);
+        }
+        if (type == 4u && blen >= 9u && d[pos + 2u] == static_cast<uint8_t>(ctrl + 1)) {
+            data_ok = d[pos + 5u] == 0x0Au;
+        }
+        pos += blen;
+    }
+    check("CDC control interface is 1", ctrl == 1);
+    check("CDC Union/CallManagement rewritten", call_ok && union_ok && data_ok);
+    check("CDC notify wIndex is control interface",
+          acm.notify(hal, 0x0003u) == Status::Ok && hal.out[0] == 0xA1u &&
+          hal.out[1] == 0x20u && hal.out[4] == 1u && hal.out[5] == 0u);
+}
+
 void test_dfu_storage() {
     std::puts("USB DFU to flash:");
     static uint8_t mem[4096]{};
@@ -315,10 +450,24 @@ void test_dfu_storage() {
     const uint8_t image[] = {1u, 2u, 3u, 4u};
     check("DFU DNLOAD block", dev.setup(mk(0x21, 1, 0, 0, 4), image, 4u) == Status::Ok);
     check("DFU flash write", mem[0] == 1u && mem[3] == 4u);
-    check("DFU MANIFEST", dev.setup(mk(0x21, 1, 0, 0, 0)) == Status::Ok &&
-          dfu.state() == usb::dfu::Dfu::State::Manifest);
+    check("DFU GETSTATUS after block",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DnloadIdle);
     check("DFU UPLOAD from flash", dev.setup(mk(0xA1, 2, 0, 0, 4)) == Status::Ok &&
           hal.ep0_len == 4u && hal.ep0[3] == 4u);
+    check("DFU GETSTATUS after UPLOAD",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DfuIdle);
+    check("DFU zero-length DNLOAD enters ManifestSync",
+          dev.setup(mk(0x21, 1, 0, 0, 0)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::ManifestSync);
+    check("DFU GETSTATUS reaches ManifestWaitReset",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          hal.ep0[4] == static_cast<uint8_t>(usb::dfu::Dfu::State::ManifestWaitReset) &&
+          dfu.state() == usb::dfu::Dfu::State::ManifestWaitReset);
+    check("DFU new DNLOAD after manifest starts clean",
+          dev.setup(mk(0x21, 1, 0, 0, 4), image, 4u) == Status::Ok &&
+          dfu.size() == 4u && mem[0] == 1u && mem[3] == 4u);
 }
 
 void test_cdc_transport() {
@@ -344,6 +493,11 @@ void test_cdc_transport() {
     acm.on_out(cmd, sizeof(cmd) - 1u);
     port.poll();
     check("CDC shell poll", true);
+    MockHal down;
+    down.fail_after = 0u;
+    usb::cdc::AcmConsole port_down(acm, down);
+    usb::cdc::AcmConsole::writer(&port_down, "hello");
+    check("CDC console reports dropped output", port_down.dropped() == 5u);
 }
 
 void test_rndis() {
@@ -354,6 +508,8 @@ void test_rndis() {
     check("RNDIS init", dev.init(hal, rndis) == Status::Ok);
     check("RNDIS config", dev.setup(mk(0x80, 6, 0x0200, 0, 64)) == Status::Ok &&
           hal.ep0[4] == 2u && hal.ep0[49] == 0x0Au);   // data interface class
+    check("RNDIS interface class/subclass/protocol",
+          hal.ep0[14] == 2u && hal.ep0[15] == 2u && hal.ep0[16] == 0xFFu);
     uint8_t init[24]{};
     init[0] = 2u; init[4] = 24u;
     init[8] = 0x11u; init[9] = 0x22u; init[10] = 0x33u; init[11] = 0x44u;
@@ -361,10 +517,46 @@ void test_rndis() {
     check("RNDIS INIT response", dev.setup(mk(0xA1, 1, 0, 0, 52)) == Status::Ok &&
           hal.ep0_len == 52u && hal.ep0[0] == 2u && hal.ep0[1] == 0u &&
           hal.ep0[2] == 0u && hal.ep0[3] == 0x80u);
+    check("RNDIS INIT_CMPLT transfer parameters",
+          get_le32(hal.ep0 + 32u) == 1u && get_le32(hal.ep0 + 36u) >= 1558u &&
+          get_le32(hal.ep0 + 36u) <= 65536u && get_le32(hal.ep0 + 40u) <= 7u);
+
+    uint8_t query[28]{};
+    put_le32(query, 4u); put_le32(query + 4u, 28u);
+    put_le32(query + 8u, 0xA1B2C3D4u); put_le32(query + 12u, 0x01010102u);
+    check("RNDIS QUERY", dev.setup(mk(0x21, 0, 0, 0, sizeof(query)), query, sizeof(query)) == Status::Ok);
+    check("RNDIS QUERY_CMPLT host layout",
+          dev.setup(mk(0xA1, 1, 0, 0, 64)) == Status::Ok && hal.ep0_len == 30u &&
+          get_le32(hal.ep0) == 0x80000004u && get_le32(hal.ep0 + 4u) == 30u &&
+          get_le32(hal.ep0 + 8u) == 0xA1B2C3D4u && get_le32(hal.ep0 + 16u) == 6u &&
+          get_le32(hal.ep0 + 20u) == 16u && hal.ep0[24] == 0x02u &&
+          hal.ep0[25] == 0x4Du && hal.ep0[29] == 0x02u);
+
+    uint8_t set[32]{};
+    put_le32(set, 5u); put_le32(set + 4u, 32u); put_le32(set + 8u, 0x11223344u);
+    put_le32(set + 12u, 0x0001010Eu); put_le32(set + 16u, 4u);
+    put_le32(set + 20u, 20u); put_le32(set + 24u, 0u); put_le32(set + 28u, 0x0Fu);
+    check("RNDIS SET_MSG", dev.setup(mk(0x21, 0, 0, 0, sizeof(set)), set, sizeof(set)) == Status::Ok &&
+          rndis.packet_filter() == 0x0Fu);
+    check("RNDIS SET_CMPLT",
+          dev.setup(mk(0xA1, 1, 0, 0, 64)) == Status::Ok && hal.ep0_len == 16u &&
+          get_le32(hal.ep0) == 0x80000005u && get_le32(hal.ep0 + 8u) == 0x11223344u);
+
+    uint8_t bad_set[28]{};
+    put_le32(bad_set, 5u); put_le32(bad_set + 4u, 28u); put_le32(bad_set + 8u, 1u);
+    put_le32(bad_set + 12u, 0x0001010Eu); put_le32(bad_set + 16u, 0xFFFFFFF0u);
+    put_le32(bad_set + 20u, 20u);
+    check("RNDIS SET_MSG overflow rejected",
+          dev.setup(mk(0x21, 0, 0, 0, sizeof(bad_set)), bad_set, sizeof(bad_set)) == Status::Corruption);
+
     uint8_t pkt[44 + 14]{};
-    pkt[0] = 1u; pkt[4] = 58u; pkt[8] = 44u; pkt[12] = 14u;
+    pkt[0] = 1u; pkt[4] = 58u; pkt[8] = 36u; pkt[12] = 14u;
     for (uint8_t i = 0u; i < 14u; ++i) pkt[44u + i] = i;
     check("RNDIS host frame", rndis.receive(pkt, sizeof(pkt)) == Status::Ok);
+    uint8_t old_fmt[44 + 14]{};
+    old_fmt[0] = 1u; old_fmt[4] = 58u; old_fmt[8] = 44u; old_fmt[12] = 14u;
+    check("RNDIS absolute data_offset rejected",
+          rndis.receive(old_fmt, sizeof(old_fmt)) == Status::Corruption);
     Size fl = 0u;
     const uint8_t* f = rndis.rx_frame(fl);
     check("RNDIS frame queued", f != nullptr && fl == 14u && f[0] == 0u && f[13] == 13u);
@@ -373,9 +565,25 @@ void test_rndis() {
     eth[0] = 0xFFu;
     check("RNDIS device frame", rndis.send_frame(eth, sizeof(eth)) == Status::Ok);
     check("RNDIS flush", rndis.flush(hal) == 1u && hal.ep == 0x83u);
+    check("RNDIS device frame wire offset 36",
+          hal.ep_len == 44u + sizeof(eth) && get_le32(hal.out + 8u) == 36u &&
+          get_le32(hal.out + 4u) == 44u + sizeof(eth) &&
+          get_le32(hal.out + 12u) == sizeof(eth));
     for (uint8_t i = 0u; i < 4u; ++i) (void)rndis.receive(pkt, sizeof(pkt));
     check("RNDIS backpressure", rndis.receive(pkt, sizeof(pkt)) == Status::NoMemory &&
           rndis.rx_dropped() == 1u && rndis.rx_count() == 4u);
+
+    usb::rndis::Rndis sink_rndis;
+    RndisSinkState ss{};
+    sink_rndis.set_sink(&rndis_sink, &ss);
+    bool sink_ok = true;
+    for (uint8_t i = 0u; i < 8u; ++i) {
+        if (sink_rndis.receive(pkt, sizeof(pkt)) != Status::Ok) sink_ok = false;
+    }
+    check("RNDIS sink drains frames without ring",
+          sink_ok && ss.calls == 8u && ss.last_len == 14u && ss.first == 0u &&
+          ss.last == 13u && sink_rndis.rx_count() == 0u &&
+          sink_rndis.rx_dropped() == 0u);
 }
 
 void test_msc() {
@@ -402,6 +610,16 @@ void test_msc() {
     check("data written", hal.writes >= 2u);
     check("data/CSW", hal.ep_len == 13u && hal.out[0] == 'U' && hal.out[1] == 'S');
 
+    // Многоблочное чтение: 3 блока, в буфер по блоку не поместится.
+    uint8_t cbw_rm[31]{};
+    std::memcpy(cbw_rm, cbw, sizeof(cbw));
+    cbw_rm[8] = 0x00; cbw_rm[9] = 0x06;          // dlen = 1536
+    cbw_rm[17] = 0; cbw_rm[18] = 0; cbw_rm[19] = 0; cbw_rm[20] = 4;  // LBA 4
+    cbw_rm[22] = 0; cbw_rm[23] = 3;              // 3 блока
+    hal.writes = 0u;
+    check("READ10 multi-block", msc.handle_cbw(cbw_rm, sizeof(cbw_rm), hal) == Status::Ok &&
+          hal.writes == 4u && hal.ep_len == 13u && msc.last_status() == 0u);
+
     uint8_t wr[512]{};
     wr[0] = 0x5Au;
     uint8_t cbw_w[31]{};
@@ -410,6 +628,20 @@ void test_msc() {
     cbw_w[8] = 0x00; cbw_w[9] = 0x02;
     check("WRITE10", msc.handle_cbw(cbw_w, sizeof(cbw_w), hal, wr, sizeof(wr)) == Status::Ok &&
           block.last_write == 2u && block.last_count == 1u && block.last_byte == 0x5Au);
+
+    uint8_t wr_multi[1024]{};
+    wr_multi[0] = 0xA1u;
+    wr_multi[512] = 0xB2u;
+    uint8_t cbw_wm[31]{};
+    std::memcpy(cbw_wm, cbw_w, sizeof(cbw_w));
+    cbw_wm[8] = 0x00; cbw_wm[9] = 0x04;          // dlen = 1024
+    cbw_wm[17] = 0; cbw_wm[18] = 0; cbw_wm[19] = 0; cbw_wm[20] = 8;  // LBA 8
+    cbw_wm[22] = 0; cbw_wm[23] = 2;              // 2 блока
+    const uint32_t wc_before = block.write_calls;
+    check("WRITE10 multi-block",
+          msc.handle_cbw(cbw_wm, sizeof(cbw_wm), hal, wr_multi, sizeof(wr_multi)) == Status::Ok &&
+          block.write_calls == wc_before + 2u && block.last_write == 9u &&
+          block.last_byte == 0xB2u && msc.last_status() == 0u);
 
     uint8_t cbw_rovf[31]{};
     std::memcpy(cbw_rovf, cbw, sizeof(cbw));
@@ -440,6 +672,29 @@ void test_msc() {
     hal.writes = 0u;
     check("INQUIRY", msc.handle_cbw(cbw2, sizeof(cbw2), hal) == Status::Ok);
     check("INQUIRY data", hal.writes >= 2u);
+
+    uint8_t cbw_rc16[31]{};
+    std::memcpy(cbw_rc16, cbw2, sizeof(cbw2));
+    cbw_rc16[15] = 0x9Eu; cbw_rc16[16] = 0x10u;   // READ CAPACITY(16)
+    cbw_rc16[14] = 16u;
+    cbw_rc16[8] = 12u; cbw_rc16[9] = 0u; cbw_rc16[10] = 0u; cbw_rc16[11] = 0u;
+    hal.writes = 0u;
+    check("READ CAPACITY(16)", msc.handle_cbw(cbw_rc16, sizeof(cbw_rc16), hal) == Status::Ok &&
+          hal.writes == 2u && msc.last_status() == 0u);
+
+    uint8_t cbw_prev[31]{};
+    std::memcpy(cbw_prev, cbw2, sizeof(cbw2));
+    cbw_prev[15] = 0x1Eu; cbw_prev[14] = 6u; cbw_prev[19] = 1u;   // PREVENT
+    cbw_prev[8] = 0u; cbw_prev[9] = 0u; cbw_prev[10] = 0u; cbw_prev[11] = 0u;
+    check("PREVENT ALLOW", msc.handle_cbw(cbw_prev, sizeof(cbw_prev), hal) == Status::Ok &&
+          msc.prevent_removal() && msc.last_status() == 0u);
+
+    uint8_t cbw_sync[31]{};
+    std::memcpy(cbw_sync, cbw2, sizeof(cbw2));
+    cbw_sync[15] = 0x35u; cbw_sync[14] = 10u;     // SYNCHRONIZE CACHE(10)
+    cbw_sync[8] = 0u; cbw_sync[9] = 0u; cbw_sync[10] = 0u; cbw_sync[11] = 0u;
+    check("SYNCHRONIZE CACHE", msc.handle_cbw(cbw_sync, sizeof(cbw_sync), hal) == Status::Ok &&
+          msc.last_status() == 0u);
 }
 
 }
@@ -452,6 +707,7 @@ int main() {
     test_msc();
     test_composite();
     test_composite_msc();
+    test_composite_cdc_second();
     test_dfu_storage();
     test_cdc_transport();
     test_rndis();

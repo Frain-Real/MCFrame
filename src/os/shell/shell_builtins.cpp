@@ -38,44 +38,70 @@ void cmd_help(embed::shell::Console& c, const char* /*args*/) noexcept {
 void cmd_ps(embed::shell::Console& c, const char* /*args*/) noexcept {
     embed::scheduler& s = embed::scheduler::instance();
 
-    TaskHandler tasks[embed::kMaxTasks + 1u]{};
-    const Size n = s.task_snapshot(tasks, embed::kMaxTasks + 1u);
+    // Копируем всё под одной блокировкой: после task_snapshot() задача может
+    // быть удалена, и чтение её полей через TaskHandler было бы UAF.
+    struct Row {
+        char       name[16];
+        task_state st;
+        uint32_t   prio;
+        uint32_t   base;
+        uint64_t   runtime;
+        uint32_t   switches;
+        uint32_t   stack_free;
+    };
+    Row rows[embed::kMaxTasks + 1u]{};
+    Size n = 0u;
+    uint64_t total_ticks = 0u;
+    {
+        TaskHandler tasks[embed::kMaxTasks + 1u]{};
+        embed::Lock l;
+        const Size count = s.task_snapshot(tasks, embed::kMaxTasks + 1u);
+        total_ticks = s.tick_count();
+        for (Size i = 0u; i < count; ++i) {
+            TaskHandler t = tasks[i];
+            if (t == nullptr) continue;
+            Row& r = rows[n];
+            const char* src = t->name() != nullptr ? t->name() : "?";
+            Size k = 0u;
+            while (src[k] != '\0' && (k + 1u) < sizeof(r.name)) {
+                r.name[k] = src[k];
+                ++k;
+            }
+            r.name[k] = '\0';
+            r.st = t->state();
+            r.prio = t->priority();
+            r.base = t->base_priority();
+            r.runtime = t->runtime_ticks();
+            r.switches = t->switches();
+            r.stack_free = static_cast<uint32_t>(
+                embed::g_memory_manager.task_stack_high_water(t));
+            ++n;
+        }
+    }
 
-    const uint64_t total_ticks = s.tick_count();
     c.write("name       st prio/base ticks       cpu% sw  stack_free\n");
     for (Size i = 0u; i < n; ++i) {
-        TaskHandler t = tasks[i];
-        if (t == nullptr) continue;
-
-        uint64_t runtime = 0u;
-        uint32_t switches = 0u;
-        {
-            // 64-битный счётчик читаем под Lock: тик пишет его в ISR.
-            embed::Lock l;
-            runtime = t->runtime_ticks();
-            switches = t->switches();
-        }
+        const Row& r = rows[i];
         const uint32_t cpu = (total_ticks != 0u)
-            ? static_cast<uint32_t>((runtime * 100u) / total_ticks)
+            ? static_cast<uint32_t>((r.runtime * 100u) / total_ticks)
             : 0u;
 
-        c.write(t->name() != nullptr ? t->name() : "?");
+        c.write(r.name);
         c.write(" ");
-        char st[2] = { state_char(t->state()), '\0' };
+        char st[2] = { state_char(r.st), '\0' };
         c.write(st);
         c.write(" ");
-        c.write_u32(t->priority());
+        c.write_u32(r.prio);
         c.write("/");
-        c.write_u32(t->base_priority());
+        c.write_u32(r.base);
         c.write(" ");
-        c.write_u64(runtime);
+        c.write_u64(r.runtime);
         c.write(" ");
         c.write_u32(cpu);
         c.write(" ");
-        c.write_u32(switches);
+        c.write_u32(r.switches);
         c.write(" ");
-        c.write_u32(static_cast<uint32_t>(
-            embed::g_memory_manager.task_stack_high_water(t)));
+        c.write_u32(r.stack_free);
         c.write("\n");
     }
 }
@@ -123,12 +149,40 @@ void cmd_stats(embed::shell::Console& c, const char* /*args*/) noexcept {
     c.write("\n");
 }
 
-void cmd_log(embed::shell::Console& c, const char* /*args*/) noexcept {
-    embed::log::Entry e{};
-    bool any = false;
-    while (embed::log::pop(e)) {
-        any = true;
+void cmd_log(embed::shell::Console& c, const char* args) noexcept {
+    const char* p = args != nullptr ? args : "";
+    while (*p == ' ' || *p == '\t') ++p;
+    Size want = embed::log::kEntries;
+    if (*p != '\0') {
+        uint32_t n = 0u;
+        const char* start = p;
+        while (*p >= '0' && *p <= '9') {
+            if (n > 100000u) break;
+            n = n * 10u + static_cast<uint32_t>(*p - '0');
+            ++p;
+        }
+        while (*p == ' ' || *p == '\t') ++p;
+        if (p == start || *p != '\0' || n == 0u ||
+            n > static_cast<uint32_t>(embed::log::kEntries)) {
+            c.write("usage: log [1..");
+            c.write_u32(static_cast<uint32_t>(embed::log::kEntries));
+            c.write("]\n");
+            return;
+        }
+        want = static_cast<Size>(n);
+    }
+    embed::log::Entry entries[embed::log::kEntries]{};
+    const Size got = embed::log::peek(entries, embed::log::kEntries);
+    if (got == 0u) {
+        c.write("log: empty\n");
+        return;
+    }
+    const Size start = got > want ? got - want : 0u;
+    for (Size i = start; i < got; ++i) {
+        const embed::log::Entry& e = entries[i];
         c.write("[");
+        c.write_u32(e.tick);
+        c.write("][");
         c.write(embed::log::level_name(e.level));
         c.write("] ");
         c.write(e.tag);
@@ -136,7 +190,6 @@ void cmd_log(embed::shell::Console& c, const char* /*args*/) noexcept {
         c.write(e.text);
         c.write("\n");
     }
-    if (!any) c.write("log: empty\n");
 }
 
 void cmd_reboot(embed::shell::Console& c, const char* /*args*/) noexcept {
@@ -147,7 +200,11 @@ void cmd_reboot(embed::shell::Console& c, const char* /*args*/) noexcept {
     }
     c.write("rebooting...\n");
     ops.reset();
-    for (;;) { }
+    c.write("reboot: reset returned\n");
+}
+
+void cmd_version(embed::shell::Console& c, const char* /*args*/) noexcept {
+    c.write("MCFrame 0.1.0\n");
 }
 
 } // namespace
@@ -160,8 +217,9 @@ const Command kBuiltins[] = {
     {"ps",     "tasks: state, prio, CPU, stack", &cmd_ps},
     {"free",   "heap/stack pool usage",         &cmd_free},
     {"stats",  "scheduler and power statistics", &cmd_stats},
-    {"log",    "dump recent log ring",          &cmd_log},
+    {"log",    "print recent log ring [n]",     &cmd_log},
     {"reboot", "reset the MCU",                 &cmd_reboot, kCommandDangerous},
+    {"version", "print firmware version",       &cmd_version},
 };
 } // namespace
 

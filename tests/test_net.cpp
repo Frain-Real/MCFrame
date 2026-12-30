@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <string>
 #include <utility>
 
 using namespace embed;
@@ -36,6 +37,7 @@ public:
         open_ = false;
         bound_ = false;
         eof_ = false;
+        send_limit_ = 0u;
     }
     void push(const void* p, Size n) noexcept {
         const auto* b = static_cast<const uint8_t*>(p);
@@ -50,8 +52,14 @@ public:
     }
     Status send(const void* p, Size n, Size& sent) noexcept override {
         const auto* b = static_cast<const uint8_t*>(p);
-        for (Size i = 0u; i < n && tx_len_ < sizeof(tx_); ++i) tx_[tx_len_++] = b[i];
-        sent = n;
+        Size limit = n;
+        if (send_limit_ != 0u && limit > send_limit_) limit = send_limit_;
+        Size copied = 0u;
+        for (Size i = 0u; i < limit && tx_len_ < sizeof(tx_); ++i) {
+            tx_[tx_len_++] = b[i];
+            ++copied;
+        }
+        sent = copied;
         return Status::Ok;
     }
     Status recv(void* p, Size cap, Size& got, uint32_t) noexcept override {
@@ -107,6 +115,7 @@ public:
     void set_peer(const net::Endpoint& ep) noexcept { peer_ = ep; }
     void set_peer_supported(bool yes) noexcept { peer_supported_ = yes; }
     void set_bind_supported(bool yes) noexcept { bind_supported_ = yes; }
+    void set_send_limit(Size n) noexcept { send_limit_ = n; }
 
     Size tx_len() const noexcept { return tx_len_; }
     const uint8_t* tx() const noexcept { return tx_; }
@@ -130,6 +139,7 @@ private:
     bool bound_ = false;
     bool peer_supported_ = true;
     bool bind_supported_ = true;
+    Size send_limit_ = 0u;
 };
 
 class UdpScriptSocket final : public net::Socket {
@@ -1001,18 +1011,35 @@ bool start_shell_timer() {
     return config::OsTimer::TimeAvailable();
 }
 
+struct TcpOutCtx {
+    char buf[2048]{};
+    Size len = 0u;
+};
+
+void tcp_out_writer(void* ctx, const char* text) noexcept {
+    auto* o = static_cast<TcpOutCtx*>(ctx);
+    if (o == nullptr || text == nullptr) return;
+    while (*text != '\0' && o->len + 1u < sizeof(o->buf)) o->buf[o->len++] = *text++;
+    o->buf[o->len] = '\0';
+}
+
 void test_tcp_shell() {
     std::puts("Shell over TCP:");
     ScriptSocket sock;
     Endpoint ep{127,0,0,1,4444};
     check("socket connect", sock.connect(ep, 100u) == Status::Ok);
+    TcpOutCtx local;
     shell::Console console;
+    console.init(&tcp_out_writer, &local);
     shell::TcpConsole port;
+    sock.set_send_limit(3u);
     port.attach(sock, console);
     const uint8_t cmd[] = "help\n";
     sock.push(cmd, sizeof(cmd) - 1u);
     check("TCP console poll", port.poll());
-    check("TCP shell output", sock.tx_len() > 0u && contains(sock.tx(), sock.tx_len(), "commands:"));
+    check("TCP shell output with partial sends",
+          sock.tx_len() > 0u && contains(sock.tx(), sock.tx_len(), "commands:") &&
+          contains(sock.tx(), sock.tx_len(), "version"));
     sock.clear_tx();
     const uint8_t danger[] = "reboot\n";
     sock.push(danger, sizeof(danger) - 1u);
@@ -1021,11 +1048,14 @@ void test_tcp_shell() {
           contains(sock.tx(), sock.tx_len(), "denied") &&
           !contains(sock.tx(), sock.tx_len(), "rebooting"));
     port.detach();
+    check("local prompt restored after detach",
+          local.len > 0u && strstr(local.buf, "> ") != nullptr);
 }
 
 void test_tcp_shell_security() {
     std::puts("TCP shell security:");
     MockFactory factory;
+    factory.tcp.set_send_limit(3u);
     shell::Console console;
     shell::TcpServer server(factory, console);
     shell::TcpServer::Config cfg = shell_config(2323u, "test-token-123");
@@ -1048,6 +1078,9 @@ void test_tcp_shell_security() {
     bad = cfg;
     bad.auth_timeout_ms = 0u;
     check("reject zero timeout", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.idle_timeout_ms = 0u;
+    check("reject zero idle timeout", server.begin(bad) == Status::InvalidArg);
     bad = cfg;
     bad.max_auth_attempts = 0u;
     check("reject zero attempts", server.begin(bad) == Status::InvalidArg);
@@ -1100,7 +1133,7 @@ void test_tcp_shell_security() {
     factory.tcp.push(token, sizeof(token) - 1u);
     server.poll();
     check("token accepted", server.authenticated() && server.state() == State::Shell &&
-          contains(factory.tcp.tx(), factory.tcp.tx_len(), "OK"));
+          contains(factory.tcp.tx(), factory.tcp.tx_len(), "OK\r\n> "));
 
     factory.tcp.clear_tx();
     factory.tcp.push(help, sizeof(help) - 1u);
@@ -1202,6 +1235,49 @@ void test_tcp_shell_limits() {
         check("allowed peer reaches auth",
               server.connected() && server.state() == State::Authenticating &&
               contains(f.tcp.tx(), f.tcp.tx_len(), "Token:"));
+    }
+
+    {
+        MockFactory f;
+        shell::Console console;
+        shell::TcpServer server(f, console);
+        shell::TcpServer::Config cfg = shell_config(2405u, "back-token-123");
+        check("overflow recovery begin", server.begin(cfg) == Status::Ok);
+        server.poll();
+        f.tcp.clear_tx();
+        std::string typed;
+        typed.append(70u, 'x');
+        typed.append(70u, '\b');
+        typed += "back-token-123\n";
+        f.tcp.push(typed.data(), static_cast<Size>(typed.size()));
+        server.poll();
+        check("auth overflow cleared by backspace", server.authenticated());
+    }
+
+    {
+        MockFactory f;
+        shell::Console console;
+        shell::TcpServer server(f, console);
+        shell::TcpServer::Config cfg = shell_config(2406u, "idle-token-123");
+        cfg.idle_timeout_ms = 100u;
+        check("idle begin", server.begin(cfg) == Status::Ok);
+        server.poll();
+        const uint8_t token[] = "idle-token-123\n";
+        f.tcp.push(token, sizeof(token) - 1u);
+        server.poll();
+        check("idle: authenticated", server.authenticated());
+        f.tcp.clear_tx();
+        const uint64_t t0 = config::OsTimer::NowMs();
+        for (unsigned i = 0u; i < 64u && config::OsTimer::NowMs() - t0 < 150u; ++i) {
+            config::OsTimer::TickIsr();
+        }
+        check("idle timer advanced", config::OsTimer::NowMs() - t0 >= 150u);
+        server.poll();
+        check("idle timeout message",
+              contains(f.tcp.tx(), f.tcp.tx_len(), "session idle timeout"));
+        check("idle timeout closes connection",
+              !server.connected() && server.listening() &&
+              server.state() == State::Listening);
     }
 
     {

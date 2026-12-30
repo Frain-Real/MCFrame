@@ -85,7 +85,23 @@ public:
             const uint32_t last = (dev_->block_count() == 0u) ? 0u : dev_->block_count() - 1u;
             put32(cap_, last);
             put32(cap_ + 4u, dev_->block_size());
-            st = send_data(hal, cap_, sizeof(cap_), dlen, residue);
+            st = send_data(hal, cap_, 8u, dlen, residue);
+        } else if (op == 0x9Eu) {            // READ CAPACITY(16), service action 0x10
+            if (cblen < 16u || (cbw[16] & 0x1Fu) != 0x10u) st = Status::InvalidArg;
+            else {
+                const uint32_t last = (dev_->block_count() == 0u)
+                    ? 0u : dev_->block_count() - 1u;
+                put32(cap_, 0u);
+                put32(cap_ + 4u, last);
+                put32(cap_ + 8u, dev_->block_size());
+                st = send_data(hal, cap_, 12u, dlen, residue);
+            }
+        } else if (op == 0x1Eu) {            // PREVENT ALLOW MEDIUM REMOVAL
+            if (cblen < 6u) st = Status::InvalidArg;
+            else prevent_ = (cbw[19] & 1u) != 0u;
+        } else if (op == 0x35u) {            // SYNCHRONIZE CACHE(10)
+            if (cblen < 10u) st = Status::InvalidArg;
+            // В блочном устройстве нет отдельной очереди записи — нечего сбрасывать.
         } else if (op == 0x1Au) {            // MODE SENSE(6)
             const uint8_t mode[4] = {3u, 0u, 0u, 0u};
             st = send_data(hal, mode, sizeof(mode), dlen, residue);
@@ -103,16 +119,26 @@ public:
             }
         } else if (op == 0x2Au) {            // WRITE(10)
             if (cblen < 10u) { st = Status::InvalidArg; }
-            else if (out_data == nullptr || out_len < dlen) { st = Status::InvalidArg; }
+            else if (out_data == nullptr) { st = Status::InvalidArg; }
             else {
                 const uint32_t lba = rd32be(cbw + 17u);
                 const uint16_t n = static_cast<uint16_t>((cbw[22] << 8) | cbw[23]);
-                if (dev_->block_size() == 0u || n == 0u ||
-                    !range_ok(lba, n, dev_->block_count()) ||
-                    static_cast<uint32_t>(n) * dev_->block_size() > out_len) {
+                const uint32_t bs = dev_->block_size();
+                if (bs == 0u || n == 0u || !range_ok(lba, n, dev_->block_count()) ||
+                    static_cast<uint32_t>(n) > 0xFFFFFFFFu / bs) {
                     st = Status::InvalidArg;
                 } else {
-                    st = dev_->write_block(lba, out_data, n);
+                    const uint32_t required = static_cast<uint32_t>(n) * bs;
+                    if (dlen < required || out_len < required) {
+                        st = Status::InvalidArg;
+                    } else {
+                        const auto* src = static_cast<const uint8_t*>(out_data);
+                        for (uint32_t i = 0u; i < n; ++i) {
+                            st = dev_->write_block(lba + i, src + i * bs, 1u);
+                            if (st != Status::Ok) break;
+                        }
+                        if (st == Status::Ok) residue = dlen - required;
+                    }
                 }
             }
         } else {
@@ -135,6 +161,7 @@ public:
     }
 
     uint8_t last_status() const noexcept { return last_status_; }
+    bool prevent_removal() const noexcept { return prevent_; }
 
 private:
     Status send_data(Hal& hal, const void* data, Size len, uint32_t dlen,
@@ -151,10 +178,29 @@ private:
         const uint32_t bs = dev_->block_size();
         if (bs == 0u || count == 0u ||
             !range_ok(lba, count, dev_->block_count())) return Status::InvalidArg;
-        if (static_cast<uint32_t>(count) * bs > sizeof(io_)) return Status::NoMemory;
-        const Status st = dev_->read_block(lba, io_, count);
-        if (st != Status::Ok) return st;
-        return send_data(hal, io_, static_cast<Size>(count) * bs, dlen, residue);
+        if (static_cast<uint32_t>(count) > 0xFFFFFFFFu / bs) return Status::InvalidArg;
+        if (bs > sizeof(io_)) return Status::NotSupported;
+        const uint32_t total = static_cast<uint32_t>(count) * bs;
+        const uint32_t to_send = (dlen < total) ? dlen : total;
+        uint32_t sent = 0u;
+        // Потоково, по блоку за раз: размер буфера не ограничивает число блоков.
+        for (uint32_t i = 0u; i < count && sent < to_send; ++i) {
+            const Status rst = dev_->read_block(lba + i, io_, 1u);
+            if (rst != Status::Ok) {
+                residue = dlen - sent;
+                return rst;
+            }
+            Size chunk = static_cast<Size>(bs);
+            if (chunk > to_send - sent) chunk = to_send - sent;
+            const Status wst = hal.ep_write(ep_in_, io_, chunk);
+            if (wst != Status::Ok) {
+                residue = dlen - sent;
+                return wst;
+            }
+            sent += static_cast<uint32_t>(chunk);
+        }
+        residue = dlen - sent;
+        return Status::Ok;
     }
 
     static bool range_ok(uint32_t lba, uint32_t count, uint32_t blocks) noexcept {
@@ -199,9 +245,10 @@ private:
 
     BlockDevice* dev_ = nullptr;
     uint8_t io_[512]{};
-    uint8_t cap_[8]{};
+    uint8_t cap_[12]{};
     uint8_t max_lun_ = 0u;
     uint8_t last_status_ = 0u;
+    bool prevent_ = false;
 };
 
 } // namespace embed::usb::msc

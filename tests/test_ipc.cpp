@@ -8,6 +8,8 @@
 #include "os/core/work/work_queue.hpp"
 #include "os/log/log.hpp"
 #include "os/shell/shell.hpp"
+#include "board.hpp"
+#include "boards/common/shell_board.hpp"
 #include "os/shell/shell_diag.hpp"
 #include "os/shell/shell_ota.hpp"
 #include "os/time/deferred_timer.hpp"
@@ -624,6 +626,25 @@ void test_log_shell() {
 
     sh.execute("log");
     check("log command: сообщение", contains(out.buf, "boom"));
+    check("log command: не разрушает кольцо",
+          static_cast<unsigned>(embed::log::pending()) == 2u);
+    check("log command: уровень и метка", contains(out.buf, "][ERR] TST: boom"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("log 1");
+    check("log 1: только новое сообщение",
+          contains(out.buf, "boom") && !contains(out.buf, "tick"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("log 0");
+    check("log: ошибка аргумента", contains(out.buf, "usage: log"));
+    check("log: кольцо всё ещё цело",
+          static_cast<unsigned>(embed::log::pending()) == 2u);
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("version");
+    check("version", contains(out.buf, "MCFrame"));
 
     sh.execute("nope");
     check("unknown command", contains(out.buf, "unknown command"));
@@ -673,6 +694,24 @@ void test_optional_shell_commands() {
     out.buf[0] = '\0';
     sh.execute("ota rollback");
     check("ota rollback без --yes", contains(out.buf, "requires --yes"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.set_restricted(true);
+    sh.execute("ota activate 1 --yes");
+    check("ota activate запрещён в restricted", contains(out.buf, "denied") &&
+          !contains(out.buf, "not initialized"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ota rollback --yes");
+    check("ota rollback запрещён в restricted", contains(out.buf, "denied") &&
+          !contains(out.buf, "not initialized"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ota status");
+    check("ota status разрешён в restricted", !contains(out.buf, "denied") &&
+          contains(out.buf, "not initialized"));
+    sh.set_restricted(false);
 }
 
 void test_shell_line_endings() {
@@ -721,14 +760,14 @@ void test_shell_line_endings() {
     // Переполнение: сообщение есть, усечённая команда не исполняется.
     out.len = 0u;
     out.buf[0] = '\0';
-    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
+    for (unsigned i = 0u; i < embed::shell::Console::kLineMax + 5u; ++i) sh.feed('a');
     sh.feed('\n');
     check("overflow: есть сообщение", contains(out.buf, "line too long"));
     check("overflow: команда отброшена", !contains(out.buf, "unknown command"));
 
     out.len = 0u;
     out.buf[0] = '\0';
-    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
+    for (unsigned i = 0u; i < embed::shell::Console::kLineMax + 5u; ++i) sh.feed('a');
     sh.feed('\r');
     out.len = 0u;
     out.buf[0] = '\0';
@@ -736,11 +775,303 @@ void test_shell_line_endings() {
     check("после overflow консоль работает", contains(out.buf, "commands:"));
 }
 
+void cmd_table_dummy(embed::shell::Console&, const char*) noexcept {}
+
+void test_shell_command_tables() {
+    (void)std::puts("shell command tables:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+    static const embed::shell::Command dummy[] = {
+        {"dummy", "test command", &cmd_table_dummy},
+    };
+    for (embed::Size i = 1u; i < embed::shell::Console::kMaxTables; ++i) {
+        check("таблица команд добавлена", sh.add(dummy, 1u));
+    }
+    const embed::Size count = sh.command_count();
+    out.len = 0u;
+    out.buf[0] = '\0';
+    check("таблица сверх лимита отклонена", !sh.add(dummy, 1u));
+    check("отказ регистрации сообщён",
+          contains(out.buf, "command table limit reached") &&
+          contains(out.buf, "not registered"));
+    check("счётчик команд не изменился", sh.command_count() == count);
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("dummy");
+    check("ранее добавленная таблица работает", contains(out.buf, "unknown") == false);
+}
+
 void feed_text(embed::shell::Console& sh, const char* text) {
     while (*text != '\0') sh.feed(*text++);
 }
 
+unsigned g_noop_runs = 0u;
+char g_capture_args[128] = {};
+
+void cmd_noop(embed::shell::Console& c, const char*) noexcept {
+    ++g_noop_runs;
+    c.write("ran\n");
+}
+
+void cmd_capture(embed::shell::Console& c, const char* args) noexcept {
+    embed::Size i = 0u;
+    if (args != nullptr) {
+        while (args[i] != '\0' && i + 1u < sizeof(g_capture_args)) {
+            g_capture_args[i] = args[i];
+            ++i;
+        }
+    }
+    g_capture_args[i] = '\0';
+    c.write("captured\n");
+}
+
+void test_shell_editor_extended() {
+    (void)std::puts("shell editor extended:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+    static const embed::shell::Command cmds[] = {
+        {"dummy", "test", &cmd_capture, 0u, "alpha alpine beta"},
+        {"other", "test", &cmd_noop},
+        {"привет", "utf8 test", &cmd_noop},
+    };
+    check("extended table", sh.add(cmds, 3u));
+
+    // UTF-8: набор, курсор и backspace по символам, не по байтам.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    g_noop_runs = 0u;
+    feed_text(sh, "привет");
+    check("utf8: эхо", contains(out.buf, "привет"));
+    feed_text(sh, "\x1b[D\x1b[D");
+    sh.feed('\b');
+    feed_text(sh, "в");
+    sh.feed('\r');
+    check("utf8: команда исполнена", g_noop_runs == 1u &&
+          !contains(out.buf, "unknown"));
+
+    // Строка длиннее старых 63 символов исполняется целиком.
+    char longname[81];
+    for (unsigned i = 0u; i < 80u; ++i) longname[i] = 'v';
+    longname[80] = '\0';
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, longname);
+    sh.feed('\r');
+    check("длинная строка 80 символов не усечена",
+          contains(out.buf, "unknown command: ") &&
+          contains(out.buf, longname));
+
+    // ESC, затем Ctrl+C: прерывание не теряется в CSI-состоянии.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help");
+    sh.feed(0x1b);
+    sh.feed('[');
+    sh.feed(0x03);
+    check("ESC + Ctrl+C", contains(out.buf, "^C") &&
+          !contains(out.buf, "commands:"));
+
+    // Ctrl+A/E, Ctrl+U, Ctrl+W.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "elp");
+    sh.feed(0x01);
+    feed_text(sh, "h");
+    sh.feed(0x05);
+    sh.feed('\r');
+    check("ctrl+a/e", contains(out.buf, "commands:"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "junk");
+    sh.feed(0x15);
+    feed_text(sh, "help\r");
+    check("ctrl+u", contains(out.buf, "commands:"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help extra");
+    sh.feed(0x17);
+    sh.feed('\r');
+    check("ctrl+w", contains(out.buf, "commands:") &&
+          !contains(out.buf, "unknown"));
+
+    // История: правка загруженной строки сохраняется при навигации.
+    sh.clear_history();
+    sh.reset_input();
+    feed_text(sh, "help\r");
+    feed_text(sh, "ps\r");
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "\x1b[A");
+    sh.feed('\b');
+    feed_text(sh, "\x1b[B\x1b[A");
+    feed_text(sh, "s\r");
+    check("history: правка сохраняется", contains(out.buf, "prio/base"));
+
+    // История больше 4 записей.
+    sh.clear_history();
+    sh.reset_input();
+    feed_text(sh, "help\rps\rfree\rstats\rlog\r");
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "\x1b[A\x1b[A\x1b[A\x1b[A\x1b[A");
+    sh.feed('\r');
+    check("history: 5 записей доступны", contains(out.buf, "commands:"));
+
+    // Tab дополняет аргументы по args_hint и перечисляет совпадения.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "dummy al");
+    sh.feed('\t');
+    check("tab args: список совпадений",
+          contains(out.buf, "alpha") && contains(out.buf, "alpine"));
+    feed_text(sh, "ph");
+    sh.feed('\t');
+    check("tab args: единственное совпадение",
+          contains(out.buf, "dummy alpha "));
+    sh.feed('\r');
+    check("tab args: команда с аргументом",
+          contains(g_capture_args, "alpha"));
+
+    // Tab в пустой строке по-прежнему перечисляет команды (включая builtins).
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.reset_input();
+    sh.feed('\t');
+    check("tab: пустая строка перечисляет команды",
+          contains(out.buf, "help") && contains(out.buf, "dummy"));
+}
+
 unsigned g_danger_runs = 0u;
+
+bool output_uses_crlf(const char* text) {
+    if (text == nullptr) return true;
+    for (embed::Size i = 0u; text[i] != '\0'; ++i) {
+        if (text[i] == '\n' && (i == 0u || text[i - 1u] != '\r')) return false;
+        if (text[i] == '\r' && text[i + 1u] == '\r' &&
+            text[i + 2u] == '\n') return false;
+    }
+    return true;
+}
+
+void test_shell_crlf_output() {
+    (void)std::puts("shell CRLF output:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("help");
+    check("help: все переводы строк CRLF", output_uses_crlf(out.buf));
+    check("help: contains CRLF", contains(out.buf, "commands:\r\n"));
+    check("help: нет двойного CR", !contains(out.buf, "\r\r"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("unknown_test");
+    check("unknown: все переводы строк CRLF",
+          output_uses_crlf(out.buf) && contains(out.buf, "\r\n"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help\r");
+    check("feed: эхо и вывод CRLF", output_uses_crlf(out.buf));
+    check("feed: нет \\r\\r\\n", !contains(out.buf, "\r\r\n"));
+}
+
+void test_board_shell_commands() {
+    (void)std::puts("board shell commands:");
+
+    board::init();
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+    board_shell::add_board_commands(sh);
+    check("board: команды добавлены", sh.command_count() >= 9u);
+
+    uint32_t v = 0u;
+    check("parse_u32: обычное число", board_shell::parse_u32("42", v) && v == 42u);
+    check("parse_u32: пробелы по краям",
+          board_shell::parse_u32(" 12 ", v) && v == 12u);
+    check("parse_u32: максимум",
+          board_shell::parse_u32("4294967295", v) && v == 0xFFFFFFFFu);
+    check("parse_u32: переполнение отклонено",
+          !board_shell::parse_u32("4294967296", v));
+    check("parse_u32: мусор отклонён", !board_shell::parse_u32("12x", v) &&
+          !board_shell::parse_u32("", v));
+
+    sh.execute("gpio led on");
+    check("gpio: led on", contains(out.buf, "led=on"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio led toggle");
+    check("gpio: led toggle", contains(out.buf, "led=off"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio ledfoo");
+    check("gpio: ledfoo не считается led",
+          contains(out.buf, "usage: gpio led|cs") &&
+          !contains(out.buf, "led="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio cson");
+    check("gpio: cson не считается cs",
+          contains(out.buf, "usage: gpio led|cs") &&
+          !contains(out.buf, "cs="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio cs on");
+    check("gpio: cs on (active low)", contains(out.buf, "cs=low"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio cs off");
+    check("gpio: cs off", contains(out.buf, "cs=high"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi");
+    check("spi: без аргумента usage",
+          contains(out.buf, "usage: spi") && !contains(out.buf, "spi: tx="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi abc");
+    check("spi: нечисловой аргумент ошибка",
+          contains(out.buf, "invalid byte") && !contains(out.buf, "spi: tx="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi 256");
+    check("spi: 256 вне диапазона",
+          contains(out.buf, "invalid byte") && !contains(out.buf, "spi: tx="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi 999999999999");
+    check("spi: переполнение не превращается в 0",
+          contains(out.buf, "invalid byte") && !contains(out.buf, "spi: tx="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi 165");
+    check("spi: байт передан",
+          contains(out.buf, "spi: tx=0x000000A5") &&
+          contains(out.buf, "rx=0x000000A5") && contains(out.buf, " ok"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("pwm 4294967296");
+    check("pwm: переполнение отклонено", contains(out.buf, "usage: pwm"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("pwm 101");
+    check("pwm: >100 отклонено", contains(out.buf, "usage: pwm"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("pwm 25");
+    check("pwm: 25%", contains(out.buf, "pwm: duty=25%"));
+}
 
 void cmd_danger_test(embed::shell::Console& c, const char*) noexcept {
     ++g_danger_runs;
@@ -783,6 +1114,13 @@ void test_dangerous_confirmation() {
     sh.execute("reboot");
     check("reboot без --yes отказ", contains(out.buf, "requires --yes") &&
           !contains(out.buf, "rebooting"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("reboot --yes");
+    check("reboot возвращается, если reset() не сбросил",
+          contains(out.buf, "rebooting") &&
+          contains(out.buf, "reset returned"));
 
     out.len = 0u;
     out.buf[0] = '\0';
@@ -886,12 +1224,19 @@ void test_shell_line_editor() {
 
     out.len = 0u;
     out.buf[0] = '\0';
-    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
-    feed_text(sh, "\x1b[D");
-    sh.feed('\b');
-    sh.feed('b');
+    for (unsigned i = 0u; i < embed::shell::Console::kLineMax + 5u; ++i) sh.feed('a');
     check("overflow: одно сообщение", count_substr(out.buf, "line too long") == 1u);
     check("overflow: сказано о сбросе", contains(out.buf, "command discarded"));
+    // Backspace снимает переполнение и возвращает к редактированию.
+    sh.feed('\b');
+    sh.feed(0x03);
+    check("overflow: backspace снимает переполнение",
+          contains(out.buf, "^C") &&
+          count_substr(out.buf, "line too long") == 1u);
+    // Enter во время переполнения отбрасывает строку целиком.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    for (unsigned i = 0u; i < embed::shell::Console::kLineMax + 5u; ++i) sh.feed('a');
     sh.feed('\r');
     check("overflow: ничего не исполнено", !contains(out.buf, "unknown command"));
     out.len = 0u;
@@ -1054,7 +1399,11 @@ int main() {
     test_log_shell();
     test_optional_shell_commands();
     test_shell_line_endings();
+    test_shell_command_tables();
     test_shell_line_editor();
+    test_shell_editor_extended();
+    test_shell_crlf_output();
+    test_board_shell_commands();
     test_dangerous_confirmation();
     test_diagnostics_commands();
 

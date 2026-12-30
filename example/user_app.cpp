@@ -23,6 +23,7 @@
 #if MCFRAME_APP_SHELL
   #include "os/log/log.hpp"
   #include "os/shell/shell.hpp"
+  #include "os/shell/shell_diag.hpp"
   #include "os/shell/shell_ota.hpp"
   #include "os/shell/shell_watchdog.hpp"
   #include "boards/common/shell_board.hpp"
@@ -379,11 +380,19 @@ void ota_task(void* /*ctx*/) noexcept {
 }
 
 #if MCFRAME_APP_SHELL
+// Сеть в примере не поднята: команда net честно сообщает об этом, а не
+// показывает выдуманный статус.
+bool example_net_status(void* /*ctx*/,
+                        embed::shell::NetStatus& out) noexcept {
+    out.detail = "network stack is not enabled in this example";
+    return false;
+}
+
 // UART1 отдан shell'у: два читателя одного потока не делят кадры, поэтому при
 // MCFRAME_APP_SHELL=ON OTA-транспорт отключён (образ можно только проверить).
 embed::shell::Console g_shell;
 embed::task           g_shell_tcb;
-constexpr uint32_t    kShellStackWords = 192u;
+constexpr uint32_t    kShellStackWords = 512u;
 uint32_t              g_shell_stack[kShellStackWords];
 
 void shell_write(void* /*ctx*/, const char* text) noexcept {
@@ -403,7 +412,7 @@ void shell_task(void* /*ctx*/) noexcept {
         if (st == embed::Status::Ok && n == 1u) {
             g_shell.feed(c);
         } else {
-            (void)sched.sleep_for_ms(50);
+            (void)sched.sleep_for_ms(1);
         }
     }
 }
@@ -423,6 +432,9 @@ embed::Status user_app_shell_register(embed::scheduler& sched) noexcept {
     shell::add_watchdog_commands(g_shell);
     shell::add_ota_commands(g_shell);
     board_shell::add_board_commands(g_shell);
+    shell::Diagnostics diag{};
+    diag.net_status = &example_net_status;
+    shell::add_diagnostics_commands(g_shell, diag);
 #endif
 
     const Status st = g_shell_tcb.init(&shell_task, nullptr, "shell",

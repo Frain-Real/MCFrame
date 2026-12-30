@@ -39,6 +39,36 @@ public:
         return Status::Ok;
     }
 
+    /// Composite: сдвинуть ссылки Call Management и Union на base_.
+    void set_interface_base(uint8_t base) noexcept override {
+        base_ = base;
+        if (!cdc_scanned_) {
+            for (Size i = 0u; i + 2u <= sizeof(config_); ) {
+                const uint8_t blen = config_[i];
+                if (blen < 2u || i + blen > sizeof(config_)) break;
+                if (config_[i + 1u] == 0x24u && blen >= 5u) {
+                    if (config_[i + 2u] == 0x01u) {
+                        call_mgmt_off_ = i;
+                        call_mgmt_rel_ = config_[i + 4u];
+                    } else if (config_[i + 2u] == 0x06u) {
+                        union_off_ = i;
+                        union_rel0_ = config_[i + 3u];
+                        union_rel1_ = config_[i + 4u];
+                    }
+                }
+                i += blen;
+            }
+            cdc_scanned_ = true;
+        }
+        if (call_mgmt_off_ != 0u) {
+            config_[call_mgmt_off_ + 4u] = static_cast<uint8_t>(base_ + call_mgmt_rel_);
+        }
+        if (union_off_ != 0u) {
+            config_[union_off_ + 3u] = static_cast<uint8_t>(base_ + union_rel0_);
+            config_[union_off_ + 4u] = static_cast<uint8_t>(base_ + union_rel1_);
+        }
+    }
+
     Status control(const Setup& s, const uint8_t* out, Size out_len,
                    const uint8_t*& in, Size& in_len) noexcept override {
         in = nullptr;
@@ -65,10 +95,16 @@ public:
     }
 
     void configured() noexcept override { configured_ = true; }
+    void unconfigured() noexcept override { configured_ = false; }
     bool is_configured() const noexcept { return configured_; }
 
     void on_out(const uint8_t* data, Size len) noexcept {
-        for (Size i = 0u; i < len && count_ < sizeof(buf_); ++i) {
+        if (data == nullptr) return;
+        for (Size i = 0u; i < len; ++i) {
+            if (count_ >= sizeof(buf_)) {
+                ++rx_dropped_;
+                continue;
+            }
             const Size pos = (head_ + count_) % sizeof(buf_);
             buf_[pos] = data[i];
             ++count_;
@@ -76,9 +112,17 @@ public:
     }
 
     Status write(Hal& hal, const void* data, Size len, Size& sent) noexcept {
-        const Status st = hal.ep_write(ep_in_, data, len);
-        sent = (st == Status::Ok) ? len : 0u;
-        return st;
+        sent = 0u;
+        if (data == nullptr && len != 0u) return Status::InvalidArg;
+        const auto* p = static_cast<const uint8_t*>(data);
+        while (sent < len) {
+            Size chunk = len - sent;
+            if (chunk > kMaxPacket) chunk = kMaxPacket;
+            const Status st = hal.ep_write(ep_in_, p + sent, chunk);
+            if (st != Status::Ok) return st;
+            sent += chunk;
+        }
+        return Status::Ok;
     }
 
     Size read(void* dst, Size cap) noexcept {
@@ -93,7 +137,7 @@ public:
     }
 
     Status notify(Hal& hal, uint16_t state) noexcept {
-        uint8_t b[10] = {0xA1u, 0x20u, 0x00u, 0x00u, 0x00u, 0x00u, 0x02u, 0x00u,
+        uint8_t b[10] = {0xA1u, 0x20u, 0x00u, 0x00u, base_, 0x00u, 0x02u, 0x00u,
                          static_cast<uint8_t>(state & 0xFFu),
                          static_cast<uint8_t>(state >> 8)};
         return hal.ep_write(ep_notify_, b, sizeof(b));
@@ -101,16 +145,25 @@ public:
 
     uint16_t line_state() const noexcept { return line_state_; }
     const uint8_t* line_coding() const noexcept { return line_; }
+    Size dropped() const noexcept { return rx_dropped_; }
 
 private:
+    static constexpr Size kMaxPacket = 64u;
     uint8_t config_[67]{};
     uint8_t ep_out_ = kEpOut;
     uint8_t ep_in_ = kEpIn;
     uint8_t ep_notify_ = kEpNotify;
+    uint8_t base_ = 0u;
+    uint8_t call_mgmt_off_ = 0u;
+    uint8_t call_mgmt_rel_ = 0u;
+    uint8_t union_off_ = 0u;
+    uint8_t union_rel0_ = 0u;
+    uint8_t union_rel1_ = 0u;
+    bool cdc_scanned_ = false;
 
     static constexpr uint8_t kConfig_[67] = {
         9u, 2u, 67u, 0u, 2u, 1u, 0u, 0x80u, 50u,
-        9u, 4u, 0u, 0u, 1u, 2u, 1u, 0u, 0u,
+        9u, 4u, 0u, 0u, 1u, 2u, 2u, 0u, 0u,
         5u, 0x24u, 0x00u, 0x10u, 0x01u,
         5u, 0x24u, 0x01u, 0x00u, 1u,
         4u, 0x24u, 0x02u, 0x02u,
@@ -128,6 +181,7 @@ private:
     uint8_t buf_[kBuffer]{};
     Size head_ = 0u;
     Size count_ = 0u;
+    Size rx_dropped_ = 0u;
 };
 
 } // namespace embed::usb::cdc

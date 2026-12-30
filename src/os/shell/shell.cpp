@@ -16,6 +16,37 @@ embed::Size text_len(const char* s, embed::Size cap) noexcept {
     while (n < cap && s[n] != '\0') ++n;
     return n;
 }
+
+bool is_cont(unsigned char c) noexcept {
+    return (c & 0xC0u) == 0x80u;
+}
+
+// Начало UTF-8 символа, заканчивающегося перед pos.
+embed::Size prev_cp(const char* s, embed::Size pos) noexcept {
+    if (pos == 0u) return 0u;
+    embed::Size p = pos - 1u;
+    while (p > 0u && is_cont(static_cast<unsigned char>(s[p]))) --p;
+    return p;
+}
+
+// Конец UTF-8 символа, начинающегося в pos.
+embed::Size next_cp(const char* s, embed::Size pos, embed::Size len) noexcept {
+    if (pos >= len) return len;
+    embed::Size p = pos + 1u;
+    while (p < len && is_cont(static_cast<unsigned char>(s[p]))) ++p;
+    return p;
+}
+
+// Условная ширина для перемещения курсора: один столбец на символ.
+embed::Size cp_columns(const char* s, embed::Size len) noexcept {
+    embed::Size cols = 0u;
+    embed::Size p = 0u;
+    while (p < len) {
+        p = next_cp(s, p, len);
+        ++cols;
+    }
+    return cols;
+}
 } // namespace
 
 namespace embed::shell {
@@ -25,6 +56,7 @@ void Console::init(Writer writer, void* ctx) noexcept {
     write_ctx_ = ctx;
     restricted_ = false;
     echo_ = true;
+    last_cr_ = false;
     reset_line();
     clear_history();
     swallow_lf_ = false;
@@ -40,8 +72,16 @@ void Console::init(Writer writer, void* ctx) noexcept {
 }
 
 bool Console::add(const Command* commands, Size count) noexcept {
-    if (commands == nullptr || count == 0u) return false;
-    if (table_count_ >= kMaxTables) return false;
+    if (commands == nullptr || count == 0u) {
+        write("shell: invalid command table\n");
+        return false;
+    }
+    if (table_count_ >= kMaxTables) {
+        write("shell: command table limit reached (");
+        write_u32(static_cast<uint32_t>(kMaxTables));
+        write("), table not registered\n");
+        return false;
+    }
     tables_[table_count_] = commands;
     table_counts_[table_count_] = count;
     ++table_count_;
@@ -63,6 +103,15 @@ const Command* Console::find(const char* name, Size name_len) const noexcept {
 }
 
 void Console::feed(char c) noexcept {
+    // Ctrl+C прерывает строку даже посреди CSI-последовательности.
+    if (c == 0x03) {
+        swallow_lf_ = false;
+        reset_line();
+        write("^C\r\n");
+        prompt();
+        return;
+    }
+
     if (escape_ != 0u) {
         handle_escape(c);
         return;
@@ -72,14 +121,6 @@ void Console::feed(char c) noexcept {
     if (swallow_lf_) {
         swallow_lf_ = false;
         if (c == '\n') return;
-    }
-
-    if (c == 0x03) {
-        swallow_lf_ = false;
-        reset_line();
-        write("^C\r\n");
-        prompt();
-        return;
     }
 
     if (c == '\r' || c == '\n') {
@@ -99,7 +140,14 @@ void Console::feed(char c) noexcept {
         return;
     }
 
-    if (overflow_) return;
+    if (overflow_) {
+        // Backspace возвращает к редактированию последней принятой строки.
+        if (c == '\b' || c == 127) {
+            overflow_ = false;
+            erase_before_cursor();
+        }
+        return;
+    }
 
     if (c == '\b' || c == 127) {
         erase_before_cursor();
@@ -111,19 +159,42 @@ void Console::feed(char c) noexcept {
         return;
     }
 
+    if (c == 0x01) { // Ctrl+A
+        cursor_ = 0u;
+        if (echo_) redraw();
+        return;
+    }
+    if (c == 0x05) { // Ctrl+E
+        cursor_ = len_;
+        if (echo_) redraw();
+        return;
+    }
+    if (c == 0x15) { // Ctrl+U
+        erase_to_start();
+        return;
+    }
+    if (c == 0x17) { // Ctrl+W
+        erase_word();
+        return;
+    }
+
     if (c == 0x1b) {
         escape_ = 1u;
         csi_param_ = 0u;
         return;
     }
 
-    if (c < 32 || c >= 127) return;
+    if (static_cast<unsigned char>(c) < 32u || c == 127) return;
 
-    // Длинная строка отбрасывается целиком, а не исполняется усечённой.
+    // Длинная строка не принимается дальше; Enter её отбросит, Backspace
+    // снимет переполнение и позволит продолжить редактирование.
     if ((len_ + 1u) >= kLineMax) {
         overflow_ = true;
         in_history_ = false;
-        write("\r\nline too long (max 63 chars), command discarded\r\n");
+        write("\r\nline too long (max ");
+        write_u32(static_cast<uint32_t>(kLineMax - 1u));
+        write(" chars), command discarded on Enter (Backspace to edit)\r\n");
+        if (echo_) redraw();
         return;
     }
     insert_char(c);
@@ -146,7 +217,7 @@ void Console::redraw() noexcept {
     prompt();
     if (len_ > 0u) write(line_);
     write("\x1b[K");
-    const Size back = len_ - cursor_;
+    const Size back = cp_columns(line_ + cursor_, len_ - cursor_);
     if (back > 0u) {
         write("\x1b[");
         write_u32(back);
@@ -173,21 +244,52 @@ void Console::insert_char(char c) noexcept {
 
 void Console::erase_before_cursor() noexcept {
     if (cursor_ == 0u) return;
-    for (Size i = cursor_ - 1u; i + 1u < len_; ++i) {
-        line_[i] = line_[i + 1u];
+    const Size prev = prev_cp(line_, cursor_);
+    const Size removed = cursor_ - prev;
+    for (Size i = prev; i + removed < len_; ++i) {
+        line_[i] = line_[i + removed];
     }
-    --cursor_;
-    --len_;
+    cursor_ = prev;
+    len_ -= removed;
     line_[len_] = '\0';
     redraw();
 }
 
 void Console::delete_at_cursor() noexcept {
     if (cursor_ >= len_) return;
-    for (Size i = cursor_; i + 1u < len_; ++i) {
-        line_[i] = line_[i + 1u];
+    const Size next = next_cp(line_, cursor_, len_);
+    const Size removed = next - cursor_;
+    for (Size i = cursor_; i + removed < len_; ++i) {
+        line_[i] = line_[i + removed];
     }
-    --len_;
+    len_ -= removed;
+    line_[len_] = '\0';
+    redraw();
+}
+
+void Console::erase_to_start() noexcept {
+    if (cursor_ == 0u) return;
+    for (Size i = cursor_; i < len_; ++i) {
+        line_[i - cursor_] = line_[i];
+    }
+    len_ -= cursor_;
+    cursor_ = 0u;
+    line_[len_] = '\0';
+    redraw();
+}
+
+void Console::erase_word() noexcept {
+    if (cursor_ == 0u) return;
+    Size p = cursor_;
+    while (p > 0u && line_[p - 1u] == ' ') --p;
+    while (p > 0u && line_[p - 1u] != ' ') --p;
+    const Size removed = cursor_ - p;
+    if (removed == 0u) return;
+    for (Size i = p; i + removed < len_; ++i) {
+        line_[i] = line_[i + removed];
+    }
+    cursor_ = p;
+    len_ -= removed;
     line_[len_] = '\0';
     redraw();
 }
@@ -231,6 +333,17 @@ void Console::history_add() noexcept {
     history_[slot][len_] = '\0';
 }
 
+void Console::history_save_current() noexcept {
+    if (!in_history_ || history_index_ >= history_count_) return;
+    char* dst = history_[history_index_];
+    Size i = 0u;
+    while (i < len_ && (i + 1u) < kLineMax) {
+        dst[i] = line_[i];
+        ++i;
+    }
+    dst[i] = '\0';
+}
+
 void Console::history_prev() noexcept {
     if (history_count_ == 0u) return;
     if (!in_history_) {
@@ -240,8 +353,10 @@ void Console::history_prev() noexcept {
         in_history_ = true;
         history_index_ = history_count_ - 1u;
     } else if (history_index_ > 0u) {
+        history_save_current();
         --history_index_;
     } else {
+        history_save_current();
         return;
     }
     history_load(history_index_);
@@ -250,6 +365,7 @@ void Console::history_prev() noexcept {
 
 void Console::history_next() noexcept {
     if (!in_history_) return;
+    history_save_current();
     if (history_index_ + 1u < history_count_) {
         ++history_index_;
         history_load(history_index_);
@@ -265,32 +381,86 @@ void Console::history_next() noexcept {
 
 void Console::complete() noexcept {
     if (overflow_ || cursor_ != len_) return;
-    for (Size i = 0u; i < len_; ++i) {
-        if (line_[i] == ' ') return;
+
+    // Начало последнего слова и префикс.
+    Size token = len_;
+    while (token > 0u && line_[token - 1u] != ' ') --token;
+    if (token == 0u) {
+        // Первое слово — имя команды.
+        Size matches = 0u;
+        const char* only = nullptr;
+        Size only_len = 0u;
+        for (Size t = 0u; t < table_count_; ++t) {
+            const Command* table = tables_[t];
+            for (Size i = 0u; i < table_counts_[t]; ++i) {
+                const char* name = table[i].name;
+                if (name == nullptr) continue;
+                const Size nl = text_len(name, kLineMax);
+                if (nl < len_ || !starts_with(name, line_, len_)) continue;
+                ++matches;
+                only = name;
+                only_len = nl;
+            }
+        }
+        if (matches == 0u) return;
+        if (matches == 1u) {
+            if (only_len + 1u >= kLineMax) return;
+            for (Size i = 0u; i < only_len; ++i) line_[i] = only[i];
+            line_[only_len] = ' ';
+            len_ = only_len + 1u;
+            cursor_ = len_;
+            line_[len_] = '\0';
+            if (echo_) redraw();
+            return;
+        }
+        if (!echo_) return;
+        write("\r\n");
+        for (Size t = 0u; t < table_count_; ++t) {
+            const Command* table = tables_[t];
+            for (Size i = 0u; i < table_counts_[t]; ++i) {
+                const char* name = table[i].name;
+                if (name == nullptr) continue;
+                const Size nl = text_len(name, kLineMax);
+                if (nl < len_ || !starts_with(name, line_, len_)) continue;
+                write(name);
+                write("  ");
+            }
+        }
+        write("\r\n");
+        redraw();
+        return;
     }
 
+    // Аргументы: подсказка args_hint команды, только если она известна.
+    const Size cmd_len = token - 1u;
+    const Command* cmd = find(line_, cmd_len);
+    if (cmd == nullptr || cmd->args_hint == nullptr) return;
+    const Size prefix_len = len_ - token;
+    if (prefix_len == 0u) return;
+
+    const char* hint = cmd->args_hint;
     Size matches = 0u;
     const char* only = nullptr;
     Size only_len = 0u;
-    for (Size t = 0u; t < table_count_; ++t) {
-        const Command* table = tables_[t];
-        for (Size i = 0u; i < table_counts_[t]; ++i) {
-            const char* name = table[i].name;
-            if (name == nullptr) continue;
-            const Size nl = text_len(name, kLineMax);
-            if (nl < len_ || !starts_with(name, line_, len_)) continue;
-            ++matches;
-            only = name;
-            only_len = nl;
-        }
+    const char* p = hint;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == '\0') break;
+        const char* word = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') ++p;
+        const Size wl = static_cast<Size>(p - word);
+        if (wl < prefix_len || !starts_with(word, line_ + token, prefix_len)) continue;
+        ++matches;
+        only = word;
+        only_len = wl;
     }
     if (matches == 0u) return;
 
     if (matches == 1u) {
-        if (only_len + 1u >= kLineMax) return;
-        for (Size i = 0u; i < only_len; ++i) line_[i] = only[i];
-        line_[only_len] = ' ';
-        len_ = only_len + 1u;
+        if (token + only_len + 1u >= kLineMax) return;
+        for (Size i = 0u; i < only_len; ++i) line_[token + i] = only[i];
+        line_[token + only_len] = ' ';
+        len_ = token + only_len + 1u;
         cursor_ = len_;
         line_[len_] = '\0';
         if (echo_) redraw();
@@ -299,16 +469,19 @@ void Console::complete() noexcept {
 
     if (!echo_) return;
     write("\r\n");
-    for (Size t = 0u; t < table_count_; ++t) {
-        const Command* table = tables_[t];
-        for (Size i = 0u; i < table_counts_[t]; ++i) {
-            const char* name = table[i].name;
-            if (name == nullptr) continue;
-            const Size nl = text_len(name, kLineMax);
-            if (nl < len_ || !starts_with(name, line_, len_)) continue;
-            write(name);
-            write("  ");
+    p = hint;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == '\0') break;
+        const char* word = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') ++p;
+        const Size wl = static_cast<Size>(p - word);
+        if (wl < prefix_len || !starts_with(word, line_ + token, prefix_len)) continue;
+        for (Size i = 0u; i < wl; ++i) {
+            const char one[2] = {word[i], '\0'};
+            write(one);
         }
+        write("  ");
     }
     write("\r\n");
     redraw();
@@ -349,14 +522,26 @@ void Console::handle_escape(char c) noexcept {
     } else if (final == 'B') {
         history_next();
     } else if (final == 'C') {
-        if (cursor_ < len_) {
-            ++cursor_;
-            if (echo_) write("\x1b[C");
+        const Size next = next_cp(line_, cursor_, len_);
+        if (next > cursor_) {
+            const Size cols = cp_columns(line_ + cursor_, next - cursor_);
+            cursor_ = next;
+            if (echo_) {
+                write("\x1b[");
+                write_u32(static_cast<uint32_t>(cols));
+                write("C");
+            }
         }
     } else if (final == 'D') {
-        if (cursor_ > 0u) {
-            --cursor_;
-            if (echo_) write("\x1b[D");
+        const Size prev = prev_cp(line_, cursor_);
+        if (prev < cursor_) {
+            const Size cols = cp_columns(line_ + prev, cursor_ - prev);
+            cursor_ = prev;
+            if (echo_) {
+                write("\x1b[");
+                write_u32(static_cast<uint32_t>(cols));
+                write("D");
+            }
         }
     } else if (final == 'H' || (final == '~' && param == 1u)) {
         cursor_ = 0u;
@@ -428,7 +613,26 @@ void Console::execute(const char* text) noexcept {
 }
 
 void Console::write(const char* text) noexcept {
-    if (write_ != nullptr && text != nullptr) write_(write_ctx_, text);
+    if (write_ == nullptr || text == nullptr) return;
+
+    // Терминалы ожидают CRLF: каждая одиночная '\n' превращается в "\r\n",
+    // уже готовые "\r\n" и разбитые между вызовами пары не дублируются.
+    char buf[128];
+    Size n = 0u;
+    for (const char* p = text; *p != '\0'; ++p) {
+        if (n + 2u >= sizeof(buf)) {
+            buf[n] = '\0';
+            write_(write_ctx_, buf);
+            n = 0u;
+        }
+        if (*p == '\n' && !last_cr_) buf[n++] = '\r';
+        buf[n++] = *p;
+        last_cr_ = (*p == '\r');
+    }
+    if (n > 0u) {
+        buf[n] = '\0';
+        write_(write_ctx_, buf);
+    }
 }
 
 void Console::write_u32(uint32_t value) noexcept {

@@ -37,6 +37,7 @@ public:
         if (console_ != nullptr) {
             console_->bind_writer(prev_write_, prev_ctx_);
             console_->set_restricted(prev_restricted_);
+            console_->prompt();
         }
         sock_ = nullptr;
         console_ = nullptr;
@@ -47,7 +48,9 @@ public:
     bool poll() noexcept {
         if (sock_ == nullptr || console_ == nullptr) return false;
         uint8_t buf[32]{};
-        for (;;) {
+        // Ограничиваем число чтений за вызов, чтобы poll() не мог крутиться
+        // бесконечно на потоке данных.
+        for (Size reads = 0u; reads < kMaxReadsPerPoll; ++reads) {
             Size got = 0u;
             const Status st = sock_->recv(buf, sizeof(buf), got, 10u);
             if (st == Status::Ok) {
@@ -67,13 +70,25 @@ public:
     Console& console() noexcept { return *console_; }
 
 private:
+    static constexpr Size kMaxReadsPerPoll = 8u;
+
+    static bool send_all(net::Socket& sock, const char* text, Size n) noexcept {
+        Size off = 0u;
+        while (off < n) {
+            Size sent = 0u;
+            const Status st = sock.send(text + off, n - off, sent);
+            if (st != Status::Ok || sent == 0u) return false;
+            off += sent;
+        }
+        return true;
+    }
+
     static void writer(void* ctx, const char* text) noexcept {
         auto* self = static_cast<TcpConsole*>(ctx);
         if (self == nullptr || self->sock_ == nullptr || text == nullptr) return;
         Size n = 0u;
         while (text[n] != '\0') ++n;
-        Size sent = 0u;
-        (void)self->sock_->send(text, n, sent);
+        (void)send_all(*self->sock_, text, n);
     }
 
     net::Socket* sock_ = nullptr;
@@ -100,6 +115,8 @@ public:
 
         /// Сколько ждать ввода токена (и каждого повтора после ошибки).
         uint32_t auth_timeout_ms = 30000u;
+        /// Сколько ждать активности в открытой shell-сессии; 0 запрещён.
+        uint32_t idle_timeout_ms = 300000u;
         /// Сколько неудачных попыток до разрыва соединения (1..10).
         uint8_t max_auth_attempts = 3u;
 
@@ -123,6 +140,7 @@ public:
         if (listener_.listening()) return Status::AlreadyExists;
         if (cfg.port == 0u) return Status::InvalidArg;
         if (cfg.auth_timeout_ms == 0u) return Status::InvalidArg;
+        if (cfg.idle_timeout_ms == 0u) return Status::InvalidArg;
         if (cfg.max_auth_attempts == 0u || cfg.max_auth_attempts > 10u) {
             return Status::InvalidArg;
         }
@@ -155,6 +173,7 @@ public:
         for (Size i = 0u; i < token_len; ++i) token_[i] = cfg.token[i];
         token_len_ = token_len;
         auth_timeout_ms_ = cfg.auth_timeout_ms;
+        idle_timeout_ms_ = cfg.idle_timeout_ms;
         max_auth_attempts_ = cfg.max_auth_attempts;
         allow_dangerous_ = cfg.allow_dangerous;
         allow_peers_ = peers;
@@ -202,9 +221,14 @@ public:
             return;
         }
 
-        for (;;) {
+        for (Size reads = 0u; reads < kMaxReadsPerPoll; ++reads) {
             if (state_ == State::Authenticating && auth_timed_out()) {
                 send_text("authentication timeout\r\n");
+                end_client();
+                return;
+            }
+            if (state_ == State::Shell && shell_idle_timed_out()) {
+                send_text("session idle timeout\r\n");
                 end_client();
                 return;
             }
@@ -213,6 +237,10 @@ public:
             const Status st = client_->recv(buf, sizeof(buf), got, 10u);
             if (st == Status::Ok) {
                 if (got == 0u) { end_client(); return; }
+                if (state_ == State::Shell) {
+                    last_rx_ms_ = config::OsTimer::TimeAvailable()
+                        ? config::OsTimer::NowMs() : 0u;
+                }
                 for (Size i = 0u; i < got; ++i) {
                     const char c = static_cast<char>(buf[i]);
                     if (state_ == State::Authenticating) {
@@ -248,6 +276,8 @@ public:
     bool authenticated() const noexcept { return state_ == State::Shell; }
 
 private:
+    static constexpr Size kMaxReadsPerPoll = 8u;
+
     static bool all_zero(const uint8_t a[4]) noexcept {
         return a[0] == 0u && a[1] == 0u && a[2] == 0u && a[3] == 0u;
     }
@@ -264,8 +294,13 @@ private:
         if (client_ == nullptr || text == nullptr) return;
         Size n = 0u;
         while (text[n] != '\0') ++n;
-        Size sent = 0u;
-        (void)client_->send(text, n, sent);
+        Size off = 0u;
+        while (off < n) {
+            Size sent = 0u;
+            const Status st = client_->send(text + off, n - off, sent);
+            if (st != Status::Ok || sent == 0u) break;
+            off += sent;
+        }
     }
 
     bool peer_allowed(const uint8_t addr[4]) const noexcept {
@@ -280,6 +315,11 @@ private:
     bool auth_timed_out() const noexcept {
         if (!config::OsTimer::TimeAvailable()) return true;
         return config::OsTimer::NowMs() - auth_start_ms_ >= auth_timeout_ms_;
+    }
+
+    bool shell_idle_timed_out() const noexcept {
+        if (!config::OsTimer::TimeAvailable()) return true;
+        return config::OsTimer::NowMs() - last_rx_ms_ >= idle_timeout_ms_;
     }
 
     bool token_equal() const noexcept {
@@ -304,7 +344,10 @@ private:
             (void)session_console_.copy_commands(*console_);
             client_console_.attach(*client_, session_console_, allow_dangerous_);
             state_ = State::Shell;
+            last_rx_ms_ = config::OsTimer::TimeAvailable()
+                ? config::OsTimer::NowMs() : 0u;
             send_text("OK\r\n");
+            session_console_.prompt();
             return true;
         }
 
@@ -330,7 +373,10 @@ private:
             return auth_submit();
         }
         if (c == '\b' || c == 127) {
-            if (auth_len_ > 0u) --auth_len_;
+            if (auth_len_ > 0u) {
+                --auth_len_;
+                auth_overflow_ = false;
+            }
             return true;
         }
         if (c < 32 || c >= 127) return true;
@@ -360,7 +406,9 @@ private:
     uint8_t auth_attempts_ = 0u;
     uint8_t max_auth_attempts_ = 3u;
     uint32_t auth_timeout_ms_ = 30000u;
+    uint32_t idle_timeout_ms_ = 300000u;
     uint64_t auth_start_ms_ = 0u;
+    uint64_t last_rx_ms_ = 0u;
     bool allow_dangerous_ = false;
     bool allow_peers_ = false;
     uint8_t allow_addr_[4] = {0, 0, 0, 0};

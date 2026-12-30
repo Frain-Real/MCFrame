@@ -59,15 +59,17 @@ struct Command {
     const char* help;
     void (*run)(class Console& console, const char* args);
     uint8_t     flags = 0u;
+    /// Допустимые слова-аргументы для Tab-дополнения (через пробел).
+    const char* args_hint = nullptr;
 };
 
 class Console {
 public:
-    static constexpr Size kLineMax = 64;
-    static constexpr Size kMaxTables = 4;
+    static constexpr Size kLineMax = 128;
+    static constexpr Size kMaxTables = 6;
 
 private:
-    static constexpr Size kHistoryMax = 4;
+    static constexpr Size kHistoryMax = 8;
 
     char         line_[kLineMax] = {};
     Size         len_ = 0u;
@@ -77,6 +79,7 @@ private:
     bool         restricted_ = false;
     bool         echo_ = true;
     bool         in_history_ = false;
+    bool         last_cr_ = false;
     uint8_t      escape_ = 0u;
     uint32_t     csi_param_ = 0u;
     Writer       write_ = nullptr;
@@ -98,7 +101,10 @@ private:
     void insert_char(char c) noexcept;
     void erase_before_cursor() noexcept;
     void delete_at_cursor() noexcept;
+    void erase_to_start() noexcept;
+    void erase_word() noexcept;
     void history_load(Size index) noexcept;
+    void history_save_current() noexcept;
     void history_add() noexcept;
     void history_prev() noexcept;
     void history_next() noexcept;
@@ -116,9 +122,10 @@ public:
 /// Таблица команд должна жить дольше консоли.
     bool add(const Command* commands, Size count) noexcept;
 
-    /// Один символ; CR/LF завершают строку (CRLF — один перевод). Есть
-    /// история, Tab, Home/End, Delete и Ctrl+C. Строку длиннее kLineMax-1
-    /// консоль отбрасывает целиком, а не исполняет усечённой.
+    /// Один байт; CR/LF завершают строку (CRLF — один перевод). Есть UTF-8
+    /// ввод, история, Tab (команды и args_hint), Home/End, Delete, Ctrl+C,
+    /// Ctrl+A/E/U/W. Строку длиннее kLineMax-1 консоль не принимает;
+    /// Backspace снимает флаг переполнения, Enter отбрасывает строку.
     void feed(char c) noexcept;
 
     /// Исполнить готовую строку (без завершающего перевода).
