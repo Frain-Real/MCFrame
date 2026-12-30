@@ -163,9 +163,15 @@ bool flash_unlock() noexcept {
     return (FLASH->CR & FLASH_CR_LOCK) == 0u;
 }
 void flash_lock() noexcept { FLASH->CR |= FLASH_CR_LOCK; }
+
+bool flash_in_range(uint32_t addr, uint32_t len) noexcept {
+    if (addr < kFlashBase) return false;
+    const uint32_t off = addr - kFlashBase;
+    return off <= kFlashCapacity && len <= kFlashCapacity - off;
+}
+
 bool flash_erase(uint32_t addr, uint32_t len) noexcept {
-    if (addr < kFlashBase || len == 0u) return false;
-    if ((addr - kFlashBase) + len > kFlashCapacity) return false;
+    if (len == 0u || !flash_in_range(addr, len)) return false;
 #if defined(MCFRAME_SOC_STM32G4)
     const uint32_t page = 2048u;
     uint32_t pos = addr;
@@ -198,8 +204,7 @@ bool flash_erase(uint32_t addr, uint32_t len) noexcept {
     return true;
 }
 bool flash_program(uint32_t addr, const void* data, uint32_t len) noexcept {
-    if (data == nullptr || addr < kFlashBase) return false;
-    if ((addr - kFlashBase) + len > kFlashCapacity) return false;
+    if (data == nullptr || !flash_in_range(addr, len)) return false;
 #if defined(MCFRAME_SOC_STM32G4)
     const auto* src = static_cast<const uint8_t*>(data);
     uint32_t done = 0u;
@@ -227,7 +232,7 @@ bool flash_program(uint32_t addr, const void* data, uint32_t len) noexcept {
     return true;
 }
 bool flash_read(uint32_t addr, void* data, uint32_t len) noexcept {
-    if (data == nullptr || addr < kFlashBase) return false;
+    if (data == nullptr || !flash_in_range(addr, len)) return false;
     const auto* src = reinterpret_cast<const uint8_t*>(addr);
     auto* dst = static_cast<uint8_t*>(data);
     for (uint32_t i = 0u; i < len; ++i) dst[i] = src[i];
@@ -241,8 +246,7 @@ uint32_t boot_image_base() noexcept {
     return *reinterpret_cast<volatile uint32_t*>(0xE000ED08u);
 }
 bool boot_plausible(uint32_t addr, uint32_t len) noexcept {
-    if (addr < kFlashBase || len < 8u) return false;
-    if ((addr - kFlashBase) + len > kFlashCapacity) return false;
+    if (len < 8u || !flash_in_range(addr, len)) return false;
     const uint32_t sp = *reinterpret_cast<const volatile uint32_t*>(addr);
     const uint32_t rv = *reinterpret_cast<const volatile uint32_t*>(addr + 4u);
     const bool sp_ok = sp > 0x20000000u && sp <= 0x20000000u + 256u * 1024u;
@@ -250,10 +254,21 @@ bool boot_plausible(uint32_t addr, uint32_t len) noexcept {
     return sp_ok && rv_ok;
 }
 bool boot_jump(uint32_t addr) noexcept {
-    if (!boot_plausible(addr, kFlashCapacity - (addr - kFlashBase))) return false;
+    if (addr < kFlashBase) return false;
+    const uint32_t off = addr - kFlashBase;
+    if (off > kFlashCapacity) return false;
+    if (!boot_plausible(addr, kFlashCapacity - off)) return false;
     const uint32_t sp = *reinterpret_cast<const volatile uint32_t*>(addr);
     const uint32_t rv = *reinterpret_cast<const volatile uint32_t*>(addr + 4u);
     __asm volatile ("cpsid i" ::: "memory");
+    __DSB();
+    __ISB();
+    // Системный тик и защёлкнутые прерывания принадлежат покидаемому образу.
+    SysTick->CTRL = 0u;
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        NVIC->ICPR[i] = 0xFFFFFFFFu;
+        NVIC->ICER[i] = 0xFFFFFFFFu;
+    }
     *reinterpret_cast<volatile uint32_t*>(0xE000ED08u) = addr;
     __asm volatile ("msr msp, %0" :: "r" (sp) : "memory");
     using Entry = void (*)();
