@@ -54,7 +54,7 @@ void fakeWfi() noexcept {
 
 } // namespace embed::test
 
-extern "C" uint32_t SystemCoreClock = 16000000u;
+uint32_t SystemCoreClock = 16000000u;
 static uint32_t g_system_init_calls = 0u;
 extern "C" void SystemInit(void) { ++g_system_init_calls; }
 
@@ -170,11 +170,51 @@ static void test_clock_restore_without_hse() noexcept {
     EXPECT(SystemCoreClock == 80000000u, "SystemCoreClock restored without HSE");
 }
 
+static void test_rtc_lse_prescaler() noexcept {
+    reset_all();
+    g_rtc.regs.BKP[0] = 0x4D43u;
+    const embed::Status st = embed::stm32f4g4::rtc::backend().init();
+    EXPECT(st == embed::Status::Ok, "LSE RTC init succeeds");
+    EXPECT((g_rcc.bdcr() & RCC_BDCR_RTCSEL) == (1u << 8),
+           "RTC source selected as LSE");
+    EXPECT(g_rtc.prer() == ((127u << 16) | 255u),
+           "LSE prescaler is 32768 Hz (128*256)");
+    EXPECT((g_rcc.bdcr() & RCC_BDCR_RTCEN) != 0u, "RTCEN set for LSE");
+}
+
+static void test_rtc_lsi_prescaler() noexcept {
+    reset_all();
+    g_rcc.lse_present = false;
+    g_rtc.regs.BKP[0] = 0x4D43u;
+    const embed::Status st = embed::stm32f4g4::rtc::backend().init();
+    EXPECT(st == embed::Status::Ok, "LSI RTC init succeeds");
+    EXPECT((g_rcc.csr() & (RCC_CSR_LSION | RCC_CSR_LSIRDY)) ==
+               (RCC_CSR_LSION | RCC_CSR_LSIRDY),
+           "LSI started after LSE failure");
+    EXPECT((g_rcc.bdcr() & RCC_BDCR_RTCSEL) == (2u << 8),
+           "RTC source selected as LSI");
+    EXPECT(g_rtc.prer() == ((124u << 16) | 255u),
+           "LSI prescaler is 32000 Hz (125*256)");
+    EXPECT((g_rcc.bdcr() & RCC_BDCR_RTCEN) != 0u, "RTCEN set for LSI");
+}
+
+static void test_rtc_hse_source_rejected() noexcept {
+    reset_all();
+    g_rcc.regs.BDCR = (3u << 8);
+    const embed::Status st = embed::stm32f4g4::rtc::backend().init();
+    EXPECT(st == embed::Status::HardwareError, "HSE RTC source is unsupported");
+    EXPECT((g_rcc.bdcr() & RCC_BDCR_RTCEN) == 0u,
+           "RTCEN stays clear for unsupported HSE source");
+}
+
 int main() {
     test_wakeup_source_1hz();
     test_one_second_boundary();
     test_clock_restore_with_hse_pll();
     test_clock_restore_without_hse();
+    test_rtc_lse_prescaler();
+    test_rtc_lsi_prescaler();
+    test_rtc_hse_source_rejected();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;
