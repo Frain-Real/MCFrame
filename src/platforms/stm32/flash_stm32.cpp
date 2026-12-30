@@ -111,7 +111,8 @@ bool erase(uint32_t addr, uint32_t len) noexcept {
     if (len == 0u || (len % kPageSize) != 0u) return false;
     if ((addr % kPageSize) != 0u) return false;
     if (addr < base()) return false;
-    if (len > (base() + cap - addr)) return false;      // без переполнения суммы
+    const uint32_t off = addr - base();
+    if (off > cap || len > cap - off) return false;     // без переполнения суммы
     // При LOCK CR.PER/CR.STRT игнорируются без флагов ошибок: стирание
     // «прошло бы успешно», ничего не стерев.
     if (locked()) return false;
@@ -144,7 +145,8 @@ bool program(uint32_t addr, const void* data, uint32_t len) noexcept {
 
     const uint32_t cap = capacity_bytes();
     if (addr < base()) return false;
-    if (len > (base() + cap - addr)) return false;      // без переполнения суммы
+    const uint32_t off = addr - base();
+    if (off > cap || len > cap - off) return false;     // без переполнения суммы
 
     const auto* src = static_cast<const uint8_t*>(data);
     uint32_t pos = 0u;
@@ -183,7 +185,8 @@ bool read(uint32_t addr, void* data, uint32_t len) noexcept {
     if (data == nullptr && len != 0u) return false;
     const uint32_t cap = capacity_bytes();
     if (addr < base()) return false;
-    if (len > (base() + cap - addr)) return false;      // без переполнения суммы
+    const uint32_t off = addr - base();
+    if (off > cap || len > cap - off) return false;     // без переполнения суммы
 
     // Flash отображена в адресное пространство: чтение — обычная память.
     std::memcpy(data, reinterpret_cast<const void*>(addr), len);
