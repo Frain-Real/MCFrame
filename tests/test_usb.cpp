@@ -51,6 +51,9 @@ public:
     }
     void stall_ep0() noexcept override { stalled = true; }
     Status set_address(uint8_t a) noexcept override { address = a; return Status::Ok; }
+    Status set_halt(uint8_t e, bool h) noexcept override {
+        halt_ep = e; halt_state = h; ++halt_calls; return Status::Ok;
+    }
     usb::Speed speed() const noexcept override { return speed_; }
 
     uint8_t ep0[256]{};
@@ -62,6 +65,9 @@ public:
     uint32_t fail_after = 0xFFFFFFFFu;
     bool stalled = false;
     uint8_t address = 0xFFu;
+    uint8_t halt_ep = 0u;
+    bool halt_state = false;
+    uint32_t halt_calls = 0u;
     usb::Speed speed_ = usb::Speed::Full;
     uint32_t suspends = 0u;
     uint32_t resumes = 0u;
@@ -1111,6 +1117,72 @@ void test_g4_ep0_control_out() {
           (usb::fake::g4_pma16(2u) & 0x3FFu) == 0u);
 }
 
+void test_halt_and_remote_wakeup() {
+    std::puts("USB HALT/remote wakeup:");
+    usb::cdc::Acm acm;
+    MockHal hal;
+    usb::Device dev;
+    check("halt ctx init", dev.init(hal, acm) == Status::Ok);
+    check("SET_FEATURE halt propagates to HAL",
+          dev.setup(mk(0x02, 3, 0, 0x81, 0)) == Status::Ok &&
+          hal.halt_calls == 1u && hal.halt_ep == 0x81u && hal.halt_state);
+    check("GET_STATUS endpoint reflects HALT",
+          dev.setup(mk(0x82, 0, 0, 0x81, 2)) == Status::Ok &&
+          hal.ep0_len == 2u && hal.ep0[0] == 1u && hal.ep0[1] == 0u);
+    check("CLEAR_FEATURE halt propagates to HAL",
+          dev.setup(mk(0x02, 1, 0, 0x81, 0)) == Status::Ok &&
+          hal.halt_calls == 2u && hal.halt_ep == 0x81u && !hal.halt_state &&
+          dev.setup(mk(0x82, 0, 0, 0x81, 2)) == Status::Ok && hal.ep0[0] == 0u);
+    check("SET_FEATURE remote wakeup",
+          dev.setup(mk(0x00, 3, 1, 0, 0)) == Status::Ok);
+    check("GET_STATUS device reports remote wakeup",
+          dev.setup(mk(0x80, 0, 0, 0, 2)) == Status::Ok &&
+          hal.ep0_len == 2u && hal.ep0[0] == 0x02u && hal.ep0[1] == 0u);
+    check("CLEAR_FEATURE remote wakeup",
+          dev.setup(mk(0x00, 1, 1, 0, 0)) == Status::Ok &&
+          dev.setup(mk(0x80, 0, 0, 0, 2)) == Status::Ok && hal.ep0[0] == 0u);
+    check("SET_FEATURE bad device feature", dev.setup(mk(0x00, 3, 2, 0, 0)) == Status::InvalidArg);
+    check("SET_FEATURE halt EP0 rejected", dev.setup(mk(0x02, 3, 0, 0x00, 0)) == Status::InvalidArg);
+}
+
+void test_hal_set_halt() {
+    std::puts("HAL endpoint HALT:");
+    {
+        usb::fake::otg_reset_fake();
+        embed::stm32f4g4::usb::OtgFsHal hal;
+        check("F4 halt init", hal.init(nullptr, nullptr, nullptr) == Status::Ok);
+        check("F4 set_halt IN sets STALL and keeps USBAEP",
+              hal.set_halt(0x82u, true) == Status::Ok &&
+              (usb::fake::otg_reg_value(0x940u) & (1u << 21)) != 0u &&
+              (usb::fake::otg_reg_value(0x940u) & 0x8000u) != 0u);
+        check("F4 set_halt IN clear", hal.set_halt(0x82u, false) == Status::Ok &&
+              (usb::fake::otg_reg_value(0x940u) & (1u << 21)) == 0u);
+        check("F4 set_halt OUT sets STALL", hal.set_halt(0x02u, true) == Status::Ok &&
+              (usb::fake::otg_reg_value(0xB40u) & (1u << 21)) != 0u);
+        check("F4 set_halt OUT clear re-arms EPENA", hal.set_halt(0x02u, false) == Status::Ok &&
+              (usb::fake::otg_reg_value(0xB40u) & (1u << 21)) == 0u &&
+              (usb::fake::otg_reg_value(0xB40u) & 0x80000000u) != 0u);
+        check("F4 set_halt invalid ep", hal.set_halt(0x80u, true) == Status::InvalidArg &&
+              hal.set_halt(0x05u, true) == Status::InvalidArg);
+    }
+    {
+        usb::fake::g4_reset_fake();
+        embed::stm32g4::usb::UsbFsG4Hal hal;
+        check("G4 halt init", hal.init(nullptr, nullptr, nullptr) == Status::Ok);
+        check("G4 set_halt IN sets STALL", hal.set_halt(0x82u, true) == Status::Ok &&
+              (usb::fake::g4_reg(0x08u) & 0x0030u) == 0x0010u);
+        check("G4 set_halt IN clear", hal.set_halt(0x82u, false) == Status::Ok &&
+              (usb::fake::g4_reg(0x08u) & 0x0030u) == 0x0020u);
+        check("G4 set_halt OUT sets STALL", hal.set_halt(0x02u, true) == Status::Ok &&
+              (usb::fake::g4_reg(0x08u) & 0x3000u) == 0x1000u);
+        check("G4 set_halt OUT clear", hal.set_halt(0x02u, false) == Status::Ok &&
+              (usb::fake::g4_reg(0x08u) & 0x3000u) == 0x3000u &&
+              (usb::fake::g4_reg(0x08u) & 0x0002u) == 0x0002u);
+        check("G4 set_halt invalid ep", hal.set_halt(0x80u, true) == Status::InvalidArg &&
+              hal.set_halt(0x05u, true) == Status::InvalidArg);
+    }
+}
+
 void test_f4_set_address() {
     std::puts("F4 OTG SET_ADDRESS:");
     usb::fake::otg_reset_fake();
@@ -1186,6 +1258,8 @@ int main() {
     test_f4_rx_fifo0();
     test_f4_endpoints_and_bulk();
     test_f4_ep0_control_out();
+    test_halt_and_remote_wakeup();
+    test_hal_set_halt();
     test_ep0_in_copy();
     test_f4_set_address();
     test_g4_epn_r_toggle();

@@ -456,6 +456,33 @@ void OtgFsHal::stall_ep0() noexcept {
     OTG_REG(doepctl(0u)) |= (1u << 21);
 }
 
+Status OtgFsHal::set_halt(uint8_t ep, bool halt) noexcept {
+    if (!inited_) return Status::Unavailable;
+    const uint8_t num = static_cast<uint8_t>(ep & 0x0Fu);
+    if ((ep & 0x70u) != 0u || num == 0u || num > kBulkEpCount) return Status::InvalidArg;
+    if ((ep & 0x80u) != 0u) {
+        uint32_t ctl = OTG_REG(diepctl(num));
+        if (halt) {
+            ctl |= kDiepStall;
+        } else {
+            ctl &= ~kDiepStall;
+            ctl |= kDiepCnak;
+        }
+        OTG_REG(diepctl(num)) = ctl;
+        return Status::Ok;
+    }
+    uint32_t ctl = OTG_REG(doepctl(num));
+    if (halt) {
+        ctl |= kDiepStall;
+        OTG_REG(doepctl(num)) = ctl;
+    } else {
+        ctl &= ~kDiepStall;
+        OTG_REG(doeptsiz(num)) = kMpsiz64 | (1u << 19);
+        OTG_REG(doepctl(num)) = ctl | kDiepEpena | kDiepCnak;
+    }
+    return Status::Ok;
+}
+
 Status OtgFsHal::suspend() noexcept {
     // OTG FS уходит в suspend автоматически при отсутствии SOF.
     return inited_ ? Status::Ok : Status::Unavailable;

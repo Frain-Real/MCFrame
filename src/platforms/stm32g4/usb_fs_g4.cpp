@@ -385,6 +385,18 @@ void UsbFsG4Hal::stall_ep0() noexcept {
     ep_write_state(0u, kEpTypeControl, kEpTxStall, kEpRxStall, 0u);
 }
 
+Status UsbFsG4Hal::set_halt(uint8_t ep, bool halt) noexcept {
+    if (!inited_) return Status::Unavailable;
+    const uint8_t num = static_cast<uint8_t>(ep & 0x0Fu);
+    if ((ep & 0x70u) != 0u || num == 0u || num > kBulkEpCount) return Status::InvalidArg;
+    if ((ep & 0x80u) != 0u) {
+        ep_write_state(num, kEpTypeBulk, halt ? kEpTxStall : kEpTxNak, kEpRxValid, 0u);
+    } else {
+        ep_write_state(num, kEpTypeBulk, kEpTxNak, halt ? kEpRxStall : kEpRxValid, 0u);
+    }
+    return Status::Ok;
+}
+
 Status UsbFsG4Hal::suspend() noexcept {
     if (!inited_) return Status::Unavailable;
     USB_REG(kCntr) |= (1u << 3);           // FSUSP

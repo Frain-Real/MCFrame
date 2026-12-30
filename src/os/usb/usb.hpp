@@ -46,6 +46,13 @@ public:
     virtual Status ep_read(uint8_t ep, void* data, Size cap, Size& got) noexcept = 0;
     virtual void stall_ep0() noexcept = 0;
 
+    /// SET/CLEAR_FEATURE(ENDPOINT_HALT): перевести endpoint в STALL и обратно.
+    /// По умолчанию NotSupported (у программной реализации endpoint'а).
+    virtual Status set_halt(uint8_t ep, bool halt) noexcept {
+        (void)ep; (void)halt;
+        return Status::NotSupported;
+    }
+
     /// Применить адрес после status stage SET_ADDRESS (OTG FS пишет DCFG).
     virtual Status set_address(uint8_t) noexcept { return Status::Ok; }
     /// Скорость шины (для device qualifier / other-speed descriptor).
@@ -213,11 +220,13 @@ private:
     Status status_ok() noexcept { return hal_->ep0_write(nullptr, 0u); }
 
     Status get_status(const Setup& s) noexcept {
-        // Для устройства: self-powered=0, remote wakeup выключен; для endpoint —
-        // бит HALT из состояния, которым управляют SET/CLEAR_FEATURE.
+        // Для устройства: self-powered=0, remote wakeup — реальное состояние
+        // из SET/CLEAR_FEATURE(DEVICE_REMOTE_WAKEUP); для endpoint — HALT.
         uint8_t st[2] = {0u, 0u};
         const uint8_t recipient = static_cast<uint8_t>(s.type & 0x1Fu);
-        if (recipient == 2u) {
+        if (recipient == 0u) {
+            st[0] = remote_wakeup_ ? 0x02u : 0u;
+        } else if (recipient == 2u) {
             st[0] = halted(s.index) ? 1u : 0u;
         }
         return ep0_reply(st, sizeof(st));
@@ -237,6 +246,10 @@ private:
         if (recipient == 2u) {
             if (s.value != 0u || (s.index & 0x0Fu) == 0u) return Status::InvalidArg;
             halted_[halt_index(s.index)] = set;
+            // Сообщаем HAL, чтобы endpoint реально встал в STALL (а не только
+            // флаг в Device); NotSupported допустим для программных HAL.
+            const Status hs = hal_->set_halt(static_cast<uint8_t>(s.index & 0xFFu), set);
+            if (hs != Status::Ok && hs != Status::NotSupported) return hs;
             return status_ok();
         }
         if (recipient == 0u) {
