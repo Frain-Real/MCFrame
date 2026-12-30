@@ -559,16 +559,35 @@ inline void RndisSocket::on_ip(const uint8_t* ip, Size len) noexcept {
 }
 inline void RndisSocket::on_udp(const uint8_t* src, uint16_t, const uint8_t* data, Size len) noexcept {
     (void)src;
-    if (data == nullptr || len < 20u || proto_ != Protocol::Udp) return;
+    if (data == nullptr || owner_ == nullptr || len < 20u || proto_ != Protocol::Udp) return;
+    if ((data[0] >> 4) != 4u || data[9] != 17u) return;
     const Size ip_ihl = static_cast<Size>(data[0] & 0x0Fu) * 4u;
     if (ip_ihl < 20u || ip_ihl > len) return;
+    const uint16_t ip_total = static_cast<uint16_t>((data[2] << 8) | data[3]);
+    if (ip_total < ip_ihl || ip_total > len) return;
+    const uint8_t* dst = data + 16u;
+    bool accept = RndisFactory::same_ip(dst, owner_->cfg_.ip);
+    if (!accept) {
+        const bool limited = dst[0] == 255u && dst[1] == 255u &&
+                             dst[2] == 255u && dst[3] == 255u;
+        bool directed = !limited;
+        for (uint8_t i = 0u; i < 4u && directed; ++i) {
+            const uint8_t b = static_cast<uint8_t>(
+                owner_->cfg_.ip[i] | static_cast<uint8_t>(~owner_->cfg_.mask[i]));
+            if (dst[i] != b) directed = false;
+        }
+        accept = limited || directed;
+    }
+    if (!accept) return;
     const uint8_t* udp = data + ip_ihl;
     const Size ulen = len - ip_ihl;
     if (ulen < 8u) return;
+    const uint16_t udp_len = static_cast<uint16_t>((udp[4] << 8) | udp[5]);
+    if (udp_len < 8u || udp_len > ulen) return;
     const uint16_t dport = static_cast<uint16_t>((udp[2] << 8) | udp[3]);
     if (dport != local_port_) return;
     const uint16_t sport = static_cast<uint16_t>((udp[0] << 8) | udp[1]);
-    const Size n = ulen - 8u;
+    const Size n = static_cast<Size>(udp_len) - 8u;
     if (n > sizeof(udp_rx_)) return;
     for (Size i = 0u; i < n; ++i) udp_rx_[i] = udp[8u + i];
     udp_len_ = n;

@@ -93,6 +93,24 @@ struct Peer {
         feed(out, 14u + iphdr + 20u + len);
     }
 
+    void send_udp_frame(uint16_t sport, uint16_t dport, const uint8_t dst_ip[4],
+                        const uint8_t* data, Size len, uint16_t udp_len_override = 0u) {
+        uint8_t out[14 + 20 + 8 + 64]{};
+        for (int i = 0; i < 6; ++i) { out[i] = dev_mac[i]; out[6 + i] = host_mac[i]; }
+        put16(out + 12, 0x0800u);
+        uint8_t* ip = out + 14;
+        ip[0] = 0x45; put16(ip + 2, static_cast<uint16_t>(20u + 8u + len));
+        ip[8] = 64; ip[9] = 17;
+        for (int i = 0; i < 4; ++i) { ip[12 + i] = host_ip[i]; ip[16 + i] = dst_ip[i]; }
+        put16(ip + 10, csum(ip, 20u));
+        uint8_t* udp = ip + 20;
+        put16(udp + 0, sport); put16(udp + 2, dport);
+        put16(udp + 4, udp_len_override != 0u ? udp_len_override
+                                              : static_cast<uint16_t>(8u + len));
+        for (Size i = 0u; i < len; ++i) udp[8u + i] = data[i];
+        feed(out, 14u + 20u + 8u + len);
+    }
+
     void pump() {
         if (hal == nullptr) return;
         if (rst_on_poll) {
@@ -246,6 +264,19 @@ TcpFrame last_tcp(const Hal& hal) {
     while ((s >> 16) != 0u) s = (s & 0xFFFFu) + (s >> 16);
     r.checksum_ok = (csum(ip, ihl) == 0u) && (static_cast<uint16_t>(~s) == 0u);
     return r;
+}
+
+bool last_udp_ports(const Hal& hal, uint16_t& dev_port, uint16_t& host_port) {
+    if (hal.last_ep_ != 0x83u || hal.last_len_ < 44u + 14u + 20u + 8u) return false;
+    const uint8_t* f = hal.last_buf_ + 44u;
+    if (((uint16_t(f[12]) << 8) | f[13]) != 0x0800u) return false;
+    const uint8_t* ip = f + 14u;
+    if (ip[9] != 17u) return false;
+    const Size ihl = static_cast<Size>(ip[0] & 0x0Fu) * 4u;
+    const uint8_t* udp = ip + ihl;
+    dev_port = static_cast<uint16_t>((udp[0] << 8) | udp[1]);
+    host_port = static_cast<uint16_t>((udp[2] << 8) | udp[3]);
+    return true;
 }
 }
 
@@ -523,6 +554,53 @@ int main() {
     check("tcp valid ack updates window",
           c3 != nullptr && c3->send(sendbuf, 2048u, c3sent) == Status::Ok && c3sent == 1024u);
     if (c3 != nullptr) c3->close();
+
+    // --- UDP destination IP and length checks ---
+    net::Socket* c4 = nullptr;
+    check("udp2 create", f.create(net::Protocol::Udp, c4) == Status::Ok && c4 != nullptr);
+    Size c4sent = 0u;
+    check("udp2 send_to",
+          c4 != nullptr &&
+          c4->send_to(net::Endpoint{10,0,0,1,53}, "Q", 1u, c4sent) == Status::Ok &&
+          c4sent == 1u);
+    uint16_t c4_dev_port = 0u, c4_host_port = 0u;
+    check("udp2 ports", last_udp_ports(hal, c4_dev_port, c4_host_port) &&
+          c4_dev_port != 0u && c4_host_port == 53u);
+    uint8_t u2[16]{};
+    Size u2got = 5u;
+    net::Endpoint u2from{};
+    const uint8_t foreign_ip[4] = {10, 0, 0, 9};
+    peer.send_udp_frame(c4_host_port, c4_dev_port, foreign_ip,
+                        reinterpret_cast<const uint8_t*>("NO"), 2u);
+    check("udp drops foreign destination ip",
+          c4 != nullptr && c4->recv_from(u2from, u2, sizeof(u2), u2got, 50u) == Status::Timeout &&
+          u2got == 0u);
+    peer.send_udp_frame(c4_host_port, c4_dev_port, cfg.ip,
+                        reinterpret_cast<const uint8_t*>("OK"), 2u);
+    u2got = 0u;
+    check("udp accepts local destination ip",
+          c4 != nullptr && c4->recv_from(u2from, u2, sizeof(u2), u2got, 50u) == Status::Ok &&
+          u2got == 2u && u2[0] == 'O' && u2[1] == 'K' && u2from.port == 53u);
+    peer.send_udp_frame(c4_host_port, c4_dev_port, cfg.ip,
+                        reinterpret_cast<const uint8_t*>("LONG"), 4u, 13u);
+    u2got = 5u;
+    check("udp drops length beyond ip payload",
+          c4 != nullptr && c4->recv_from(u2from, u2, sizeof(u2), u2got, 50u) == Status::Timeout &&
+          u2got == 0u);
+    peer.send_udp_frame(c4_host_port, c4_dev_port, cfg.ip,
+                        reinterpret_cast<const uint8_t*>("ABCD"), 4u, 10u);
+    u2got = 0u;
+    check("udp uses udp length field",
+          c4 != nullptr && c4->recv_from(u2from, u2, sizeof(u2), u2got, 50u) == Status::Ok &&
+          u2got == 2u && u2[0] == 'A' && u2[1] == 'B');
+    const uint8_t bcast_ip[4] = {255, 255, 255, 255};
+    peer.send_udp_frame(c4_host_port, c4_dev_port, bcast_ip,
+                        reinterpret_cast<const uint8_t*>("DH"), 2u);
+    u2got = 0u;
+    check("udp accepts broadcast destination",
+          c4 != nullptr && c4->recv_from(u2from, u2, sizeof(u2), u2got, 50u) == Status::Ok &&
+          u2got == 2u && u2[0] == 'D' && u2[1] == 'H');
+    if (c4 != nullptr) c4->close();
 
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
