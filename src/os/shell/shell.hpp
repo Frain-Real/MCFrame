@@ -64,7 +64,7 @@ struct Command {
 class Console {
 public:
     static constexpr Size kLineMax = 64;
-    static constexpr Size kMaxTables = 4;
+    static constexpr Size kMaxTables = 6;
 
 private:
     static constexpr Size kHistoryMax = 4;

@@ -567,6 +567,34 @@ void test_shell_line_endings() {
     check("после overflow консоль работает", contains(out.buf, "commands:"));
 }
 
+void cmd_table_dummy(embed::shell::Console&, const char*) noexcept {}
+
+void test_shell_command_tables() {
+    (void)std::puts("shell command tables:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+    static const embed::shell::Command dummy[] = {
+        {"dummy", "test command", &cmd_table_dummy},
+    };
+    for (embed::Size i = 1u; i < embed::shell::Console::kMaxTables; ++i) {
+        check("таблица команд добавлена", sh.add(dummy, 1u));
+    }
+    const embed::Size count = sh.command_count();
+    out.len = 0u;
+    out.buf[0] = '\0';
+    check("таблица сверх лимита отклонена", !sh.add(dummy, 1u));
+    check("отказ регистрации сообщён",
+          contains(out.buf, "command table limit reached") &&
+          contains(out.buf, "not registered"));
+    check("счётчик команд не изменился", sh.command_count() == count);
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("dummy");
+    check("ранее добавленная таблица работает", contains(out.buf, "unknown") == false);
+}
+
 void feed_text(embed::shell::Console& sh, const char* text) {
     while (*text != '\0') sh.feed(*text++);
 }
@@ -883,6 +911,7 @@ int main() {
     test_log_shell();
     test_optional_shell_commands();
     test_shell_line_endings();
+    test_shell_command_tables();
     test_shell_line_editor();
     test_dangerous_confirmation();
     test_diagnostics_commands();

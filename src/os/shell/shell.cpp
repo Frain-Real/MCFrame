@@ -40,8 +40,16 @@ void Console::init(Writer writer, void* ctx) noexcept {
 }
 
 bool Console::add(const Command* commands, Size count) noexcept {
-    if (commands == nullptr || count == 0u) return false;
-    if (table_count_ >= kMaxTables) return false;
+    if (commands == nullptr || count == 0u) {
+        write("shell: invalid command table\n");
+        return false;
+    }
+    if (table_count_ >= kMaxTables) {
+        write("shell: command table limit reached (");
+        write_u32(static_cast<uint32_t>(kMaxTables));
+        write("), table not registered\n");
+        return false;
+    }
     tables_[table_count_] = commands;
     table_counts_[table_count_] = count;
     ++table_count_;
