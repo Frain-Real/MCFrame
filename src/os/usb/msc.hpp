@@ -110,7 +110,7 @@ public:
                 const uint32_t lba = rd32be(cbw + 17u);
                 const uint16_t n = static_cast<uint16_t>((cbw[22] << 8) | cbw[23]);
                 if (dev_->block_size() == 0u || n == 0u ||
-                    lba + n > dev_->block_count() ||
+                    !range_ok(lba, n, dev_->block_count()) ||
                     static_cast<uint32_t>(n) * dev_->block_size() > out_len) {
                     st = Status::InvalidArg;
                 } else {
@@ -151,11 +151,16 @@ private:
     Status read_blocks(uint32_t lba, uint16_t count, uint32_t dlen,
                        uint32_t& residue, Hal& hal) noexcept {
         const uint32_t bs = dev_->block_size();
-        if (bs == 0u || count == 0u || lba + count > dev_->block_count()) return Status::InvalidArg;
+        if (bs == 0u || count == 0u ||
+            !range_ok(lba, count, dev_->block_count())) return Status::InvalidArg;
         if (static_cast<uint32_t>(count) * bs > sizeof(io_)) return Status::NoMemory;
         const Status st = dev_->read_block(lba, io_, count);
         if (st != Status::Ok) return st;
         return send_data(hal, io_, static_cast<Size>(count) * bs, dlen, residue);
+    }
+
+    static bool range_ok(uint32_t lba, uint32_t count, uint32_t blocks) noexcept {
+        return lba <= blocks && count <= blocks - lba;
     }
 
     static uint32_t rd32be(const uint8_t* p) noexcept {
