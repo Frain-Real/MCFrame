@@ -116,13 +116,13 @@ private:
 
     static constexpr uint8_t kConfig_[67] = {
         9u, 2u, 67u, 0u, 2u, 1u, 0u, 0x80u, 50u,
-        9u, 4u, 0u, 0u, 2u, 2u, 1u, 0u, 0u,
+        9u, 4u, 0u, 0u, 1u, 2u, 1u, 0u, 0u,
         5u, 0x24u, 0x00u, 0x10u, 0x01u,
         5u, 0x24u, 0x01u, 0x00u, 1u,
         4u, 0x24u, 0x02u, 0x02u,
         5u, 0x24u, 0x06u, 0u, 1u,
         7u, 5u, 0x81u, 3u, 16u, 0u, 16u,
-        9u, 4u, 1u, 0u, 0u, 0x0Au, 0u, 0u, 0u,
+        9u, 4u, 1u, 0u, 2u, 0x0Au, 0u, 0u, 0u,
         7u, 5u, kEpOut, 2u, 64u, 0u, 0u,
         7u, 5u, kEpIn, 2u, 64u, 0u, 0u
     };
