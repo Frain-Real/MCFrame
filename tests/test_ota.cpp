@@ -2024,6 +2024,30 @@ void test_alignment() {
           S().slot_record(1u, rec) == Status::Ok && rec.verified());
     check_eq<uint32_t>("размер образа в записи", rec.image_size, kOddSize);
 
+    // ── Возобновление уже проверенного нечётного образа ──
+    //
+    // Последняя гранула образа добита 0xFF, и stored_bytes/crc_at_stored
+    // описывают именно её. Продолжение (например, повторный END после
+    // перезагрузки) обязано сверять префикс image_size байт с CRC образа, а
+    // не с CRC добитой гранулы — иначе готовый образ отвергался бы как
+    // «несовпавший префикс» и слот переписывался бы с нуля.
+    {
+        proto::Start rs = s;
+        rs.flags = proto::kStartResume;
+        check("START + Resume готового нечётного образа", host.start(rs));
+        check("Resume готового образа -> ACK", host.last_is_ack());
+        check_eq<uint32_t>("Resume готового образа: смещение = размер образа",
+                           host.response().next_offset, kOddSize);
+        check_eq<uint32_t>("Resume готового образа: состояние VERIFIED",
+                           host.response().state,
+                           static_cast<uint8_t>(proto::State::Verified));
+        check("повторный END после Resume", host.end(kOddSize, crc, nullptr));
+        check("END после Resume -> ACK", host.last_is_ack());
+        check_eq<uint32_t>("состояние всё ещё VERIFIED",
+                           host.response().state,
+                           static_cast<uint8_t>(proto::State::Verified));
+    }
+
     // ── Продолжение с НЕЧЁТНЫМ префиксом ──
     reset_world(wire);
     (void)S().init(make_config(&wire, 0u));

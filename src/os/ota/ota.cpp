@@ -1312,6 +1312,13 @@ Status Service::resume_session(const proto::Start& s, proto::Response& r) noexce
     }
     uint32_t prefix_limit = rec.stored_bytes;
     if (prefix_limit > s.image_size) prefix_limit = s.image_size;
+    // CRC, ожидаемый на длине prefix_limit. У проверенного образа нечётной
+    // длины stored_bytes включает добитые 0xFF байты последней гранулы, и
+    // crc_at_stored посчитан по ним; сверять с ним CRC образа (image_size
+    // байт) нельзя — иначе продолжение с готового нечётного образа всегда
+    // отвергалось. На полном образе ожидаемая CRC — image_crc32.
+    const uint32_t prefix_crc = (prefix_limit == rec.stored_bytes)
+                                    ? rec.crc_at_stored : rec.image_crc32;
 
     // Состояние, о котором сообщим хосту: если образ уже признан годным,
     // «продолжение» означает лишь повторную проверку, и состояние надо
@@ -1335,7 +1342,7 @@ Status Service::resume_session(const proto::Start& s, proto::Response& r) noexce
 
     if (need_read && prefix > 0u) {
         const Status vst = verify_prefix(target, prefix, s.image_size,
-                                        rec.crc_at_stored,
+                                        prefix_crc,
                                         static_cast<proto::HashKind>(rec.hash_kind),
                                         rec.sha256, read_crc);
         if (vst != Status::Ok) {
@@ -1346,7 +1353,7 @@ Status Service::resume_session(const proto::Start& s, proto::Response& r) noexce
     } else if (prefix > 0u) {
         // Проверка выключена (допустимо только для носителя, гарантирующего
         // запись): продолжаем расчёт CRC с сохранённого состояния.
-        crc_ = proto::image_crc_resume_state(rec.crc_at_stored);
+        crc_ = proto::image_crc_resume_state(prefix_crc);
     }
 
     // ── Восстановить сессию ──
