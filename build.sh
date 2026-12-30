@@ -64,6 +64,14 @@ for arg in ${EXTRA_CMAKE_ARGS[@]+"${EXTRA_CMAKE_ARGS[@]}"}; do
     esac
 done
 
+# Схема образа для первого запуска (после сборки она берётся из кэша CMake).
+IMAGE_REQUESTED="flat"
+for arg in ${EXTRA_CMAKE_ARGS[@]+"${EXTRA_CMAKE_ARGS[@]}"}; do
+    case "${arg}" in
+        -DMCFRAME_IMAGE=*|-DMCFRAME_IMAGE:STRING=*) IMAGE_REQUESTED="${arg#*=}" ;;
+    esac
+done
+
 # Нужен ли LTO для ARM-цели при текущих TARGET/BUILD_TYPE.
 lto_enabled_for_arm() {
     case "${LTO_MODE}" in
@@ -121,9 +129,14 @@ if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
         stm32)
             echo "  Нужны: arm-none-eabi-gcc; для LTO — arm-none-eabi-gcc-ar;"
             echo "         для прошивки — st-flash (STM32CubeProgrammer/OpenOCD тоже подходят)."
-            echo "  Соберутся: ${BUILD_DIR}/example_fw.bin/.hex (flat, 0x08000000)"
-            echo "             и ${BUILD_DIR}/bootloader_fw.bin/.hex (с 0x08000000)."
-            echo "  Образ со слотами и OTA: ./build.sh stm32 Release -DMCFRAME_IMAGE=slot"
+            if [[ "${IMAGE_REQUESTED}" == "slot" ]]; then
+                echo "  Соберутся (образ со слотами, OTA): ${BUILD_DIR}/example_fw.bin/.hex (слот A)"
+                echo "             и ${BUILD_DIR}/bootloader_fw.bin/.hex (с 0x08000000)."
+            else
+                echo "  Соберутся: ${BUILD_DIR}/example_fw.bin/.hex (flat, 0x08000000)"
+                echo "             и ${BUILD_DIR}/bootloader_fw.bin/.hex (с 0x08000000)."
+                echo "  Образ со слотами и OTA: ./build.sh stm32 Release -DMCFRAME_IMAGE=slot"
+            fi
             ;;
         stm32f4|stm32g4)
             echo "  STM32F4/G4 — Phase 3; нужны: arm-none-eabi-gcc;"
