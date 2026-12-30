@@ -8,6 +8,10 @@
 
 #include <cstdint>
 
+#if defined(MCFRAME_STM32M4_REGS_FAKE)
+#include "stm32m4_regs_fake.hpp"
+#else
+
 typedef struct {
     volatile uint32_t CTRL;
     volatile uint32_t LOAD;
@@ -16,6 +20,26 @@ typedef struct {
 } SysTick_Type;
 
 #define SysTick ((SysTick_Type*)0xE000E010UL)
+
+typedef struct {
+    volatile uint32_t ISER[8];
+    volatile uint32_t ICER[8];
+} NVIC_Type;
+
+#define NVIC ((NVIC_Type*)0xE000E100UL)
+
+typedef struct {
+    volatile uint32_t CPUID;
+    volatile uint32_t ICSR;
+    volatile uint32_t VTOR;
+    volatile uint32_t AIRCR;
+    volatile uint32_t SCR;
+    volatile uint32_t CCR;
+} SCB_Type;
+
+#define SCB ((SCB_Type*)0xE000ED00UL)
+
+constexpr uint32_t SCB_SCR_SLEEPDEEP_Msk = 1u << 2;
 
 extern "C" uint32_t SystemCoreClock;
 extern "C" void SystemInit(void);
@@ -169,15 +193,44 @@ typedef struct {
 constexpr uint32_t PWR_CR_LPDS = 1u << 0;
 constexpr uint32_t PWR_CR_PDDS = 1u << 1;
 constexpr uint32_t PWR_CR_DBP  = 1u << 8;
+constexpr uint32_t RTC_CR_WUCKSEL = 7u;
+constexpr uint32_t RTC_CR_WUCKSEL_CK_SPRE = 4u;
 constexpr uint32_t RTC_CR_WUTE  = 1u << 10;
 constexpr uint32_t RTC_CR_WUTIE = 1u << 14;
 constexpr uint32_t RTC_ISR_WUTF  = 1u << 10;
 constexpr uint32_t RTC_ISR_WUTWF = 1u << 2;
+constexpr uint32_t RTC_WKUP_IRQn = 3u;
+constexpr uint32_t RTC_WAKEUP_EXTI_LINE = 22u;
 constexpr uint32_t RCC_CSR_IWDGRSTF = 1u << 29;
 constexpr uint32_t RCC_CSR_SFTRSTF  = 1u << 28;
 constexpr uint32_t RCC_CSR_PORRSTF  = 1u << 27;
 constexpr uint32_t RCC_CSR_PINRSTF  = 1u << 26;
 constexpr uint32_t RCC_CSR_LPWRRSTF = 1u << 30;
+
+constexpr uint32_t RCC_CR_HSION   = 1u << 0;
+constexpr uint32_t RCC_CR_HSIRDY  = 1u << 1;
+constexpr uint32_t RCC_CR_HSEON   = 1u << 16;
+constexpr uint32_t RCC_CR_HSERDY  = 1u << 17;
+constexpr uint32_t RCC_CR_PLLON   = 1u << 24;
+constexpr uint32_t RCC_CR_PLLRDY  = 1u << 25;
+constexpr uint32_t RCC_CFGR_SW    = 3u << 0;
+constexpr uint32_t RCC_CFGR_SWS   = 3u << 2;
+constexpr uint32_t RCC_CFGR_SW_HSI  = 0u;
+constexpr uint32_t RCC_CFGR_SW_HSE  = 1u;
+constexpr uint32_t RCC_CFGR_SW_PLL  = 2u;
+constexpr uint32_t RCC_CFGR_SWS_HSI = 0u;
+constexpr uint32_t RCC_CFGR_SWS_HSE = 4u;
+constexpr uint32_t RCC_CFGR_SWS_PLL = 8u;
+constexpr uint32_t RCC_CFGR_HPRE  = 0xFu << 4;
+constexpr uint32_t RCC_CFGR_PPRE1 = 0x7u << 10;
+constexpr uint32_t RCC_CFGR_PPRE2 = 0x7u << 13;
+constexpr uint32_t RCC_BDCR_LSEON  = 1u << 0;
+constexpr uint32_t RCC_BDCR_LSERDY = 1u << 1;
+constexpr uint32_t RCC_BDCR_RTCSEL = 3u << 8;
+constexpr uint32_t RCC_BDCR_RTCEN  = 1u << 15;
+constexpr uint32_t RCC_CSR_LSION   = 1u << 0;
+constexpr uint32_t RCC_CSR_LSIRDY  = 1u << 1;
+constexpr uint32_t FLASH_ACR_LATENCY = 0xFu;
 
 typedef struct {
     volatile uint32_t TR;
@@ -504,3 +557,5 @@ constexpr uint32_t DMA_CH_CCR_EN       = 1u << 0;
 constexpr uint32_t DMA_CH_CCR_TCIE     = 1u << 1;
 constexpr uint32_t DMA_CH_CCR_DIR      = 1u << 4;
 constexpr uint32_t DMA_CH_CCR_MINC     = 1u << 7;
+
+#endif // MCFRAME_STM32M4_REGS_FAKE

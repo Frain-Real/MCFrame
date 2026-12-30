@@ -50,22 +50,30 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     RTC->WPR = 0xCAu; RTC->WPR = 0x53u;
     RTC->CR &= ~RTC_CR_WUTE;
     if (!rtc_wait(RTC_ISR_WUTWF, RTC_ISR_WUTWF, 100000u)) { RTC->WPR = 0xFFu; return 0u; }
+    RTC->CR = (RTC->CR & ~RTC_CR_WUCKSEL) | RTC_CR_WUCKSEL_CK_SPRE;
     RTC->ISR &= ~RTC_ISR_WUTF;
     RTC->WUTR = secs - 1u;
     RTC->CR |= RTC_CR_WUTE | RTC_CR_WUTIE;
     RTC->WPR = 0xFFu;
 
+    // RTC wakeup приходит на EXTI line 22 и должен быть разрешён в NVIC.
+    EXTI->PR = (1u << RTC_WAKEUP_EXTI_LINE);
+    EXTI->IMR |= (1u << RTC_WAKEUP_EXTI_LINE);
+    NVIC->ISER[0] = (1u << RTC_WKUP_IRQn);
+
     // STOP: LPDS=1, PDDS=0; SLEEPDEEP=1.
     PWR->CR = (PWR->CR | PWR_CR_LPDS) & ~PWR_CR_PDDS;
-    volatile uint32_t* scr = reinterpret_cast<volatile uint32_t*>(0xE000ED10u);
-    *scr |= (1u << 2);
+    SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
     __DSB();
     __WFI();
-    *scr &= ~(1u << 2);
+    SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
 
     // После STOP ядро снова на HSI: восстановить PLL/часы.
     SystemInit();
 
+    EXTI->IMR &= ~(1u << RTC_WAKEUP_EXTI_LINE);
+    EXTI->PR = (1u << RTC_WAKEUP_EXTI_LINE);
+    NVIC->ICER[0] = (1u << RTC_WKUP_IRQn);
     RTC->WPR = 0xCAu; RTC->WPR = 0x53u;
     RTC->CR &= ~(RTC_CR_WUTE | RTC_CR_WUTIE);
     RTC->ISR &= ~RTC_ISR_WUTF;
