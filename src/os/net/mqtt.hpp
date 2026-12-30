@@ -59,6 +59,8 @@ public:
         packet_id_ = 0u;
         next_reconnect_ms_ = 0u;
         pending_qos2_ = false;
+        qos2_id_ = 0u;
+        qos2_len_ = 0u;
         return Status::Ok;
     }
 
@@ -139,6 +141,8 @@ public:
         }
         connected_ = true;
         pending_qos2_ = false;
+        qos2_id_ = 0u;
+        qos2_len_ = 0u;
         next_reconnect_ms_ = 0u;
         last_tx_ms_ = now_ms();
         last_rx_ms_ = last_tx_ms_;
@@ -299,6 +303,9 @@ public:
             sock_ = nullptr;
         }
         connected_ = false;
+        pending_qos2_ = false;
+        qos2_id_ = 0u;
+        qos2_len_ = 0u;
     }
 
 private:
@@ -490,6 +497,8 @@ private:
             msg.payload = qos2_payload_;
             msg.len = qos2_len_;
             msg.qos = 2u;
+            qos2_id_ = 0u;
+            qos2_len_ = 0u;
             if (cb_ != nullptr) cb_(cb_ctx_, msg);
         }
         uint8_t comp[4] = {0x70u, 0x02u,
@@ -511,27 +520,42 @@ private:
             id = static_cast<uint16_t>((static_cast<uint16_t>(rx_[off]) << 8) | rx_[off + 1u]);
             off += 2u;
         }
-        if (tlen >= sizeof(qos2_topic_)) return Status::NoMemory;
-        for (Size i = 0u; i < tlen; ++i) qos2_topic_[i] = static_cast<char>(rx_[2u + i]);
-        qos2_topic_[tlen] = '\0';
 
         if (qos == 2u) {
-            uint8_t rec[4] = {0x50u, 0x02u,
-                              static_cast<uint8_t>(id >> 8),
-                              static_cast<uint8_t>(id & 0xFFu)};
-            const Status st = send_all(rec, sizeof(rec));
-            if (st != Status::Ok) return st;
+            // В полёте только один входящий QoS2: повтор того же id
+            // подтверждаем ещё раз, другой id явно отвергаем, не затирая
+            // сохранённый пакет.
+            if (pending_qos2_) {
+                if (id != qos2_id_) return Status::Busy;
+                uint8_t rec[4] = {0x50u, 0x02u,
+                                  static_cast<uint8_t>(id >> 8),
+                                  static_cast<uint8_t>(id & 0xFFu)};
+                return send_all(rec, sizeof(rec));
+            }
+            if (tlen >= sizeof(qos2_topic_)) return Status::NoMemory;
             const Size plen = rx_len_ - off;
             if (plen > sizeof(qos2_payload_)) return Status::NoMemory;
+            for (Size i = 0u; i < tlen; ++i) qos2_topic_[i] = static_cast<char>(rx_[2u + i]);
+            qos2_topic_[tlen] = '\0';
             for (Size i = 0u; i < plen; ++i) qos2_payload_[i] = rx_[off + i];
             qos2_id_ = id;
             qos2_len_ = plen;
             pending_qos2_ = true;
-            return Status::Ok;
+            uint8_t rec[4] = {0x50u, 0x02u,
+                              static_cast<uint8_t>(id >> 8),
+                              static_cast<uint8_t>(id & 0xFFu)};
+            return send_all(rec, sizeof(rec));
         }
 
+        // QoS0/1 доставляется сразу; тема в отдельном буфере, чтобы не
+        // затереть сохранённый входящий QoS2.
+        char topic[sizeof(qos2_topic_)]{};
+        if (tlen >= sizeof(topic)) return Status::NoMemory;
+        for (Size i = 0u; i < tlen; ++i) topic[i] = static_cast<char>(rx_[2u + i]);
+        topic[tlen] = '\0';
+
         Message msg{};
-        msg.topic = qos2_topic_;
+        msg.topic = topic;
         msg.payload = rx_ + off;
         msg.len = rx_len_ - off;
         msg.qos = qos;

@@ -219,15 +219,39 @@ void test_mqtt() {
     check("publish qos2", c.publish("dev/q2", "xy", 2u, 2u, false, 100u) == Status::Ok);
     check("QoS2 packets", f.tcp.tx_len() >= 2u && (f.tcp.tx()[0] & 0xF0u) == 0x30u);
 
-    // Incoming QoS2: PUBLISH не отдаётся до PUBREL.
+    // Incoming QoS2: PUBLISH не отдаётся до PUBREL; второй входящий QoS2
+    // отвергается, повтор того же id подтверждается без затирания.
     ctx.count = 0;
+    f.tcp.clear_tx();
     const uint8_t q2pub[] = {0x34, 0x0B, 0x00, 0x05, 'd','e','v','/','x',
                              0x00, 0x07, '4','2'};
     f.tcp.push(q2pub, sizeof(q2pub));
     check("incoming qos2 stored", c.poll(100u) == Status::Ok && ctx.count == 0);
+    check("incoming qos2 PUBREC", f.tcp.tx_len() == 4u && f.tcp.tx()[0] == 0x50u &&
+                                      f.tcp.tx()[2] == 0x00u && f.tcp.tx()[3] == 0x07u);
+
+    const uint8_t q2pub_b[] = {0x34, 0x0B, 0x00, 0x05, 'd','e','v','/','y',
+                               0x00, 0x08, 'X','Y'};
+    f.tcp.push(q2pub_b, sizeof(q2pub_b));
+    check("second qos2 rejected", c.poll(100u) == Status::Busy);
+    check("rejected qos2 not acked", f.tcp.tx_len() == 4u);
+
+    const uint8_t q2dup[] = {0x3C, 0x0B, 0x00, 0x05, 'd','e','v','/','x',
+                             0x00, 0x07, '4','2'};
+    f.tcp.push(q2dup, sizeof(q2dup));
+    check("duplicate qos2 re-acked", c.poll(100u) == Status::Ok && f.tcp.tx_len() == 8u);
+
+    // QoS1 между PUBLISH и PUBREL не затирает ожидающий QoS2.
+    const uint8_t q1pub[] = {0x32, 0x0A, 0x00, 0x05, 'd','e','v','/','z',
+                             0x00, 0x0C, 'C'};
+    f.tcp.push(q1pub, sizeof(q1pub));
+    check("qos1 during pending qos2", c.poll(100u) == Status::Ok && ctx.count == 1);
+
     const uint8_t q2rel[] = {0x62, 0x02, 0x00, 0x07};
     f.tcp.push(q2rel, sizeof(q2rel));
-    check("incoming qos2 released", c.poll(100u) == Status::Ok && ctx.count == 1);
+    check("incoming qos2 released",
+          c.poll(100u) == Status::Ok && ctx.count == 2 && std::strcmp(ctx.topic, "dev/x") == 0);
+    check("qos2 payload intact", ctx.len == 2u && ctx.body[0] == '4' && ctx.body[1] == '2');
 
     // QoS=3 зарезервирован: пакет отвергается до вызова callback.
     ctx.count = 0;
