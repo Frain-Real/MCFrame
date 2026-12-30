@@ -307,6 +307,15 @@ public:
     Status start(Socket&, const Endpoint&, const char* host,
                  const TlsConfig&, uint32_t) noexcept override {
         host_seen = host != nullptr;
+        Size n = 0u;
+        if (host != nullptr) {
+            while (host[n] != '\0' && n + 1u < sizeof(host_name)) {
+                host_name[n] = host[n];
+                ++n;
+            }
+        }
+        host_name[n] = '\0';
+        if (on_start != nullptr) on_start(on_start_ctx);
         active = true;
         return Status::Ok;
     }
@@ -330,21 +339,64 @@ public:
 
     bool active = false;
     bool host_seen = false;
+    void (*on_start)(void*) = nullptr;
+    void* on_start_ctx = nullptr;
+    char host_name[64]{};
     Size last_len = 0u;
     uint8_t last_byte = 0u;
 };
 
 class FakeTlsProvider final : public TlsProvider {
 public:
+    static constexpr Size kMax = 4u;
     Status create(TlsSession*& out) noexcept override {
-        if (used) return Status::NoMemory;
-        used = true;
-        out = &session;
+        for (Size i = 0u; i < kMax; ++i) {
+            if (!used[i]) {
+                used[i] = true;
+                out = &sessions[i];
+                return Status::Ok;
+            }
+        }
+        out = nullptr;
+        return Status::NoMemory;
+    }
+    void release(TlsSession* s) noexcept override {
+        for (Size i = 0u; i < kMax; ++i) {
+            if (&sessions[i] == s) {
+                used[i] = false;
+                sessions[i].close();
+                return;
+            }
+        }
+    }
+    bool any_used() const noexcept {
+        for (Size i = 0u; i < kMax; ++i) if (used[i]) return true;
+        return false;
+    }
+    FakeTlsSession sessions[kMax];
+    bool used[kMax]{};
+};
+
+class TlsBaseFactory final : public net::Factory {
+public:
+    static constexpr Size kMax = 4u;
+    Status create(net::Protocol proto, net::Socket*& out) noexcept override {
+        if (proto != net::Protocol::Tcp) return Status::NotSupported;
+        for (Size i = 0u; i < kMax; ++i) {
+            if (!sockets[i].open()) {
+                out = &sockets[i];
+                return Status::Ok;
+            }
+        }
+        out = nullptr;
+        return Status::NoMemory;
+    }
+    Status resolve(const char* host, net::Endpoint& out) noexcept override {
+        if (host == nullptr || host[0] == '\0') return Status::InvalidArg;
+        out.addr[0] = 127; out.addr[1] = 0; out.addr[2] = 0; out.addr[3] = 1;
         return Status::Ok;
     }
-    void release(TlsSession*) noexcept override { used = false; }
-    FakeTlsSession session;
-    bool used = false;
+    ScriptSocket sockets[kMax];
 };
 
 void test_tls_layer() {
@@ -369,7 +421,93 @@ void test_tls_layer() {
     check("TLS recv", s != nullptr && s->recv(buf, sizeof(buf), got, 100u) == Status::Ok &&
           got == 3u && buf[0] == 't' && buf[2] == 's');
     s->close();
-    check("TLS released", !provider.used);
+    check("TLS released", !provider.any_used());
+}
+
+void test_tls_slots_and_hosts() {
+    std::puts("TLS slots/hostnames:");
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* a = nullptr;
+        Socket* b = nullptr;
+        Socket* c = nullptr;
+        char host[32]{};
+        std::strcpy(host, "a.example");
+        check("create A", tls.create(Protocol::Tcp, a) == Status::Ok && a != nullptr);
+        check("create B while A busy", tls.create(Protocol::Tcp, b) == Status::Ok &&
+              b != nullptr && b != a);
+        check("third create rejected", tls.create(Protocol::Tcp, c) == Status::NoMemory &&
+              c == nullptr);
+        check("resolve a", tls.resolve(host, ep) == Status::Ok);
+        host[0] = 'z';
+        check("resolve b", tls.resolve("b.example", ep) == Status::Ok);
+        check("connect A", a != nullptr && a->connect(ep, 100u) == Status::Ok);
+        check("connect B", b != nullptr && b->connect(ep, 100u) == Status::Ok);
+        check("hostname A", std::strcmp(provider.sessions[0].host_name, "a.example") == 0);
+        check("hostname B", std::strcmp(provider.sessions[1].host_name, "b.example") == 0);
+        a->close();
+        b->close();
+        check("sessions released", !provider.any_used());
+        Socket* again = nullptr;
+        check("slot reusable after close", tls.create(Protocol::Tcp, again) == Status::Ok &&
+              again == a);
+        if (again != nullptr) again->close();
+    }
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* a = nullptr;
+        Socket* b = nullptr;
+        check("resolve a before create", tls.resolve("a.example", ep) == Status::Ok);
+        check("create A after resolve", tls.create(Protocol::Tcp, a) == Status::Ok && a != nullptr);
+        check("resolve b before create", tls.resolve("b.example", ep) == Status::Ok);
+        check("create B after resolve", tls.create(Protocol::Tcp, b) == Status::Ok &&
+              b != nullptr && b != a);
+        check("connect A", a != nullptr && a->connect(ep, 100u) == Status::Ok);
+        check("connect B", b != nullptr && b->connect(ep, 100u) == Status::Ok);
+        check("hostname A", std::strcmp(provider.sessions[0].host_name, "a.example") == 0);
+        check("hostname B", std::strcmp(provider.sessions[1].host_name, "b.example") == 0);
+        a->close();
+        b->close();
+    }
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* a = nullptr;
+        check("create A", tls.create(Protocol::Tcp, a) == Status::Ok && a != nullptr);
+        check("resolve A", tls.resolve("during.example", ep) == Status::Ok);
+        struct ReuseCtx {
+            TlsFactoryT<2>* tls = nullptr;
+            Socket* b = nullptr;
+            Socket* c = nullptr;
+            Status create_b = Status::NoMemory;
+            Status create_c = Status::Ok;
+        } ctx{};
+        ctx.tls = &tls;
+        provider.sessions[0].on_start = [](void* p) {
+            auto* c = static_cast<ReuseCtx*>(p);
+            c->create_b = c->tls->create(Protocol::Tcp, c->b);
+            c->create_c = c->tls->create(Protocol::Tcp, c->c);
+        };
+        provider.sessions[0].on_start_ctx = &ctx;
+        check("connect A", a->connect(ep, 100u) == Status::Ok);
+        check("connecting slot not reused", ctx.create_b == Status::Ok &&
+              ctx.b != nullptr && ctx.b != a);
+        check("third slot busy", ctx.create_c == Status::NoMemory && ctx.c == nullptr);
+        a->close();
+        if (ctx.b != nullptr) ctx.b->close();
+        check("sessions released", !provider.any_used());
+    }
 }
 
 
@@ -589,6 +727,7 @@ int main() {
     test_socket_ipv4();
     test_mqtt();
     test_tls_layer();
+    test_tls_slots_and_hosts();
     test_ca_store();
     test_listener();
     test_tcp_shell();

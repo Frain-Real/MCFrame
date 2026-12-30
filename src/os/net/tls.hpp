@@ -17,6 +17,9 @@
 
 namespace embed::net {
 
+template <Size N>
+class TlsFactoryT;
+
 struct TlsConfig {
     const uint8_t* ca = nullptr;      ///< DER/PEMM CA bundle; nullptr — системный/без проверки
     Size           ca_len = 0u;
@@ -60,17 +63,20 @@ public:
                  const TlsConfig& cfg) noexcept {
         base_ = &base;
         provider_ = &provider;
-        host_ = host;
         cfg_ = cfg;
+        set_host(host);
         tls_ = nullptr;
         raw_ = nullptr;
         connected_ = false;
+        allocated_ = true;
         return Status::Ok;
     }
 
     Status connect(const Endpoint& remote, uint32_t timeout_ms) noexcept override {
-        if (base_ == nullptr || provider_ == nullptr) return Status::Unavailable;
-        close();
+        if (base_ == nullptr || provider_ == nullptr || !allocated_) {
+            return Status::Unavailable;
+        }
+        reset_connection();
         Status st = base_->create(Protocol::Tcp, raw_);
         if (st != Status::Ok || raw_ == nullptr) return (st == Status::Ok) ? Status::NoMemory : st;
         st = raw_->connect(remote, timeout_ms);
@@ -110,6 +116,35 @@ public:
     }
 
     void close() noexcept override {
+        reset_connection();
+        allocated_ = false;
+        host_bound_ = false;
+        host_[0] = '\0';
+    }
+
+    bool open() const noexcept override { return connected_; }
+
+private:
+    template <Size N>
+    friend class TlsFactoryT;
+
+    static void copy_host(char* dst, Size cap, const char* src) noexcept {
+        Size n = 0u;
+        if (src != nullptr) {
+            while (src[n] != '\0' && n + 1u < cap) {
+                dst[n] = src[n];
+                ++n;
+            }
+        }
+        if (cap != 0u) dst[n] = '\0';
+    }
+
+    void set_host(const char* host) noexcept {
+        copy_host(host_, sizeof(host_), host);
+        host_bound_ = (host != nullptr);
+    }
+
+    void reset_connection() noexcept {
         if (tls_ != nullptr) {
             tls_->close();
             if (provider_ != nullptr) provider_->release(tls_);
@@ -122,15 +157,14 @@ public:
         connected_ = false;
     }
 
-    bool open() const noexcept override { return connected_; }
-
-private:
     Factory*     base_ = nullptr;
     TlsProvider* provider_ = nullptr;
     Socket*      raw_ = nullptr;
     TlsSession*  tls_ = nullptr;
-    const char*  host_ = nullptr;
     TlsConfig    cfg_{};
+    char         host_[128]{};
+    bool         host_bound_ = false;
+    bool         allocated_ = false;
     bool         connected_ = false;
 };
 
@@ -149,9 +183,11 @@ public:
     Status create(Protocol proto, Socket*& out) noexcept override {
         if (proto != Protocol::Tcp) return Status::NotSupported;
         for (Size i = 0u; i < N; ++i) {
-            if (!slots_[i].open()) {
-                const Status st = slots_[i].begin(*base_, *provider_, host_, cfg_);
+            if (!slots_[i].allocated_) {
+                const char* host = pending_valid_ ? pending_host_ : nullptr;
+                const Status st = slots_[i].begin(*base_, *provider_, host, cfg_);
                 if (st != Status::Ok) return st;
+                pending_valid_ = false;
                 out = &slots_[i];
                 return Status::Ok;
             }
@@ -160,8 +196,21 @@ public:
     }
 
     Status resolve(const char* host, Endpoint& out) noexcept override {
-        const Size n = copy_host(host);
-        if (n == 0u) return Status::InvalidArg;
+        if (host == nullptr || host[0] == '\0') return Status::InvalidArg;
+        bool bound = false;
+        for (Size i = 0u; i < N; ++i) {
+            TlsSocket& slot = slots_[i];
+            if (slot.allocated_ && !slot.connected_ && !slot.host_bound_) {
+                slot.set_host(host);
+                pending_valid_ = false;
+                bound = true;
+                break;
+            }
+        }
+        if (!bound) {
+            TlsSocket::copy_host(pending_host_, sizeof(pending_host_), host);
+            pending_valid_ = true;
+        }
         return base_->resolve(host, out);
     }
 
@@ -169,21 +218,11 @@ public:
     TlsProvider& provider() noexcept { return *provider_; }
 
 private:
-    Size copy_host(const char* host) noexcept {
-        if (host == nullptr) return 0u;
-        Size n = 0u;
-        while (host[n] != '\0' && n + 1u < sizeof(host_)) {
-            host_[n] = host[n];
-            ++n;
-        }
-        host_[n] = '\0';
-        return n;
-    }
-
     Factory*  base_ = nullptr;
     TlsProvider* provider_ = nullptr;
     TlsConfig cfg_{};
-    char      host_[128]{};
+    char      pending_host_[128]{};
+    bool      pending_valid_ = false;
     TlsSocket slots_[N];
 };
 
