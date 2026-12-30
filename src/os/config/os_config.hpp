@@ -1,8 +1,10 @@
 #pragma once
 
-// Ёмкости ядра (статическая RAM): переопределяются -DMCFRAME_MAX_CORES / -DMCFRAME_MAX_PRIORITIES.
+// Ёмкости ядра (статическая RAM): переопределяются -DMCFRAME_MAX_PRIORITIES.
 
-/// Максимум ядер (compile-time); планировщик берёт фактическое число у platform::ops().core_count().
+/// Максимум ядер (compile-time). SMP не поддерживается: планировщик, таймер и
+/// heap защищены только локальной критической секцией (PRIMASK), межъядерных
+/// блокировок и барьеров памяти нет, поэтому допустимо ровно одно ядро.
 #ifndef MCFRAME_MAX_CORES
 #define MCFRAME_MAX_CORES 1u
 #endif
@@ -47,8 +49,8 @@ namespace embed::config {
 
     inline constexpr uint32_t kMinStackWords = MCFRAME_MIN_STACK_WORDS;
 
-    static_assert(kMaxCores >= 1u, "MCFRAME_MAX_CORES должен быть >= 1");
-    static_assert(kMaxCores <= 16u, "MCFRAME_MAX_CORES разумно ограничить 16");
+    static_assert(kMaxCores == 1u,
+        "MCFRAME_MAX_CORES > 1 запрещён: SMP не поддерживается (планировщик, таймер и heap защищены только локальной критической секцией)");
     static_assert(kMaxPriority >= 2u, "нужно минимум 2 уровня приоритета");
     static_assert(kMaxPriority <= 32u, "маска приоритетов 32-битная");
 

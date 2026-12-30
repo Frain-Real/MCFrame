@@ -1,10 +1,15 @@
 // Межъядерные проверки на mock: IPI и удаление текущей задачи другого ядра.
+// SMP статически запрещён (MCFRAME_MAX_CORES == 1), поэтому в обычной сборке
+// тест проверяет только сам факт запрета и завершается без SMP-прогона.
 #include "os/core/memory/memory_manager.hpp"
 #include "os/core/task/sheduler.hpp"
 #include "os/iplatform.hpp"
 #include "platforms/mock/platform_core_mock.hpp"
 
 #include <cstdio>
+
+static_assert(embed::config::kMaxCores == 1u,
+              "SMP запрещён: MCFRAME_MAX_CORES должен быть равен 1");
 
 namespace {
 
@@ -227,11 +232,10 @@ void test_secondary_core_tick() {
 
 int main() {
     (void)std::puts("=== MCFrame SMP tests ===");
-    // SMP-контракт требует хотя бы двух ядер планировщика. При
-    // MCFRAME_MAX_CORES=1 (mock по умолчанию) проверять его не на чем —
-    // многорядерная ветка собирается и гоняется в CI с -DMCFRAME_MAX_CORES=2.
+    // SMP-контракт требует хотя бы двух ядер, но SMP запрещён статически:
+    // MCFRAME_MAX_CORES > 1 не компилируется (см. os_config.hpp и CMake).
     if (embed::config::kMaxCores < 2u) {
-        (void)std::printf("MCFRAME_MAX_CORES=%u: SMP-проверки пропущены (нужно >= 2)\n",
+        (void)std::printf("MCFRAME_MAX_CORES=%u: SMP запрещён, проверки пропущены\n",
                           static_cast<unsigned>(embed::config::kMaxCores));
         return 0;
     }
