@@ -137,6 +137,7 @@ def ecdsa_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
 
 
 def sign_message(image: bytes, fw_version: int) -> bytes:
+    validate_fw_version(fw_version)
     return (b"MCFRAMEO" + struct.pack("<III", len(image),
             zlib.crc32(image) & 0xFFFFFFFF, fw_version) +
             hashlib.sha256(image).digest())
@@ -404,8 +405,18 @@ class PackImage:
 PACK_MAGIC = b"MCFP"
 
 
+def validate_fw_version(fw_version: int) -> None:
+    """fw_version входит в кадры .mcfp/MOLP как uint32."""
+    if not isinstance(fw_version, int) or not 0 <= fw_version <= 0xFFFFFFFF:
+        raise ValueError(
+            f"--fw-version должен быть целым в диапазоне 0..4294967295, получено {fw_version!r}")
+
+
 def pack(image: bytes, fw_version: int, signature: bytes = b"",
          signature_kind: int = SIGN_KIND_ECDSA_P256) -> bytes:
+    validate_fw_version(fw_version)
+    if len(image) > 0xFFFFFFFF:
+        raise ValueError("образ больше 4 ГиБ и не помещается в .mcfp")
     sha = hashlib.sha256(image).digest()
     if signature:
         if len(signature) != 64:
@@ -500,6 +511,7 @@ def open_client(args: argparse.Namespace) -> MolpClient:
 
 
 def cmd_pack(args: argparse.Namespace) -> int:
+    validate_fw_version(args.fw_version)
     img = load_image(args.image)
     out = Path(args.output)
     out.write_bytes(pack(img.image, args.fw_version))
@@ -553,6 +565,7 @@ def readback_image(client: MolpClient, image: bytes) -> bytes:
 def cmd_sign(args: argparse.Namespace) -> int:
     img = load_image(args.image)
     fw = args.fw_version if args.fw_version is not None else img.fw_version
+    validate_fw_version(fw)
     priv = int.from_bytes(read_hex_key(args.key, 32), "big")
     if not (1 <= priv < _N):
         raise ValueError("непригодный приватный ключ")
@@ -566,6 +579,7 @@ def cmd_sign(args: argparse.Namespace) -> int:
 def cmd_flash(args: argparse.Namespace) -> int:
     img = load_image(args.image)
     fw = args.fw_version if args.fw_version is not None else img.fw_version
+    validate_fw_version(fw)
     fw_changed = args.fw_version is not None and args.fw_version != img.fw_version
     sig = img.signature
     if args.private_key:
@@ -658,6 +672,8 @@ def cmd_flash(args: argparse.Namespace) -> int:
 
 def cmd_verify(args: argparse.Namespace) -> int:
     img = load_image(args.image)
+    if args.fw_version is not None:
+        validate_fw_version(args.fw_version)
     if args.public_key:
         pub = read_hex_key(args.public_key, 64)
         if not img.signature:
@@ -702,10 +718,21 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="MCFrame MOLP v1 flasher")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    def fw_version_arg(text: str) -> int:
+        try:
+            value = int(text, 10)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                "ожидается целое число в диапазоне 0..4294967295") from exc
+        if not 0 <= value <= 0xFFFFFFFF:
+            raise argparse.ArgumentTypeError(
+                "ожидается целое число в диапазоне 0..4294967295")
+        return value
+
     p = sub.add_parser("pack")
     p.add_argument("image")
     p.add_argument("-o", "--output", required=True)
-    p.add_argument("--fw-version", type=int, default=0)
+    p.add_argument("--fw-version", type=fw_version_arg, default=0)
     p.set_defaults(func=cmd_pack)
 
     def io_args(sp: argparse.ArgumentParser) -> None:
@@ -722,12 +749,12 @@ def main() -> int:
     p.add_argument("image")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--key", required=True, help="приватный ключ P-256 (hex или 32 байта)")
-    p.add_argument("--fw-version", type=int, default=None)
+    p.add_argument("--fw-version", type=fw_version_arg, default=None)
     p.set_defaults(func=cmd_sign)
 
     p = sub.add_parser("flash")
     io_args(p)
-    p.add_argument("--fw-version", type=int)
+    p.add_argument("--fw-version", type=fw_version_arg)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--verify", action="store_true")
     p.add_argument("--readback", action="store_true", help="прочитать слот обратно и сверить с файлом")
@@ -746,7 +773,7 @@ def main() -> int:
     p.add_argument("--public-key", help="проверить подпись локально этим ключом")
     p.add_argument("--slot", type=int, choices=(0, 1), default=0,
                    help="слот для проверки на устройстве (0 или 1)")
-    p.add_argument("--fw-version", type=int, default=None,
+    p.add_argument("--fw-version", type=fw_version_arg, default=None,
                    help="версия для локальной проверки подписи (по умолчанию из .mcfp)")
     p.set_defaults(func=cmd_verify)
 
@@ -765,7 +792,7 @@ def main() -> int:
     args = ap.parse_args()
     try:
         return int(args.func(args))
-    except (RuntimeError, TimeoutError, ValueError) as exc:
+    except (RuntimeError, TimeoutError, ValueError, OSError, struct.error) as exc:
         print(f"mcflash: {exc}", file=sys.stderr)
         return 2
 
