@@ -261,6 +261,7 @@ const Ops kOps{
     &arch::armv7m::critical_exit,
     &platform_core_count,
     &platform_current_core,
+    nullptr,
     &arch::armv7m::start_first_task,
     &arch::armv7m::trigger_context_switch,
     &arch::armv7m::save_context,

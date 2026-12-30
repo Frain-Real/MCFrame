@@ -313,6 +313,12 @@ struct Ops {    // ---- Критическая секция --------------------
     uint32_t (*core_count)() OS_PLATFORM_FN;
     uint32_t (*current_core)() OS_PLATFORM_FN;
 
+    // Межъядерное прерывание: заставить ядро core немедленно перепланировать
+    // задачи (на Cortex-M — выставить PendSV на целевом ядре). Нужно при
+    // core_count() > 1; одноядерная платформа вправе оставить nullptr.
+    // Возвращает false, если ядро вне диапазона или IPI не доставлено.
+    bool (*send_ipi)(uint32_t core) OS_PLATFORM_FN;
+
     // ---- Контекст задач -----------------------------------------------------
     void      (*start_first_task)(uint32_t* sp) OS_PLATFORM_FN;
     void      (*trigger_context_switch)() OS_PLATFORM_FN;

@@ -18,7 +18,6 @@
 #include "os/core/task/sheduler.hpp"
 #include "os/fault/fault.hpp"
 #include "arch/armv7m/frame.hpp"
-#include "platforms/stm32/fault_frame.hpp"
 
 #include <cstdio>
 
@@ -138,13 +137,13 @@ void test_fault_record() {
 void test_fault_frame_decode() {
     (void)std::puts("fault frame decode:");
 
-    using embed::stm32::decode_fault_frame;
+    using embed::arch::armv7m::decode_exception_frame;
 
     // Базовый кадр: R0..xPSR. Значения уникальны, чтобы перепутать слова
     // было заметно (раньше PC всегда читался из frame[6]).
     uint32_t basic[8];
     for (uint32_t i = 0u; i < 8u; ++i) basic[i] = 0x1000u + i;
-    const auto b = decode_fault_frame(basic, 0xFFFFFFF9u);
+    const auto b = decode_exception_frame(basic, 0xFFFFFFF9u);
     check("базовый кадр: не расширен", !b.extended);
     check_eq<unsigned>("базовый кадр: 8 слов", b.words, 8u);
     check_eq<unsigned long long>("базовый кадр: PC = frame[6]", b.pc, 0x1006ull);
@@ -158,7 +157,7 @@ void test_fault_frame_decode() {
     // 0xFFFFFFED — исключение из задачи с активным FPU-контекстом.
     uint32_t fpu[26];
     for (uint32_t i = 0u; i < 26u; ++i) fpu[i] = 0x2000u + i;
-    const auto f = decode_fault_frame(fpu, 0xFFFFFFEDu);
+    const auto f = decode_exception_frame(fpu, 0xFFFFFFEDu);
     check("FPU-кадр: расширен", f.extended);
     check_eq<unsigned>("FPU-кадр: 26 слов", f.words, 26u);
     check_eq<unsigned long long>("FPU-кадр: PC = frame[24]", f.pc, 0x2018ull);
@@ -181,7 +180,7 @@ void test_fault_frame_decode() {
     check("build_task_frame вернул SP", sp != nullptr);
     if (sp != nullptr) {
         uint32_t* hw_frame = sp + 24u;   // R4–R11 (8) + S16–S31 (16)
-        const auto d = decode_fault_frame(hw_frame, 0xFFFFFFEDu);
+        const auto d = decode_exception_frame(hw_frame, 0xFFFFFFEDu);
         check("FPU-раскладка: PC указывает на тело задачи",
               d.pc == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fn)));
         check("FPU-раскладка: LR указывает на task_exit_loop",

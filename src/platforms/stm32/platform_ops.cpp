@@ -14,9 +14,9 @@
 #include "watchdog_stm32.hpp"                // сторожевой таймер (IWDG), причина сброса
 #include "boot_stm32.hpp"                    // переход к образу прошивки (загрузчик)
 #include "flash_stm32.hpp"                   // встроенная Flash: слот OTA и записи
-#include "fault_frame.hpp"                   // раскладка фрейма исключения (в т.ч. FPU)
 #include "../../os/fault/fault.hpp"         // запись об аварии и отчёт
 #include "../../arch/armv7m/arch.hpp"       // общий контекст ARMv7-M
+#include "../../arch/armv7m/frame.hpp"       // разбор фрейма исключения (в т.ч. FPU)
 
 #include "stm32f10x.h"
 #include "core_cm3.h"
@@ -195,8 +195,8 @@ extern "C" __attribute__((used)) void fault_c(uint32_t* frame,
     // В FPU-сборке аппаратура кладёт S0–S15/FPSCR перед базовым кадром:
     // PC и LR тогда лежат не в frame[6]/frame[5]. EXC_RETURN сообщает
     // раскладку, поэтому разбираем кадр по нему (стек уже выбран asm).
-    const embed::stm32::FaultFrame ff =
-        embed::stm32::decode_fault_frame(frame, exc_return);
+    const embed::arch::armv7m::ExceptionFrame ff =
+        embed::arch::armv7m::decode_exception_frame(frame, exc_return);
 
     embed::fault::Info info{};
     info.kind = static_cast<embed::fault::Kind>(kind + 1u);
@@ -398,6 +398,7 @@ static const Ops kOps{
     /* critical_exit         */ &platform_critical_exit,
     /* core_count            */ &platform_core_count,
     /* current_core          */ &platform_current_core,
+    /* send_ipi              */ nullptr,
     /* start_first_task      */ &platform_start_first_task,
     /* trigger_context_switch*/ &platform_trigger_context_switch,
     /* save_context          */ &platform_save_context,
