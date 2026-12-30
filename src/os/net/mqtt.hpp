@@ -240,6 +240,8 @@ public:
         const Status st = read_packet(timeout_ms);
         if (st != Status::Ok) {
             if (st == Status::Timeout) {
+                // Посреди пакета таймаут уже закрыл поток — переподключение назначено.
+                if (!connected_) return Status::Timeout;
                 if (keepalive_expired()) {
                     close();
                     schedule_reconnect();
@@ -361,6 +363,16 @@ private:
         next_reconnect_ms_ = now_ms() + cfg_.reconnect_backoff_ms;
     }
 
+    /// Посреди пакета поток уже не восстановить: помечаем соединение грязным,
+    /// закрываем сокет и назначаем переподключение.
+    Status fail_stream(Status st) noexcept {
+        rx_type_ = 0u;
+        rx_len_ = 0u;
+        close();
+        schedule_reconnect();
+        return st;
+    }
+
     Status send_all(const void* data, Size len) noexcept {
         if (sock_ == nullptr) return Status::Unavailable;
         const auto* p = static_cast<const uint8_t*>(data);
@@ -407,18 +419,22 @@ private:
         if (sock_ == nullptr) return Status::Unavailable;
         uint8_t hdr = 0u;
         Status st = recv_exact(&hdr, 1u, timeout_ms);
-        if (st != Status::Ok) return st;
+        if (st != Status::Ok) {
+            // Ни одного байта пакета ещё не прочитано — граница потока цела.
+            if (st == Status::Timeout || st == Status::Busy) return st;
+            return fail_stream(st);
+        }
         rx_type_ = hdr;
 
         Size rem = 0u, mult = 1u;
         for (uint8_t i = 0u; i < 4u; ++i) {
             uint8_t b = 0u;
             st = recv_exact(&b, 1u, timeout_ms);
-            if (st != Status::Ok) return st;
+            if (st != Status::Ok) return fail_stream(st);
             rem += static_cast<Size>(b & 0x7Fu) * mult;
             if ((b & 0x80u) == 0u) break;
             mult *= 128u;
-            if (i == 3u) return Status::Corruption;
+            if (i == 3u) return fail_stream(Status::Corruption);
         }
         if (rem > Capacity) {
             // Пакет не влезает в rx_: тело вычитываем целиком, чтобы не сбить
@@ -431,13 +447,11 @@ private:
                 return Status::NoMemory;
             }
             // Тело дочитать не удалось — поток разсинхронизирован, закрываем соединение.
-            close();
-            schedule_reconnect();
-            return ds;
+            return fail_stream(ds);
         }
         if (rem > 0u) {
             st = recv_exact(rx_, rem, timeout_ms);
-            if (st != Status::Ok) return st;
+            if (st != Status::Ok) return fail_stream(st);
         }
         rx_len_ = rem;
         last_rx_ms_ = now_ms();

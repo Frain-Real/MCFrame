@@ -420,6 +420,27 @@ void test_mqtt() {
     check("stream aligned after oversized packet",
           c.poll(100u) == Status::Ok && c.connected());
 
+    // Таймаут до первого байта пакета — не ошибка потока; посреди пакета —
+    // поток грязный, соединение закрывается, следующий poll переподключается.
+    check("clean timeout keeps connection",
+          c.poll(10u) == Status::Timeout && c.connected());
+    const uint8_t partial_hdr[] = {0x30};
+    f.tcp.push(partial_hdr, sizeof(partial_hdr));
+    check("timeout mid-header closes stream",
+          c.poll(100u) == Status::Timeout && !c.connected());
+    f.tcp.clear_tx();
+    f.tcp.push(connack, sizeof(connack));
+    check("reconnect after partial header",
+          c.reconnect(100u) == Status::Ok && c.connected());
+    const uint8_t partial_body[] = {0x30, 0x05, 'a', 'b'};
+    f.tcp.push(partial_body, sizeof(partial_body));
+    check("timeout mid-body closes stream",
+          c.poll(100u) == Status::Timeout && !c.connected());
+    f.tcp.clear_tx();
+    f.tcp.push(connack, sizeof(connack));
+    check("reconnect after partial body",
+          c.reconnect(100u) == Status::Ok && c.connected());
+
     // LWT: будет в CONNECT и не потеряется.
     MockFactory f2;
     mqtt::Client<512> c2;
