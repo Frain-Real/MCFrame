@@ -208,17 +208,6 @@ bool rtc_config_end() noexcept {
 
 #if MCFRAME_STM32_DEEP_SLEEP
 
-uint32_t rtc_counter() noexcept {
-    // Два чтения подряд: CNTH/CNTL читаются не одновременно, поэтому пара
-    // значений может «разъехаться» на секунду. Если старшее слово изменилось —
-    // перечитываем младшее.
-    const uint32_t h1 = RTC->CNTH;
-    const uint32_t l  = RTC->CNTL;
-    const uint32_t h2 = RTC->CNTH;
-    if (h1 != h2) return (h2 << 16) | RTC->CNTL;
-    return (h1 << 16) | l;
-}
-
 /// Момент времени RTC с учётом фазы прескалера.
 struct RtcMoment {
     uint32_t seconds;
@@ -247,13 +236,6 @@ bool rtc_read_moment(RtcMoment& out) noexcept {
         return true;
     }
     return false;
-}
-
-bool rtc_write_counter(uint32_t value) noexcept {
-    if (!rtc_config_begin()) return false;
-    RTC->CNTH = value >> 16;
-    RTC->CNTL = value & 0xFFFFu;
-    return rtc_config_end();
 }
 
 bool rtc_set_alarm(uint32_t counter_value) noexcept {
