@@ -112,20 +112,6 @@ uint64_t now_ms() noexcept {
     return config::OsTimer::TimeAvailable() ? config::OsTimer::NowMs() : 0u;
 }
 
-/// Ранг состояния слота для выбора кандидата.
-///
-/// Активированный слот — это ЯВНАЯ просьба хоста загрузить именно его, поэтому
-/// он важнее всего. Дальше — подтверждённый (Running: он уже доказывал, что
-/// работает) и проверенный (Verified). Всё остальное грузить нечего.
-[[maybe_unused]] int state_rank(ota::proto::State st) noexcept {
-    switch (st) {
-        case ota::proto::State::Activated: return 3;
-        case ota::proto::State::Running:   return 2;
-        case ota::proto::State::Verified:  return 1;
-        default:                           return 0;
-    }
-}
-
 } // namespace
 
 // ───────────────────────── Проверка подписи сборки ──────────────────────────
