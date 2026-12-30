@@ -447,8 +447,11 @@ private:
                         uint32_t& out_crc) noexcept;
     Status read_slot_record(uint8_t slot, SlotRecord& out) noexcept;
     /// Посчитать CRC32 (и SHA-256) по префиксу образа, лежащего в слоте.
-    Status verify_prefix(uint8_t slot, uint32_t len, uint32_t expect_crc,
-                         proto::HashKind kind, const uint8_t sha_expected[32],
+    /// image_size нужен, чтобы сверять SHA-256 с полным дайджестом только
+    /// тогда, когда префикс уже покрывает весь образ.
+    Status verify_prefix(uint8_t slot, uint32_t len, uint32_t image_size,
+                         uint32_t expect_crc, proto::HashKind kind,
+                         const uint8_t sha_expected[32],
                          uint32_t& out_crc) noexcept;
     Status write_slot_record(const SlotRecord& rec) noexcept;
     SlotRecord build_record(uint8_t slot, proto::State state) const noexcept;

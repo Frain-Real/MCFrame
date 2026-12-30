@@ -825,6 +825,49 @@ void test_resume_after_power_loss() {
           g_storage.read(kSlotBOffset + kSize - 128u, back, sizeof back) == Status::Ok);
     check("конец совпал", std::memcmp(back, g_image + kSize - 128u, sizeof back) == 0);
 
+    // ── SHA-256: продолжение недоскачанного образа ──
+    reset_world(wire);
+    check("init", S().init(make_config(&wire)) == Status::Ok);
+    const uint32_t sha_crc = image_crc(kSize);
+    uint8_t sha[32]{};
+    image_sha(kSize, sha);
+    {
+        Host host_sha(wire);
+        (void)host_sha.info();
+        proto::Start hs{};
+        hs.image_size = kSize;
+        hs.image_crc32 = sha_crc;
+        hs.fw_version = 3u;
+        hs.hash_kind = static_cast<uint8_t>(proto::HashKind::Sha256);
+        std::memcpy(hs.sha256, sha, 32u);
+        check("START с SHA-256", host_sha.start(hs));
+        const uint32_t sent_sha = host_sha.send_image(kSize, 124u, 1024u);
+        check("передана часть SHA-256 образа", sent_sha >= 1024u);
+        power_cycle();
+        check("init после сбоя (SHA-256)", S().init(make_config(&wire)) == Status::Ok);
+        Host host_sha2(wire);
+        (void)host_sha2.info();
+        proto::Start rs = hs;
+        rs.flags = proto::kStartResume;
+        rs.resume_offset = sent_sha;
+        check("START + Resume (SHA-256)", host_sha2.start(rs));
+        check("Resume с SHA-256 -> ACK, а не отказ",
+              host_sha2.last_is_ack() &&
+              host_sha2.response().next_offset > 0u);
+        const uint32_t resume_from = host_sha2.response().next_offset;
+        check("продолжение SHA-256 рядом с отправленным",
+              resume_from <= sent_sha &&
+              resume_from + cfg::kResumeSlack >= sent_sha);
+        const uint32_t more_sha =
+            host_sha2.send_image(kSize, 124u, 0u, resume_from);
+        check_eq<uint32_t>("SHA-256 передан до конца", more_sha, kSize);
+        check("END с SHA-256", host_sha2.end(kSize, sha_crc, sha));
+        check("END -> ACK после SHA-256 продолжения", host_sha2.last_is_ack());
+        check_eq<uint32_t>("состояние VERIFIED (SHA-256 resume)",
+                           host_sha2.response().state,
+                           static_cast<uint8_t>(proto::State::Verified));
+    }
+
     // ── Испорченный префикс: продолжать нельзя ──
     reset_world(wire);
     check("init", S().init(make_config(&wire)) == Status::Ok);

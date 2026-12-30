@@ -1313,7 +1313,8 @@ Status Service::resume_session(const proto::Start& s, proto::Response& r) noexce
     uint32_t read_crc = 0u;
 
     if (need_read && prefix > 0u) {
-        const Status vst = verify_prefix(target, prefix, rec.crc_at_stored,
+        const Status vst = verify_prefix(target, prefix, s.image_size,
+                                        rec.crc_at_stored,
                                         static_cast<proto::HashKind>(rec.hash_kind),
                                         rec.sha256, read_crc);
         if (vst != Status::Ok) {
@@ -1546,8 +1547,9 @@ Status Service::slot_record(uint8_t slot, SlotRecord& out) noexcept {
 ///   * SHA-256 — состояние НЕ выводится из дайджеста, поэтому хеш тоже
 ///     считается по префиксу заново; для сверки берётся копия состояния
 ///     (finalize() обнуляет объект, и после него продолжать было бы нельзя).
-Status Service::verify_prefix(uint8_t slot, uint32_t len, uint32_t expect_crc,
-                              proto::HashKind kind, const uint8_t sha_expected[32],
+Status Service::verify_prefix(uint8_t slot, uint32_t len, uint32_t image_size,
+                              uint32_t expect_crc, proto::HashKind kind,
+                              const uint8_t sha_expected[32],
                               uint32_t& out_crc) noexcept {
     uint32_t crc = proto::image_crc_begin();
     sha_.reset();
@@ -1570,10 +1572,16 @@ Status Service::verify_prefix(uint8_t slot, uint32_t len, uint32_t expect_crc,
     out_crc = proto::image_crc_finish(crc);
     if (out_crc != expect_crc) return Status::Corruption;
 
-    if (kind == proto::HashKind::Sha256 && sha_expected != nullptr) {
+    // SHA-256 сверяем с полным дайджестом только когда префикс — это уже
+    // весь образ. Для недоскачанной части дайджест полного образа не равен
+    // дайджесту префикса (раньше это ломало любое продолжение с SHA-256);
+    // здесь важно восстановить состояние хеша по префиксу, а окончательная
+    // сверка произойдёт на END по полному образу.
+    if (kind == proto::HashKind::Sha256 && sha_expected != nullptr &&
+        len == image_size) {
         // Копия состояния: finalize() возвращает объект в исходное состояние,
-        // а нам нужно и сверить дайджест префикса, и продолжить считать хеш
-        // всего образа с этого места.
+        // а нам нужно и сверить дайджест, и продолжить считать хеш всего
+        // образа с этого места.
         crypto::Sha2<crypto::Sha2Variant::Sha256> probe = sha_;
         uint8_t digest[32]{};
         probe.finalize(digest);
