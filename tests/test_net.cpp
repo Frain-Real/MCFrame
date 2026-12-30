@@ -980,7 +980,15 @@ void test_tcp_shell_limits() {
         f.tcp.push(token, sizeof(token) - 1u);
         server.poll();
         check("dangerous allow auth", server.authenticated());
-        const uint8_t boom[] = "boom\n";
+        const uint8_t refused[] = "boom\n";
+        f.tcp.push(refused, sizeof(refused) - 1u);
+        server.poll();
+        check("dangerous without --yes refused",
+              g_danger_runs == 0 &&
+              contains(f.tcp.tx(), f.tcp.tx_len(), "requires --yes"));
+
+        f.tcp.clear_tx();
+        const uint8_t boom[] = "boom --yes\n";
         f.tcp.push(boom, sizeof(boom) - 1u);
         server.poll();
         check("explicit allow_dangerous runs command", g_danger_runs == 1);

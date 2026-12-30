@@ -415,6 +415,20 @@ void Console::execute(const char* text) noexcept {
         write("\n");
         return;
     }
+    if ((cmd->flags & kCommandDangerous) != 0u &&
+        !has_confirmation_flag(args)) {
+        write("dangerous command requires --yes: ");
+        char tmp[Console::kLineMax];
+        Size n = 0u;
+        while (name[n] != '\0' && n + 1u < sizeof(tmp)) {
+            tmp[n] = name[n];
+            ++n;
+        }
+        tmp[n] = '\0';
+        write(tmp);
+        write(" --yes\n");
+        return;
+    }
     if (cmd->run != nullptr) cmd->run(*this, args);
 }
 
@@ -480,6 +494,9 @@ void Console::help() noexcept {
             if (table[i].help != nullptr) {
                 write(" - ");
                 write(table[i].help);
+            }
+            if ((table[i].flags & kCommandDangerous) != 0u) {
+                write(" [requires --yes]");
             }
             write("\n");
         }

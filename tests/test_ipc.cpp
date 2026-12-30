@@ -484,6 +484,26 @@ void test_optional_shell_commands() {
     check("ota добавлена", sh.command_count() >= 8u);
     sh.execute("ota");
     check("ota без init сообщает об этом", contains(out.buf, "not initialized"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ota activate 1");
+    check("ota activate без --yes", contains(out.buf, "requires --yes"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ota activate 1 --yes");
+    check("ota activate --yes без init", contains(out.buf, "not initialized"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ota activate 2 --yes");
+    check("ota activate неверный слот", contains(out.buf, "usage: ota activate"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ota rollback");
+    check("ota rollback без --yes", contains(out.buf, "requires --yes"));
 }
 
 void test_shell_line_endings() {
@@ -551,6 +571,56 @@ void test_shell_line_endings() {
 
 void feed_text(embed::shell::Console& sh, const char* text) {
     while (*text != '\0') sh.feed(*text++);
+}
+
+unsigned g_danger_runs = 0u;
+
+void cmd_danger_test(embed::shell::Console& c, const char*) noexcept {
+    ++g_danger_runs;
+    c.write("danger-ran\n");
+}
+
+void test_dangerous_confirmation() {
+    (void)std::puts("dangerous commands require --yes:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+    static const embed::shell::Command cmds[] = {
+        {"boom", "test dangerous command", &cmd_danger_test,
+         embed::shell::kCommandDangerous},
+    };
+    check("boom добавлена", sh.add(cmds, 1u));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("boom");
+    check("без --yes отказ", contains(out.buf, "requires --yes"));
+    check("без --yes не исполнена", g_danger_runs == 0u &&
+          !contains(out.buf, "danger-ran"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("boom --yesx");
+    check("похожий флаг не подтверждает", g_danger_runs == 0u &&
+          contains(out.buf, "requires --yes"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("boom --yes");
+    check("--yes исполняет", g_danger_runs == 1u &&
+          contains(out.buf, "danger-ran"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("reboot");
+    check("reboot без --yes отказ", contains(out.buf, "requires --yes") &&
+          !contains(out.buf, "rebooting"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.help();
+    check("help помечает --yes", contains(out.buf, "[requires --yes]"));
 }
 
 void test_shell_line_editor() {
@@ -704,6 +774,7 @@ int main() {
     test_optional_shell_commands();
     test_shell_line_endings();
     test_shell_line_editor();
+    test_dangerous_confirmation();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {

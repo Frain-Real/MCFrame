@@ -28,6 +28,8 @@
 #include "os/config/time_config.hpp"
 #include "os/crypto/sha2.hpp"
 #include "os/power/power.hpp"
+#include "os/shell/shell.hpp"
+#include "os/shell/shell_ota.hpp"
 #include "os/watchdog/watchdog.hpp"
 
 #include "flash_mock.hpp"     // модель Flash/внешней памяти mock-платформы
@@ -1873,6 +1875,74 @@ struct Scene {
     void (*run)();
 };
 
+struct ShellOut {
+    char buf[1024]{};
+    Size len = 0u;
+};
+
+void shell_out(void* ctx, const char* text) noexcept {
+    auto* out = static_cast<ShellOut*>(ctx);
+    const Size n = std::strlen(text);
+    for (Size i = 0u; i < n && out->len + 1u < sizeof(out->buf); ++i) {
+        out->buf[out->len++] = text[i];
+    }
+    out->buf[out->len] = '\0';
+}
+
+bool shell_contains(const char* hay, const char* needle) {
+    return hay != nullptr && needle != nullptr &&
+           std::strstr(hay, needle) != nullptr;
+}
+
+void test_shell_ota_switch() {
+    (void)std::puts("shell: переключение образа OTA:");
+
+    MemoryWire& wire = g_wire;
+    reset_world(wire);
+    check("init", S().init(make_config(&wire, /*active_slot*/ 0u)) == Status::Ok);
+
+    constexpr uint32_t kSize = 1024u;
+    make_image(kSize, 9u);
+    const uint32_t crc = image_crc(kSize);
+
+    Host host(wire);
+    (void)host.info();
+    proto::Start s{};
+    s.image_size = kSize;
+    s.image_crc32 = crc;
+    s.fw_version = 3u;
+    s.slot = 1u;
+    check("START в слот 1", host.start(s));
+    (void)host.send_image(kSize, 124u);
+    check("END", host.end(kSize, crc, nullptr));
+
+    ShellOut out;
+    embed::shell::Console c;
+    c.init(&shell_out, &out);
+    embed::shell::add_ota_commands(c);
+
+    c.execute("ota activate 1");
+    check("shell: без --yes отказ", shell_contains(out.buf, "requires --yes"));
+    SlotRecord rec{};
+    (void)S().slot_record(1u, rec);
+    check("shell: слот не активирован",
+          rec.state != static_cast<uint8_t>(proto::State::Activated));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    c.execute("ota activate 1 --yes");
+    check("shell: активирован", shell_contains(out.buf, "activated; reboot to apply"));
+    (void)S().slot_record(1u, rec);
+    check_eq<uint32_t>("shell: состояние ACTIVATED",
+                       rec.state, static_cast<uint8_t>(proto::State::Activated));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    c.execute("ota activate 0 --yes");
+    check("shell: пустой слот -> понятная ошибка",
+          shell_contains(out.buf, "no image record"));
+}
+
 const Scene kScenes[] = {
     {"info",      &test_info_and_layout},
     {"happy",     &test_happy_path},
@@ -1881,6 +1951,7 @@ const Scene kScenes[] = {
     {"resume",    &test_resume_after_power_loss},
     {"hash",      &test_hash_signature_policy},
     {"boot",      &test_activation_and_rollback},
+    {"shell",     &test_shell_ota_switch},
     {"policy",    &test_policy},
     {"noline",    &test_no_transport},
     {"uart",      &test_uart_transport},
