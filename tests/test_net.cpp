@@ -1834,6 +1834,59 @@ void test_dhcp() {
     lease = DhcpLease{};
     check("DHCP NAK rejected",
           client.acquire(f.udp, mac, lease, 100u) == Status::Aborted);
+
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1;
+    tc.max_tick_ms = 1000;
+    tc.default_tick_ms = 1;
+    check("DHCP timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("DHCP timer start", config::OsTimer::Start() == Status::Ok);
+
+    fresh();
+    f.udp.recv_advance = true;
+    int discover_sends = 0;
+    int request_sends = 0;
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        const uint8_t msg = dhcp_option_type(req, n);
+        uint8_t resp[340]{};
+        if (msg == 1u) {
+            ++discover_sends;
+            if (discover_sends >= 2) {
+                const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                                 ip, server, mac, true, 0u);
+                s.push(resp, rn);
+            }
+        } else if (msg == 3u) {
+            ++request_sends;
+            if (request_sends >= 2) {
+                const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                                 ip, server, mac, true, 0u);
+                s.push(resp, rn);
+            }
+        }
+    });
+    lease = DhcpLease{};
+    check("DHCP retransmits DISCOVER and REQUEST",
+          client.acquire(f.udp, mac, lease, 1200u) == Status::Ok &&
+          discover_sends == 2 && request_sends == 2 && lease.ip[3] == 7u);
+
+    fresh();
+    f.udp.recv_advance = true;
+    int renew_sends = 0;
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        ++renew_sends;
+        uint8_t resp[340]{};
+        if (renew_sends >= 2) {
+            const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                             ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        }
+    });
+    DhcpLease old = lease;
+    check("DHCP retransmits renew",
+          client.renew(f.udp, mac, old, 1200u) == Status::Ok &&
+          renew_sends == 2);
+    check("DHCP timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 void put_u32(uint8_t* p, uint32_t v) noexcept {
