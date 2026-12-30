@@ -229,6 +229,12 @@ if(NOT DEFINED MCFRAME_FAULT_REPORT)
 endif()
 message(STATUS "MCFrame: отчёт об аварии=${MCFRAME_FAULT_REPORT}")
 
+# Полный дамп регистров в отчёте об аварии (fault.cpp читает
+# MCFRAME_FAULT_VERBOSE). По умолчанию выключен: печать занимает Flash.
+option(MCFRAME_FAULT_VERBOSE
+    "Полный дамп регистров в отчёте об аварии (MCFRAME_FAULT_VERBOSE=1)" OFF)
+message(STATUS "MCFrame: подробный отчёт об аварии=${MCFRAME_FAULT_VERBOSE}")
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "" FORCE)
 endif()
