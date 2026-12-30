@@ -169,6 +169,21 @@ void test_mqtt() {
     f.tcp.push(suback, sizeof(suback));
     check("subscribe", c.subscribe("dev/#") == Status::Ok);
 
+    // SUBACK: чужой packet id и код возврата не принимаются за успех.
+    const uint8_t suback_bad_id[] = {0x90, 0x03, 0x00, 0x7F, 0x00};
+    f.tcp.push(suback_bad_id, sizeof(suback_bad_id));
+    check("SUBACK wrong id rejected", c.subscribe("dev/#", 0u, 100u) == Status::Timeout);
+
+    const uint8_t suback_fail[] = {0x90, 0x03, 0x00, 0x03, 0x80};
+    f.tcp.push(suback_fail, sizeof(suback_fail));
+    check("SUBACK failure code rejected",
+          c.subscribe("dev/#", 0u, 100u) == Status::PermissionDenied);
+
+    const uint8_t suback_bad_code[] = {0x90, 0x03, 0x00, 0x04, 0x03};
+    f.tcp.push(suback_bad_code, sizeof(suback_bad_code));
+    check("SUBACK invalid code rejected",
+          c.subscribe("dev/#", 0u, 100u) == Status::Corruption);
+
     struct Ctx { int count; char topic[32]; char body[16]; Size len; } ctx{};
     c.set_callback([](void* p, const mqtt::Message& m) {
         auto* x = static_cast<Ctx*>(p);

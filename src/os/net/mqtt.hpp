@@ -461,8 +461,17 @@ private:
                 continue;
             }
             if (type != want_type) continue;
-            if (want_type == 9u) return Status::Ok;      // SUBACK
             if (want_type == 13u) return Status::Ok;     // PINGRESP
+            if (want_type == 9u) {                       // SUBACK
+                if (rx_len_ < 3u) return Status::Corruption;
+                const uint16_t got = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(rx_[0]) << 8) | rx_[1]);
+                if (got != id) continue;
+                const uint8_t code = rx_[2];
+                if (code == 0x80u) return Status::PermissionDenied;
+                if (code > 2u) return Status::Corruption;
+                return Status::Ok;
+            }
             if (rx_len_ < 2u) return Status::Corruption;
             const uint16_t got = static_cast<uint16_t>((static_cast<uint16_t>(rx_[0]) << 8) |
                                                        rx_[1]);
