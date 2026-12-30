@@ -793,6 +793,33 @@ void test_signature_policy() {
     check("signed без верификатора отвергнут",
           L().init(signed_cfg) == Status::InvalidArg);
 
+    // F1/G4 (REQUIRE_SIGNATURE=1, VERIFY_SIGNATURE=0): ECDSA в загрузчике
+    // отсутствует, подписанная политика опирается на маркер kRecFlagSignOk,
+    // выставленный OTA-приёмником после проверки подписи. Моделируем это
+    // маркерной политикой — верификатор не задан, init обязан принять.
+    Config marker_cfg = base;
+    marker_cfg.require_signature = true;
+    marker_cfg.marker_only_signature = true;
+    marker_cfg.allow_unrecorded_image = false;
+    reset_world(marker_cfg);
+    check("signed marker-only без верификатора принят",
+          L().init(marker_cfg) == Status::Ok);
+    const uint32_t crc_marker = place_image(0u, 27u);
+    put_record(0u, ota::proto::State::Verified, crc_marker);
+    Decision md{};
+    check("marker-only: неподписанный образ отвергнут",
+          L().evaluate(md) == Status::Ok && md.action == Action::Stay &&
+          md.reason == Reason::UnsignedImage);
+    ota::SlotRecord marker_rec{};
+    check("marker-only: метка читается", g_store.load(0u, marker_rec) == Status::Ok);
+    marker_rec.state = static_cast<uint8_t>(ota::proto::State::Verified);
+    marker_rec.flags = ota::kRecFlagCrcOk | ota::kRecFlagSignOk;
+    check("marker-only: метка с маркером записана",
+          g_store.store(0u, marker_rec) == Status::Ok);
+    check("marker-only: reinit", L().init(marker_cfg) == Status::Ok);
+    check("marker-only: образ с маркером грузится",
+          L().evaluate(md) == Status::Ok && md.can_load() && md.slot == 0u);
+
     signed_cfg.verify_signature = &verify_image_signature;
     reset_world(signed_cfg);
     check("signed с встроенным верификатором принят",

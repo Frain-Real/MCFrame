@@ -127,9 +127,16 @@ Status Loader::init(const Config& cfg) noexcept {
     if (cfg.storage == nullptr) return Status::InvalidArg;
     if (!cfg.layout.valid()) return Status::InvalidArg;
     if (platform::ops().boot == nullptr) return Status::NotSupported;
-    // Политика signed без верификатора обязана отказывать на init: иначе
-    // загрузчик принял бы неподписанный образ «по умолчанию».
-    if (cfg.require_signature && cfg.verify_signature == nullptr) return Status::InvalidArg;
+    // Политика signed без верификатора: на F4/mock это ошибка конфигурации,
+    // иначе загрузчик принял бы неподписанный образ «по умолчанию». На
+    // платформах без ECDSA в загрузчике (STM32F1/G4, VERIFY_SIGNATURE=0)
+    // подписанная политика опирается на маркер kRecFlagSignOk, который
+    // выставляет OTA-приёмник после проверки подписи (см. marker_only_signature).
+    if (cfg.require_signature && cfg.verify_signature == nullptr) {
+#if MCFRAME_BOOT_VERIFY_SIGNATURE
+        if (!cfg.marker_only_signature) return Status::InvalidArg;
+#endif
+    }
 
     cfg_ = cfg;
 
@@ -360,8 +367,9 @@ Status Loader::evaluate(Decision& out) noexcept {
     }
 
 #if MCFRAME_BOOT_VERIFY_SIGNATURE
-    // Флаг kRecFlagSignOk — не доказательство: перепроверяем подпись сами.
-    if (cfg_.require_signature) {
+    // Флаг kRecFlagSignOk — не доказательство: перепроверяем подпись сами,
+    // кроме явно заданной маркерной политики F1/G4 (ECDSA там нет).
+    if (cfg_.require_signature && !cfg_.marker_only_signature) {
         bool sig_ok = (rec.hash_kind == static_cast<uint8_t>(ota::proto::HashKind::Sha256)) &&
                       (rec.signature_kind == ota::kSignKindEcdsaP256) &&
                       (rec.signature_len == 64u) &&
