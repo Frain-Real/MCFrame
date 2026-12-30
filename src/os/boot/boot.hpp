@@ -81,6 +81,7 @@ enum class Reason : uint8_t {
     FactoryImage   = 11u,
     UnsignedImage  = 12u,  ///< подпись обязательна, но метка её не подтверждает
     BadSignature   = 13u,  ///< подпись обязательна, но проверку не прошла
+    Downgrade      = 14u,  ///< версия образа старее установленной (anti-rollback)
 };
 
 inline const char* reason_text(Reason r) noexcept {
@@ -99,6 +100,7 @@ inline const char* reason_text(Reason r) noexcept {
         case Reason::FactoryImage:  return "factory-image";
         case Reason::UnsignedImage:  return "unsigned-image";
         case Reason::BadSignature:   return "bad-signature";
+        case Reason::Downgrade:      return "downgrade";
     }
     return "?";
 }

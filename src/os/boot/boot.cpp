@@ -294,6 +294,56 @@ Status Loader::evaluate(Decision& out) noexcept {
         return Status::Ok;
     }
 
+    // Anti-rollback: слот с версией ниже установленной не грузим. Установленной
+    // считаем максимальную версию среди реально выбранных к загрузке записей
+    // (Running/Activated): неактивированный Verified — это лишь принятый, но не
+    // установленный образ, иначе обычное «работает старый Running, лежит новый
+    // Verified» ложно считалось бы откатом.
+    auto installed_threshold = [this]() noexcept -> uint32_t {
+        uint32_t v = cfg_.fw_version;
+        for (uint8_t s = 0u; s < 2u; ++s) {
+            ota::SlotRecord r{};
+            if (read_record(s, r) != Status::Ok || !ota::record_loadable(r)) continue;
+            const ota::proto::State st = static_cast<ota::proto::State>(r.state);
+            if ((st == ota::proto::State::Running ||
+                 st == ota::proto::State::Activated) &&
+                r.fw_version > v) {
+                v = r.fw_version;
+            }
+        }
+        return v;
+    };
+    if (rec.fw_version != 0u && rec.fw_version < installed_threshold()) {
+        // Автоматический откат сломанного слота сюда не попадает: он помечен
+        // Failed и не входит в порог. А вот активация старого слота при
+        // живом более новом — это обход anti-rollback. Снимаем активацию и
+        // выбираем слот заново; если старый слот остался выбранным — не грузим.
+        bool demoted = false;
+        if (static_cast<ota::proto::State>(rec.state) == ota::proto::State::Activated) {
+            ota::record_mark_verified(rec);
+            demoted = (write_record(slot, rec) == Status::Ok);
+        }
+        if (demoted) {
+            const uint8_t next = pick_candidate();
+            if (next != Layout::kNoSlot && read_record(next, rec) == Status::Ok &&
+                !(rec.fw_version != 0u && rec.fw_version < installed_threshold())) {
+                slot = next;
+            } else {
+                out.action = Action::Stay;
+                out.reason = Reason::Downgrade;
+                last_reason_ = out.reason;
+                ++stats_.stays;
+                return Status::Ok;
+            }
+        } else {
+            out.action = Action::Stay;
+            out.reason = Reason::Downgrade;
+            last_reason_ = out.reason;
+            ++stats_.stays;
+            return Status::Ok;
+        }
+    }
+
     if (static_cast<ota::proto::State>(rec.state) == ota::proto::State::Activated) {
         const bool exhausted = ota::record_take_trial(rec, max_attempts_);
         (void)write_record(slot, rec);

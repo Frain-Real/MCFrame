@@ -1748,6 +1748,24 @@ Status Service::activate(uint8_t slot) noexcept {
         state_ = proto::State::Running;
         return Status::AlreadyExists;
     }
+
+    // Anti-rollback распространяется не только на приём (open_session), но и
+    // на активацию: старый проверенный слот мог остаться в Verified после
+    // установки новой версии, и ACTIVATE вернул бы его в загрузку в обход
+    // порога версии. Автоматический откат сломанного пробного слота идёт
+    // через rollback()/загрузчик и этой проверкой не блокируется.
+    if (!cfg_.allow_downgrade && rec.fw_version != 0u) {
+        uint32_t installed = cfg_.fw_version;
+        for (uint8_t s = 0u; s < 2u; ++s) {
+            SlotRecord other{};
+            if (read_slot_record(s, other) == Status::Ok &&
+                record_loadable(other) && other.fw_version > installed) {
+                installed = other.fw_version;
+            }
+        }
+        if (rec.fw_version < installed) return Status::PermissionDenied;
+    }
+
     if (static_cast<proto::State>(rec.state) == proto::State::Activated) {
         // Слот уже ждёт перезагрузки. Повтор — не ошибка, но и не повод
         // сбрасывать счётчик попыток: иначе удалённый запрос «активируй ещё
@@ -1948,6 +1966,13 @@ Status Service::verify_stored(uint8_t slot, uint32_t size, uint32_t crc32,
     if (!slot_valid(slot)) return Status::InvalidArg;
     if (size == 0u) return Status::InvalidArg;
     if (size > cfg_.slot_capacity[slot]) return Status::NoMemory;
+    // VERIFY не имеет права перепроверять слот, из которого исполняется код:
+    // он перезаписал бы метку работающего образа (в том числе потеряв версию
+    // или подпись) и мог бы «переактивировать» его в обход остальных правил.
+    if ((slot_valid(cfg_.active_slot) && slot == cfg_.active_slot) ||
+        (slot_valid(boot_slot_) && slot == boot_slot_)) {
+        return Status::PermissionDenied;
+    }
     // Целостность — ещё не аутентичность: при требовании подписи этот путь
     // (в нём подписи нет) не имеет права объявить образ годным.
     if (cfg_.require_signature) return Status::PermissionDenied;
@@ -1974,6 +1999,18 @@ Status Service::verify_stored(uint8_t slot, uint32_t size, uint32_t crc32,
         return vst;
     }
 
+    // Перепроверка ТОГО ЖЕ образа не должна терять уже проверенные поля:
+    // версию (порог anti-rollback), подпись и SHA-256. Иначе VERIFY по
+    // принятому ранее подписанному слоту обнулял бы fw_version и снимал
+    // подпись, открывая откат на старую версию.
+    SlotRecord prev{};
+    const bool had_prev = (read_slot_record(slot, prev) == Status::Ok) && prev.verified();
+    bool same_image = had_prev && prev.image_size == size && prev.image_crc32 == crc32;
+    if (same_image && kind == proto::HashKind::Sha256) {
+        same_image = prev.hash_kind == static_cast<uint8_t>(proto::HashKind::Sha256) &&
+                     bytes_equal(prev.sha256, sha256, 32u);
+    }
+
     SlotRecord rec{};
     rec.slot         = slot;
     rec.state        = static_cast<uint8_t>(proto::State::Verified);
@@ -1986,6 +2023,24 @@ Status Service::verify_stored(uint8_t slot, uint32_t size, uint32_t crc32,
     if (kind == proto::HashKind::Sha256) {
         rec.flags |= kRecFlagHashOk;
         for (Size i = 0u; i < 32u; ++i) rec.sha256[i] = sha256[i];
+    }
+    if (same_image) {
+        rec.fw_version = prev.fw_version;
+        if (prev.hash_kind == static_cast<uint8_t>(proto::HashKind::Sha256) &&
+            kind == proto::HashKind::None) {
+            rec.hash_kind = prev.hash_kind;
+            rec.flags |= kRecFlagHashOk;
+            for (Size i = 0u; i < 32u; ++i) rec.sha256[i] = prev.sha256[i];
+        }
+        const bool prev_signed = (prev.flags & kRecFlagSignOk) != 0u &&
+                                 prev.signature_len != 0u &&
+                                 prev.signature_len <= sizeof(rec.signature);
+        if (prev_signed) {
+            rec.flags |= kRecFlagSignOk;
+            rec.signature_kind = prev.signature_kind;
+            rec.signature_len  = prev.signature_len;
+            for (Size i = 0u; i < prev.signature_len; ++i) rec.signature[i] = prev.signature[i];
+        }
     }
     const Status st = write_slot_record(rec);
     if (st != Status::Ok) return st;

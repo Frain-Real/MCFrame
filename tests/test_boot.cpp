@@ -954,6 +954,62 @@ void test_signature_wiring() {
     ota::Service::instance().shutdown();
 }
 
+void test_anti_rollback() {
+    (void)std::puts("anti-rollback в загрузчике:");
+
+    // Активированный старый слот при живом новом не грузим: снимаем
+    // активацию и загружаем установленный (более новый) слот.
+    Config base = make_cfg();
+    reset_world(base);
+    simulate_running_from(1u);                   // работаем из слота 1 (v10)
+    const uint32_t crc_a = place_image(0u, 41u);
+    const uint32_t crc_b = place_image(1u, 42u);
+    put_record(0u, ota::proto::State::Activated, crc_a, kImageSize, 0u, 0u,
+               nullptr, 9u);
+    put_record(1u, ota::proto::State::Running, crc_b, kImageSize, 0u, 0u,
+               nullptr, 10u);
+    Decision d{};
+    check("оценка", L().evaluate(d) == Status::Ok);
+    check("старый Activated отклонён, грузим установленный",
+          d.action == Action::Load && d.slot == 1u && !d.trial);
+    ota::SlotRecord rec{};
+    check("старый слот снят с активации",
+          read_record(0u, rec) &&
+          rec.state == static_cast<uint8_t>(ota::proto::State::Verified));
+
+    // Обычная ситуация «работает старый Running, лежит новый Verified» — не
+    // откат: новый ещё не активирован, грузим текущий.
+    reset_world(base);
+    simulate_running_from(0u);
+    const uint32_t crc_c = place_image(0u, 43u);
+    const uint32_t crc_d = place_image(1u, 44u);
+    put_record(0u, ota::proto::State::Running, crc_c, kImageSize, 0u, 0u,
+               nullptr, 9u);
+    put_record(1u, ota::proto::State::Verified, crc_d, kImageSize, 0u, 0u,
+               nullptr, 10u);
+    check("reinit", L().init(base) == Status::Ok);
+    check("оценка при непроверенном новом", L().evaluate(d) == Status::Ok);
+    check("грузим работающий старый, пока новый не активирован",
+          d.action == Action::Load && d.slot == 0u);
+
+    // Автоматический откат после исчерпания пробных загрузок обязан работать,
+    // даже если прежний слот старее сломанного пробного.
+    Config roll = make_cfg(0u, /*max_attempts*/ 1u);
+    reset_world(roll);
+    simulate_running_from(1u);
+    const uint32_t crc_e = place_image(0u, 45u);
+    const uint32_t crc_f = place_image(1u, 46u);
+    put_record(0u, ota::proto::State::Running, crc_e, kImageSize, 0u, 0u,
+               nullptr, 9u);
+    put_record(1u, ota::proto::State::Activated, crc_f, kImageSize, 0u, 0u,
+               nullptr, 10u);
+    check("reinit rollback", L().init(roll) == Status::Ok);
+    Decision d1{}, d2{};
+    check("первая пробная", L().evaluate(d1) == Status::Ok && d1.slot == 1u);
+    check("вторая попытка -> откат", L().evaluate(d2) == Status::Ok);
+    check("откат на старый слот разрешён", d2.action == Action::Load && d2.slot == 0u);
+}
+
 void test_version_wiring() {
     (void)std::puts("версия прошивки: порог отката и версия установленного образа:");
 
@@ -1017,6 +1073,7 @@ int main() {
     test_meta_backup_fallback();
     test_signature_wiring();
     test_version_wiring();
+    test_anti_rollback();
 
     (void)std::printf("\nвсего проверок: %d, провалов: %d\n", g_total, g_failed);
     if (g_failed != 0) (void)std::puts("FAIL");
