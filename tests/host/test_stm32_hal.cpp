@@ -9,6 +9,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 using namespace embed;
 using namespace embed::stm32;
@@ -635,10 +638,44 @@ void test_i2c_probe_and_limits() {
     (void)i2c().configure(i2cConfig(async::Strategy::Polling));
     check("устройство на шине", g_i2c1.registerDevice(kDevAddr));
 
+    check("probe() невалидного адреса 0 -> InvalidArg",
+          i2c().probe(I2cAddress{0u}, 10u) == Status::InvalidArg);
+    check("probe() невалидного адреса 0x78 -> InvalidArg",
+          i2c().probe(I2cAddress{0x78u}, 10u) == Status::InvalidArg);
     check("probe() существующего устройства == Ok",
           i2c().probe(I2cAddress{kDevAddr}, 10u) == Status::Ok);
     check("probe() отсутствующего -> NotFound",
           i2c().probe(I2cAddress{0x33u}, 10u) == Status::NotFound);
+
+    // В Async никто не продвигает прерывания, поэтому probe обязан сам
+    // завершиться по таймауту и освободить драйвер.
+    resetAll();
+    (void)i2c().configure(i2cConfig(async::Strategy::Async));
+    check("устройство на шине (Async)", g_i2c1.registerDevice(kDevAddr));
+    check("probe() без продвижения шины -> Timeout",
+          i2c().probe(I2cAddress{kDevAddr}, 5u) == Status::Timeout);
+    check("после таймаута драйвер свободен", !i2c().busy());
+
+    // Статическая проверка: probe не должен делить одно статическое
+    // завершение между вызовами и обязан использовать переданный таймаут.
+    const std::string self = __FILE__;
+    const std::size_t slash = self.find_last_of('/');
+    const std::string root =
+        (slash == std::string::npos) ? std::string("../..")
+                                      : self.substr(0, slash) + "/../..";
+    std::ifstream in(root + "/src/platforms/stm32/i2c_stm32.hpp");
+    std::string src((std::istreambuf_iterator<char>(in)),
+                    std::istreambuf_iterator<char>());
+    check("probe() не использует static completion",
+          src.find("static async::completion") == std::string::npos);
+    check("probe() использует WaitPolicy::Timeout",
+          src.find("WaitPolicy::Timeout") != std::string::npos);
+    check("probe() не игнорирует параметр timeout",
+          src.find("Timeout /*timeout*/") == std::string::npos);
+
+    resetAll();
+    (void)i2c().configure(i2cConfig(async::Strategy::Polling));
+    (void)g_i2c1.registerDevice(kDevAddr);
 
     async::completion& t = newToken(50u);
     (void)i2c().setCompletion(t);
