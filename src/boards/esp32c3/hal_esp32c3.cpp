@@ -257,7 +257,12 @@ Status Pwm::set_duty(uint8_t duty) noexcept {
     return ledc_update_duty(LEDC_LOW_SPEED_MODE, channel_) == ESP_OK ? Status::Ok : Status::HardwareError;
 }
 Status Pwm::start() noexcept { return set_duty(duty_); }
-Status Pwm::stop() noexcept { return set_duty(0u); }
+Status Pwm::stop() noexcept {
+    // ledc_stop отключает выход и удерживает низкий уровень; set_duty(0)
+    // оставлял таймер и выход активными.
+    return ledc_stop(LEDC_LOW_SPEED_MODE, channel_, 0) == ESP_OK
+        ? Status::Ok : Status::HardwareError;
+}
 
 Status Nvs::init() noexcept {
     if (opened_) return Status::Ok;
