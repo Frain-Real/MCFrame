@@ -825,6 +825,49 @@ void test_resume_after_power_loss() {
           g_storage.read(kSlotBOffset + kSize - 128u, back, sizeof back) == Status::Ok);
     check("конец совпал", std::memcmp(back, g_image + kSize - 128u, sizeof back) == 0);
 
+    // ── SHA-256: продолжение недоскачанного образа ──
+    reset_world(wire);
+    check("init", S().init(make_config(&wire)) == Status::Ok);
+    const uint32_t sha_crc = image_crc(kSize);
+    uint8_t sha[32]{};
+    image_sha(kSize, sha);
+    {
+        Host host_sha(wire);
+        (void)host_sha.info();
+        proto::Start hs{};
+        hs.image_size = kSize;
+        hs.image_crc32 = sha_crc;
+        hs.fw_version = 3u;
+        hs.hash_kind = static_cast<uint8_t>(proto::HashKind::Sha256);
+        std::memcpy(hs.sha256, sha, 32u);
+        check("START с SHA-256", host_sha.start(hs));
+        const uint32_t sent_sha = host_sha.send_image(kSize, 124u, 1024u);
+        check("передана часть SHA-256 образа", sent_sha >= 1024u);
+        power_cycle();
+        check("init после сбоя (SHA-256)", S().init(make_config(&wire)) == Status::Ok);
+        Host host_sha2(wire);
+        (void)host_sha2.info();
+        proto::Start rs = hs;
+        rs.flags = proto::kStartResume;
+        rs.resume_offset = sent_sha;
+        check("START + Resume (SHA-256)", host_sha2.start(rs));
+        check("Resume с SHA-256 -> ACK, а не отказ",
+              host_sha2.last_is_ack() &&
+              host_sha2.response().next_offset > 0u);
+        const uint32_t resume_from = host_sha2.response().next_offset;
+        check("продолжение SHA-256 рядом с отправленным",
+              resume_from <= sent_sha &&
+              resume_from + cfg::kResumeSlack >= sent_sha);
+        const uint32_t more_sha =
+            host_sha2.send_image(kSize, 124u, 0u, resume_from);
+        check_eq<uint32_t>("SHA-256 передан до конца", more_sha, kSize);
+        check("END с SHA-256", host_sha2.end(kSize, sha_crc, sha));
+        check("END -> ACK после SHA-256 продолжения", host_sha2.last_is_ack());
+        check_eq<uint32_t>("состояние VERIFIED (SHA-256 resume)",
+                           host_sha2.response().state,
+                           static_cast<uint8_t>(proto::State::Verified));
+    }
+
     // ── Испорченный префикс: продолжать нельзя ──
     reset_world(wire);
     check("init", S().init(make_config(&wire)) == Status::Ok);
@@ -1000,6 +1043,24 @@ void test_hash_signature_policy() {
     check("подпись сохранена в метке",
           rec.signature_len == 32u && rec.signature_kind == kSignKindEcdsaP256 &&
           std::memcmp(rec.signature, sig, 32u) == 0);
+
+    // ── VERIFY того же образа не теряет версию и подпись, а активный слот
+    //    перепроверять нельзя ──
+    Config plain = make_config(&wire);            // active_slot = 0
+    plain.fw_version = 10u;
+    check("init без требования подписи", S().init(plain) == Status::Ok);
+    const uint8_t signed_slot = static_cast<uint8_t>(host2.response().slot);
+    check("VERIFY активного слота -> PermissionDenied",
+          S().verify_stored(0u, kSize, crc, sha) == Status::PermissionDenied);
+    check("VERIFY того же образа", S().verify_stored(signed_slot, kSize, crc, sha) == Status::Ok);
+    SlotRecord kept{};
+    (void)S().slot_record(signed_slot, kept);
+    check("VERIFY сохранил версию", kept.fw_version == 11u);
+    check("VERIFY сохранил подпись",
+          (kept.flags & kRecFlagSignOk) != 0u && kept.signature_len == 32u &&
+          kept.signature_kind == kSignKindEcdsaP256 &&
+          std::memcmp(kept.signature, sig, 32u) == 0);
+    check("VERIFY сохранил SHA-256", kept.hash_kind == static_cast<uint8_t>(proto::HashKind::Sha256));
 
     // ── Подпись фрагментами (длинные подписи вроде RSA-2048) ──
     reset_world(wire);
@@ -1732,7 +1793,7 @@ void test_regressions() {
 
     // ── 6. Активированным остаётся ровно один слот ──
     reset_world(wire);
-    (void)S().init(make_config(&wire, 0u));
+    (void)S().init(make_config(&wire, ota::kSlotNone));
     F().preload(kSlotAOffset, g_image, kSize);
     F().preload(kSlotBOffset, g_image, kSize);
     (void)S().verify_stored(0u, kSize, image_crc(kSize), nullptr);
@@ -2005,6 +2066,56 @@ void test_shell_ota_switch() {
           shell_contains(out.buf, "no image record"));
 }
 
+void test_anti_rollback() {
+    (void)std::puts("anti-rollback: ACTIVATE старого слота и загрузчик:");
+
+    MemoryWire& wire = g_wire;
+    reset_world(wire);
+
+    constexpr uint32_t kSize = 1024u;
+    make_image(kSize, 21u);
+    const uint32_t crc = image_crc(kSize);
+
+    // Готовим старый образ в слоте 1 (версия 5), затем поднимаем сервис с
+    // установленной версией 10 — как после обновления в слот 0.
+    check("init до обновления", S().init(make_config(&wire, 0u, 1u)) == Status::Ok);
+    Host host(wire);
+    (void)host.info();
+    proto::Start old{};
+    old.image_size = kSize;
+    old.image_crc32 = crc;
+    old.fw_version = 5u;
+    old.slot = 1u;
+    check("START старого образа в слот 1", host.start(old));
+    (void)host.send_image(kSize, 121u);
+    check("END старого образа", host.end(kSize, crc, nullptr));
+    check("старый образ Verified",
+          host.response().state == static_cast<uint8_t>(proto::State::Verified));
+
+    power_cycle();
+    check("init с версией 10", S().init(make_config(&wire, 0u, 10u)) == Status::Ok);
+    check("ACTIVATE старого Verified -> PermissionDenied",
+          S().activate(1u) == Status::PermissionDenied);
+    SlotRecord rec{};
+    (void)S().slot_record(1u, rec);
+    check("старый слот не активирован",
+          rec.state == static_cast<uint8_t>(proto::State::Verified));
+
+    Host host2(wire);
+    (void)host2.info();
+    check("ACTIVATE по протоколу", host2.activate(1u));
+    check("ACTIVATE старого -> NAK DENIED",
+          host2.last_is_nak() &&
+          host2.response().code == static_cast<uint8_t>(proto::Code::Denied));
+
+    // Явное разрешение отката (allow_downgrade) снимает запрет.
+    power_cycle();
+    Config down = make_config(&wire, 0u, 10u);
+    down.allow_downgrade = true;
+    check("init с allow_downgrade", S().init(down) == Status::Ok);
+    check("ACTIVATE старого с allow_downgrade", S().activate(1u) == Status::Ok);
+}
+
 const Scene kScenes[] = {
     {"info",      &test_info_and_layout},
     {"happy",     &test_happy_path},
@@ -2012,6 +2123,7 @@ const Scene kScenes[] = {
     {"verify",    &test_verify_failures},
     {"resume",    &test_resume_after_power_loss},
     {"hash",      &test_hash_signature_policy},
+    {"rollbackver", &test_anti_rollback},
     {"boot",      &test_activation_and_rollback},
     {"shell",     &test_shell_ota_switch},
     {"policy",    &test_policy},

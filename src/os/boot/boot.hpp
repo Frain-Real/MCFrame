@@ -81,6 +81,12 @@ enum class Reason : uint8_t {
     FactoryImage   = 11u,
     UnsignedImage  = 12u,  ///< подпись обязательна, но метка её не подтверждает
     BadSignature   = 13u,  ///< подпись обязательна, но проверку не прошла
+    Downgrade      = 14u,  ///< версия образа старее установленной (anti-rollback)
+    /// Образ не несёт метки kImageLayoutTag текущей раскладки: он собран под
+    /// несовместимую раскладку (например, старый F4 boot 16K/meta 0x4000 либо
+    /// старое приложение без метки). Смешанные boot/app образы несовместимы,
+    /// их нужно прошивать вместе.
+    LayoutMismatch = 15u,
 };
 
 inline const char* reason_text(Reason r) noexcept {
@@ -99,9 +105,22 @@ inline const char* reason_text(Reason r) noexcept {
         case Reason::FactoryImage:  return "factory-image";
         case Reason::UnsignedImage:  return "unsigned-image";
         case Reason::BadSignature:   return "bad-signature";
+        case Reason::Downgrade:      return "downgrade";
+        case Reason::LayoutMismatch: return "layout-mismatch";
     }
     return "?";
 }
+
+/// Есть ли в образе, лежащем по смещению offset длиной size, метка раскладки
+/// kImageLayoutTag для ожидаемой раскладки layout.
+///
+/// Метка — обычная const-структура в .rodata образа (см. boot_layout.hpp);
+/// старые образы, собранные до появления метки, её не содержат и потому
+/// отвергаются. Загрузчик использует её, чтобы не передать управление образу
+/// от несовместимой раскладки, а приложение — чтобы не работать с чужим
+/// загрузчиком (см. boot_app.cpp).
+bool image_layout_matches(ota::Storage& storage, uint32_t offset, uint32_t size,
+                          const Layout& layout) noexcept;
 
 /// Решение загрузчика: что делать и с чем.
 struct Decision {
@@ -174,6 +193,13 @@ struct Config {
     /// флаг, выставленный OTA-приёмником после проверки подписи.
     bool require_signature = (MCFRAME_BOOT_REQUIRE_SIGNATURE != 0);
 
+    /// Политика signed без ECDSA в загрузчике (STM32F1/G4, VERIFY_SIGNATURE=0):
+    /// доверять только маркеру kRecFlagSignOk, который OTA-приёмник выставляет
+    /// после проверки подписи прикладным верификатором. На F4/mock по умолчанию
+    /// false: загрузчик обязан перепроверить ECDSA сам и не может принимать
+    /// неподписанный образ «по маркеру».
+    bool marker_only_signature = false;
+
     /// Верификатор подписи для приёмника OTA. Переносится в ota::Config:
     /// политика signed без верификатора обязана отказывать на init, а не
     /// принимать образы, которые некому проверить.
@@ -185,9 +211,9 @@ struct Config {
     uint32_t fw_version = 0u;
 
     /// Подтверждение загрузки: сколько раз разрешено пытаться запустить
-    /// активированную прошивку до отката. Значение должно совпадать с
-    /// `ota::Config::max_boot_attempts` — оно читается из меток, а здесь только
-    /// проверяется (см. evaluate()).
+    /// активированную прошивку до отката. Переносится в
+    /// `ota::Config::max_boot_attempts» (см. fill_ota_config), чтобы загрузчик и
+    /// приёмник OTA считали откат по одному и тому же пределу.
     uint32_t max_boot_attempts = 3u;
 
     /// Резервные регистры для отметки о загрузке (как в ota). Нужны, чтобы
@@ -328,7 +354,8 @@ private:
     /// Слот, который следует грузить: активированный, иначе подтверждённый,
     /// иначе проверенный. Layout::kNoSlot — грузить нечего.
     uint8_t pick_candidate() noexcept;
-    void    note(uint32_t slot, uint32_t attempts, uint32_t state) noexcept;
+    void    note(uint32_t slot, uint32_t attempts, uint32_t state,
+                 bool loader_counted = false) noexcept;
     /// Сколько раз уже пытались грузить образ БЕЗ метки (из резервных регистров).
     uint32_t note_attempts(uint8_t slot) noexcept;
 

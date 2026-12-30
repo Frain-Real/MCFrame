@@ -27,6 +27,10 @@ Status fill_ota_config(ota::Config& ota_cfg, const Config& boot_cfg) noexcept {
     ota_cfg.verify_signature  = boot_cfg.verify_signature;
     ota_cfg.signature_ctx     = boot_cfg.signature_ctx;
     ota_cfg.fw_version        = boot_cfg.fw_version;
+    // Предел пробных загрузок обязан быть одним и тем же у загрузчика и у
+    // приёмника OTA: иначе boot_check()/confirm_running() считали бы откат по
+    // другому числу, чем загрузчик.
+    ota_cfg.max_boot_attempts = boot_cfg.max_boot_attempts;
 
     // Активный слот — тот, из которого СЕЙЧАС исполняется код (VTOR), а не
     // константа сборки: приложение, собранное для слота A и запущенное из слота
@@ -34,7 +38,17 @@ Status fill_ota_config(ota::Config& ota_cfg, const Config& boot_cfg) noexcept {
     const uint8_t slot = Loader::instance().current_slot();
     ota_cfg.active_slot = slot;
 
-    return (slot == Layout::kNoSlot) ? Status::NotFound : Status::Ok;
+    if (slot == Layout::kNoSlot) return Status::NotFound;
+
+    // Приложение обязано работать только с загрузчиком, собранным под ту же
+    // раскладку: иначе OTA-метаданные окажутся не там, где их ищет загрузчик
+    // (F4: 0x4000 старого загрузчика против 0xC0000 нового), и первый же
+    // OTA/откат сломается. Старый загрузчик не несёт метки — отказываем.
+    if (!image_layout_matches(*boot_cfg.storage, boot_cfg.layout.boot_offset,
+                              boot_cfg.layout.boot_size, boot_cfg.layout)) {
+        return Status::NotSupported;
+    }
+    return Status::Ok;
 }
 
 bool ota_is_available(const Config& boot_cfg) noexcept {
@@ -48,6 +62,13 @@ Status confirm_self(const Config& boot_cfg) noexcept {
     if (slot == Layout::kNoSlot) {
         // Заводская прошивка: подтверждать нечего.
         return Status::NotFound;
+    }
+    // Та же проверка, что и в fill_ota_config: под несовместимым загрузчиком
+    // не подтверждаем загрузку и не работаем с его метаданными.
+    if (boot_cfg.storage == nullptr ||
+        !image_layout_matches(*boot_cfg.storage, boot_cfg.layout.boot_offset,
+                              boot_cfg.layout.boot_size, boot_cfg.layout)) {
+        return Status::NotSupported;
     }
     if (!ota::Service::instance().initialized()) return Status::Unavailable;
 

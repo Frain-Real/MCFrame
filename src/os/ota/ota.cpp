@@ -247,12 +247,17 @@ void Service::emit(Event ev) noexcept {
     if (cfg_.on_event != nullptr) cfg_.on_event(cfg_.event_arg);
 }
 
-void Service::note_reset(uint8_t slot, uint32_t attempts, uint32_t state) noexcept {
+void Service::note_reset(uint8_t slot, uint32_t attempts, uint32_t state,
+                         bool keep_loader_counted) noexcept {
     const platform::WatchdogOps* wd = platform::ops().watchdog;
     if (wd == nullptr || wd->note_write == nullptr) return;
+    uint16_t note_state = static_cast<uint16_t>(state & 0xFFFFu);
+    // Бит «попытку уже учёл загрузчик» сохраняется, пока сервис разбирает ту
+    // же загрузку: иначе повторный boot_check() (например, confirm_self после
+    // явного boot_check) начислил бы попытку ещё раз.
+    if (keep_loader_counted) note_state |= kNoteFlagLoaderCounted;
     (void)wd->note_write(cfg_.note_base + kNoteIdxMagic, kNoteMagic);
-    (void)wd->note_write(cfg_.note_base + kNoteIdxState,
-                         static_cast<uint16_t>(state & 0xFFFFu));
+    (void)wd->note_write(cfg_.note_base + kNoteIdxState, note_state);
     (void)wd->note_write(cfg_.note_base + kNoteIdxAttempts,
                          static_cast<uint16_t>(attempts & 0xFFFFu));
     (void)wd->note_write(cfg_.note_base + kNoteIdxSlot,
@@ -1313,7 +1318,8 @@ Status Service::resume_session(const proto::Start& s, proto::Response& r) noexce
     uint32_t read_crc = 0u;
 
     if (need_read && prefix > 0u) {
-        const Status vst = verify_prefix(target, prefix, rec.crc_at_stored,
+        const Status vst = verify_prefix(target, prefix, s.image_size,
+                                        rec.crc_at_stored,
                                         static_cast<proto::HashKind>(rec.hash_kind),
                                         rec.sha256, read_crc);
         if (vst != Status::Ok) {
@@ -1546,8 +1552,9 @@ Status Service::slot_record(uint8_t slot, SlotRecord& out) noexcept {
 ///   * SHA-256 — состояние НЕ выводится из дайджеста, поэтому хеш тоже
 ///     считается по префиксу заново; для сверки берётся копия состояния
 ///     (finalize() обнуляет объект, и после него продолжать было бы нельзя).
-Status Service::verify_prefix(uint8_t slot, uint32_t len, uint32_t expect_crc,
-                              proto::HashKind kind, const uint8_t sha_expected[32],
+Status Service::verify_prefix(uint8_t slot, uint32_t len, uint32_t image_size,
+                              uint32_t expect_crc, proto::HashKind kind,
+                              const uint8_t sha_expected[32],
                               uint32_t& out_crc) noexcept {
     uint32_t crc = proto::image_crc_begin();
     sha_.reset();
@@ -1570,10 +1577,16 @@ Status Service::verify_prefix(uint8_t slot, uint32_t len, uint32_t expect_crc,
     out_crc = proto::image_crc_finish(crc);
     if (out_crc != expect_crc) return Status::Corruption;
 
-    if (kind == proto::HashKind::Sha256 && sha_expected != nullptr) {
+    // SHA-256 сверяем с полным дайджестом только когда префикс — это уже
+    // весь образ. Для недоскачанной части дайджест полного образа не равен
+    // дайджесту префикса (раньше это ломало любое продолжение с SHA-256);
+    // здесь важно восстановить состояние хеша по префиксу, а окончательная
+    // сверка произойдёт на END по полному образу.
+    if (kind == proto::HashKind::Sha256 && sha_expected != nullptr &&
+        len == image_size) {
         // Копия состояния: finalize() возвращает объект в исходное состояние,
-        // а нам нужно и сверить дайджест префикса, и продолжить считать хеш
-        // всего образа с этого места.
+        // а нам нужно и сверить дайджест, и продолжить считать хеш всего
+        // образа с этого места.
         crypto::Sha2<crypto::Sha2Variant::Sha256> probe = sha_;
         uint8_t digest[32]{};
         probe.finalize(digest);
@@ -1652,11 +1665,21 @@ Status Service::boot_check(BootInfo& out) noexcept {
     // сброс и не портятся отказом носителя). Нужен ровно в одном случае — если
     // запись метаданных не удалась, счётчик в носителе не растёт, и защита от
     // бесконечной перезагрузки сломалась бы молча.
+    bool loader_counted = false;
     const platform::WatchdogOps* wd = platform::ops().watchdog;
     if (wd != nullptr && wd->note_read != nullptr &&
         wd->note_read(cfg_.note_base + kNoteIdxMagic) == kNoteMagic) {
         const uint32_t note_attempts = wd->note_read(cfg_.note_base + kNoteIdxAttempts);
         if (note_attempts > rec.boot_attempts) rec.boot_attempts = note_attempts;
+        const uint32_t note_slot = wd->note_read(cfg_.note_base + kNoteIdxSlot);
+        const uint32_t note_state = wd->note_read(cfg_.note_base + kNoteIdxState);
+        // Загрузчик уже посчитал эту пробную загрузку, если отметка про этот
+        // слот, содержит бит «учтено загрузчиком» и её счётчик совпал с
+        // записью. Тогда сервис только подтверждает/откатывает, не начисляя
+        // ещё одну попытку (см. ota_storage.hpp: kNoteFlagLoaderCounted).
+        loader_counted = (note_slot == slot) &&
+                         (note_state & kNoteFlagLoaderCounted) != 0u &&
+                         note_attempts == rec.boot_attempts;
     }
 
     out.valid         = true;
@@ -1672,7 +1695,11 @@ Status Service::boot_check(BootInfo& out) noexcept {
         // попытки ОБЩИМ правилом (см. ota_storage.hpp): то же правило
         // использует загрузчик, поэтому «кто виноват в перезагрузках» не
         // зависит от того, кто именно считает.
-        const bool exhausted = record_take_trial(rec, cfg_.max_boot_attempts);
+        // Счётчик один на загрузку: если загрузчик уже начислил попытку,
+        // сервис её не дублирует, а лишь проверяет исчерпание.
+        const bool exhausted = loader_counted
+                                   ? (rec.boot_attempts > cfg_.max_boot_attempts)
+                                   : record_take_trial(rec, cfg_.max_boot_attempts);
         out.boot_attempts = rec.boot_attempts;
         out.rollback_needed = exhausted;
         out.trial = !exhausted;
@@ -1680,8 +1707,11 @@ Status Service::boot_check(BootInfo& out) noexcept {
         // Счётчик попыток пишется В НОСИТЕЛЬ, и его отказ нельзя игнорировать:
         // без этого прошивка, падающая на старте, перезагружалась бы вечно.
         const Status wst = write_slot_record(rec);
-        // Отметка в резервных регистрах — второй источник счётчика.
-        note_reset(slot, rec.boot_attempts, rec.state);
+        // Отметка в резервных регистрах — второй источник счётчика. Бит
+        // «учтено загрузчиком» сохраняем до подтверждения/нового решения:
+        // повторный boot_check() в рамках той же загрузки не должен считать
+        // попытку второй раз.
+        note_reset(slot, rec.boot_attempts, rec.state, loader_counted);
         if (wst != Status::Ok) {
             ++stats_.storage_errors;
         }
@@ -1748,6 +1778,24 @@ Status Service::activate(uint8_t slot) noexcept {
         state_ = proto::State::Running;
         return Status::AlreadyExists;
     }
+
+    // Anti-rollback распространяется не только на приём (open_session), но и
+    // на активацию: старый проверенный слот мог остаться в Verified после
+    // установки новой версии, и ACTIVATE вернул бы его в загрузку в обход
+    // порога версии. Автоматический откат сломанного пробного слота идёт
+    // через rollback()/загрузчик и этой проверкой не блокируется.
+    if (!cfg_.allow_downgrade && rec.fw_version != 0u) {
+        uint32_t installed = cfg_.fw_version;
+        for (uint8_t s = 0u; s < 2u; ++s) {
+            SlotRecord other{};
+            if (read_slot_record(s, other) == Status::Ok &&
+                record_loadable(other) && other.fw_version > installed) {
+                installed = other.fw_version;
+            }
+        }
+        if (rec.fw_version < installed) return Status::PermissionDenied;
+    }
+
     if (static_cast<proto::State>(rec.state) == proto::State::Activated) {
         // Слот уже ждёт перезагрузки. Повтор — не ошибка, но и не повод
         // сбрасывать счётчик попыток: иначе удалённый запрос «активируй ещё
@@ -1948,6 +1996,13 @@ Status Service::verify_stored(uint8_t slot, uint32_t size, uint32_t crc32,
     if (!slot_valid(slot)) return Status::InvalidArg;
     if (size == 0u) return Status::InvalidArg;
     if (size > cfg_.slot_capacity[slot]) return Status::NoMemory;
+    // VERIFY не имеет права перепроверять слот, из которого исполняется код:
+    // он перезаписал бы метку работающего образа (в том числе потеряв версию
+    // или подпись) и мог бы «переактивировать» его в обход остальных правил.
+    if ((slot_valid(cfg_.active_slot) && slot == cfg_.active_slot) ||
+        (slot_valid(boot_slot_) && slot == boot_slot_)) {
+        return Status::PermissionDenied;
+    }
     // Целостность — ещё не аутентичность: при требовании подписи этот путь
     // (в нём подписи нет) не имеет права объявить образ годным.
     if (cfg_.require_signature) return Status::PermissionDenied;
@@ -1974,6 +2029,18 @@ Status Service::verify_stored(uint8_t slot, uint32_t size, uint32_t crc32,
         return vst;
     }
 
+    // Перепроверка ТОГО ЖЕ образа не должна терять уже проверенные поля:
+    // версию (порог anti-rollback), подпись и SHA-256. Иначе VERIFY по
+    // принятому ранее подписанному слоту обнулял бы fw_version и снимал
+    // подпись, открывая откат на старую версию.
+    SlotRecord prev{};
+    const bool had_prev = (read_slot_record(slot, prev) == Status::Ok) && prev.verified();
+    bool same_image = had_prev && prev.image_size == size && prev.image_crc32 == crc32;
+    if (same_image && kind == proto::HashKind::Sha256) {
+        same_image = prev.hash_kind == static_cast<uint8_t>(proto::HashKind::Sha256) &&
+                     bytes_equal(prev.sha256, sha256, 32u);
+    }
+
     SlotRecord rec{};
     rec.slot         = slot;
     rec.state        = static_cast<uint8_t>(proto::State::Verified);
@@ -1986,6 +2053,24 @@ Status Service::verify_stored(uint8_t slot, uint32_t size, uint32_t crc32,
     if (kind == proto::HashKind::Sha256) {
         rec.flags |= kRecFlagHashOk;
         for (Size i = 0u; i < 32u; ++i) rec.sha256[i] = sha256[i];
+    }
+    if (same_image) {
+        rec.fw_version = prev.fw_version;
+        if (prev.hash_kind == static_cast<uint8_t>(proto::HashKind::Sha256) &&
+            kind == proto::HashKind::None) {
+            rec.hash_kind = prev.hash_kind;
+            rec.flags |= kRecFlagHashOk;
+            for (Size i = 0u; i < 32u; ++i) rec.sha256[i] = prev.sha256[i];
+        }
+        const bool prev_signed = (prev.flags & kRecFlagSignOk) != 0u &&
+                                 prev.signature_len != 0u &&
+                                 prev.signature_len <= sizeof(rec.signature);
+        if (prev_signed) {
+            rec.flags |= kRecFlagSignOk;
+            rec.signature_kind = prev.signature_kind;
+            rec.signature_len  = prev.signature_len;
+            for (Size i = 0u; i < prev.signature_len; ++i) rec.signature[i] = prev.signature[i];
+        }
     }
     const Status st = write_slot_record(rec);
     if (st != Status::Ok) return st;

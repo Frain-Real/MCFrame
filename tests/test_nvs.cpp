@@ -375,6 +375,19 @@ int main() {
                               elen == std::strlen(secret));
         enc2.deinit();
 
+        // Зашифрованный банк нельзя открыть без шифра: иначе запись
+        // попала бы в журнал открытым текстом.
+        static uint8_t enc_snapshot[sizeof(mem5_data)]{};
+        std::memcpy(enc_snapshot, mem5_data, sizeof(mem5_data));
+        nvs::Config ncfg{&mem5, kBank};
+        ncfg.cipher = nullptr;
+        nvs::Store plain_on_enc;
+        check("enc no cipher init rejected",
+              plain_on_enc.init(ncfg) == Status::NotSupported);
+        check("enc no cipher writes nothing",
+              std::memcmp(enc_snapshot, mem5_data, sizeof(mem5_data)) == 0);
+        plain_on_enc.deinit();
+
         uint8_t wrong_key[32]{};
         for (uint32_t i = 0u; i < sizeof(wrong_key); ++i) wrong_key[i] = static_cast<uint8_t>(0xA0u + i);
         nvs::AesCtrHmac wrong(wrong_key);
@@ -790,6 +803,115 @@ int main() {
                   test_get_u16(v1_data + kBank + 4u) == nvs::kFormatVersion);
             v1store.deinit();
         }
+    }
+
+    // Откат на прошивку с NVS v2: миграция v3 односторонняя. Сразу после
+    // миграции старый банк NVB2 ещё лежит рядом (старая прошивка может его
+    // прочитать), но первая же компакция v3 затирает его. После этого старый
+    // init видит два незнакомых NVB3-банка и форматирует NVS — Wi-Fi и
+    // настройки теряются. Тест фиксирует это поведение.
+    {
+        static uint8_t down_data[2u * kBank]{};
+        std::memset(down_data, 0xFF, sizeof(down_data));
+        ota::MemoryStorage down_mem;
+        down_mem.attach(down_data, sizeof(down_data), false);
+        uint8_t dkey[32]{};
+        for (uint32_t i = 0u; i < sizeof(dkey); ++i) dkey[i] = static_cast<uint8_t>(0x40u + i);
+        nvs::AesCtrHmac dcipher(dkey);
+        nvs::Config dcfg{&down_mem, kBank};
+        dcfg.cipher = &dcipher;
+        const char* dk = "rollback_key";
+        const char* dv = "ROLLBACK-VAL";
+        check("rollback v2 fixture",
+              test_write_legacy_v2_bank(down_data, sizeof(down_data), 0u, dkey,
+                                        dk, dv, 0x02u, 1u,
+                                        test_make_nonce(1u, 0u, nvs::kBankHeaderSize)));
+        nvs::Store ds;
+        check("rollback init", ds.init(dcfg) == Status::Ok);
+        check("rollback v3 bank written",
+              test_get_u32(down_data + kBank) == nvs::kBankMagic &&
+              test_get_u16(down_data + kBank + 4u) == nvs::kFormatVersion);
+        check("rollback old v2 bank survives migration",
+              test_get_u32(down_data) == 0x4E564232u);
+
+        bool compacted = false;
+        for (uint32_t i = 0u; i < 200u; ++i) {
+            if (ds.set(dk, dv, std::strlen(dv)) != Status::Ok) break;
+            if (ds.bank_seq() > 2u) { compacted = true; break; }
+        }
+        check("rollback v3 compaction happened", compacted);
+        check("rollback old v2 bank overwritten",
+              test_get_u32(down_data) == nvs::kBankMagic &&
+              test_get_u16(down_data + 4u) == nvs::kFormatVersion);
+
+        // Старый (v2) init распознаёт только NVB1/NVB2; NVB3 для него невалиден.
+        bool old_v2_readable = false;
+        for (uint32_t b = 0u; b < 2u; ++b) {
+            const uint8_t* hdr = down_data + b * kBank;
+            if (test_get_u32(hdr) == 0x4E564232u &&
+                test_get_u16(hdr + 4u) == 2u) {
+                old_v2_readable = true;
+            }
+        }
+        check("rollback old v2 firmware would format NVS", !old_v2_readable);
+        ds.deinit();
+    }
+
+    // format() не переиспользует nonce: seq банка продолжает расти, и запись
+    // на той же позиции с тем же ключом шифруется другим потоком.
+    {
+        static uint8_t fmt_data[2u * kBank]{};
+        ota::MemoryStorage fmt_mem;
+        fmt_mem.attach(fmt_data, sizeof(fmt_data), false);
+        uint8_t fkey[32]{};
+        for (uint32_t i = 0u; i < sizeof(fkey); ++i) fkey[i] = static_cast<uint8_t>(0x90u + i);
+        nvs::AesCtrHmac fmt_cipher(fkey);
+        nvs::Config fcfg{&fmt_mem, kBank};
+        fcfg.cipher = &fmt_cipher;
+        nvs::Store fstore;
+        check("format init", fstore.init(fcfg) == Status::Ok);
+        check("format set before", fstore.set("token", "SAME-VALUE", 10u) == Status::Ok);
+        const uint32_t seq_before = fstore.bank_seq();
+        const uint64_t nonce_before =
+            uint64_t(test_get_u32(fmt_data + nvs::kBankHeaderSize + 8u)) |
+            (uint64_t(test_get_u32(fmt_data + nvs::kBankHeaderSize + 12u)) << 32u);
+        check("format nonce before", nonce_before ==
+                  test_make_nonce(seq_before, 0u, nvs::kBankHeaderSize));
+
+        check("format ok", fstore.format() == Status::Ok);
+        check("format seq advanced", fstore.bank_seq() == seq_before + 1u);
+        check("format empty", !fstore.contains("token"));
+        check("format set after", fstore.set("token", "SAME-VALUE", 10u) == Status::Ok);
+
+        uint32_t active_bank = 0u;
+        uint32_t active_seq = 0u;
+        for (uint32_t b = 0u; b < 2u; ++b) {
+            const uint8_t* hdr = fmt_data + b * kBank;
+            if (test_get_u32(hdr) == nvs::kBankMagic) {
+                active_bank = b;
+                active_seq = test_get_u32(hdr + 8u);
+            }
+        }
+        const uint32_t rec_pos = active_bank * kBank + nvs::kBankHeaderSize;
+        const uint64_t nonce_after = test_make_nonce(active_seq, active_bank, rec_pos);
+        const uint64_t stored_nonce =
+            uint64_t(test_get_u32(fmt_data + active_bank * kBank +
+                                  nvs::kBankHeaderSize + 8u)) |
+            (uint64_t(test_get_u32(fmt_data + active_bank * kBank +
+                                   nvs::kBankHeaderSize + 12u)) << 32u);
+        check("format nonce record", stored_nonce == nonce_after);
+        check("format nonce not reused", nonce_after != nonce_before);
+        char fbuf[16]{};
+        Size flen = 0u;
+        check("format value after", fstore.get("token", fbuf, sizeof(fbuf), flen) == Status::Ok &&
+                                    flen == 10u &&
+                                    std::memcmp(fbuf, "SAME-VALUE", 10u) == 0);
+        fstore.deinit();
+        nvs::Store freopen;
+        check("format reopen", freopen.init(fcfg) == Status::Ok);
+        check("format reopen value", freopen.get("token", fbuf, sizeof(fbuf), flen) == Status::Ok &&
+                                     flen == 10u);
+        freopen.deinit();
     }
 
     // InternalFlashStorage: тот же путь, что у board::nvs().

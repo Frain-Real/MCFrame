@@ -449,6 +449,9 @@ Status Store::init(const Config& cfg) noexcept {
     const bool v0 = load_bank(0u, f0, s0, q0, bf0) == Status::Ok;
     const bool v1 = load_bank(1u, f1, s1, q1, bf1) == Status::Ok;
     if (!v0 && !v1) {
+        // Оба банка не распознаны. Так выглядит откат на старую прошивку
+        // после миграции NVS v2 -> v3 (NVB2 не читает NVB3) — старый код тоже
+        // отформатирует NVS здесь. Миграция односторонняя (см. nvs.hpp).
         schema_ = (cfg.schema_version == 0u) ? 1u : cfg.schema_version;
         const Status st = format();
         if (st != Status::Ok) return st;
@@ -463,6 +466,14 @@ Status Store::init(const Config& cfg) noexcept {
     } else {
         active_bank_ = 0u; active_seq_ = q0; schema_ = s0; active_format_ = f0;
         active_flags = bf0;
+    }
+
+    // Зашифрованный банк нельзя открывать без шифра: иначе он остался бы
+    // доступен только на чтение, а запись пошла бы открытым текстом в
+    // зашифрованный журнал (или в второй банк под видом зашифрованного).
+    if (active_format_ == kFormatVersion &&
+        (active_flags & kBankFlagEncrypted) != 0u && cipher_ == nullptr) {
+        return Status::NotSupported;
     }
 
     const Status s = scan();
@@ -710,19 +721,55 @@ Status Store::compact() noexcept {
 }
 
 Status Store::format() noexcept {
-    for (uint32_t b = 0u; b < 2u; ++b) {
-        if (storage_->erase(b * bank_size_, bank_size_) != Status::Ok) {
+    // Номер банка (seq) входит в nonce AES-CTR. format() обязан НЕ сбрасывать
+    // его в 1: иначе после очистки тот же ключ и позиция записи дали бы ту же
+    // последовательность шифрования (атака «два шифртекста на одном nonce»).
+    // Поэтому читаем seq обоих банков до стирания и продолжаем монотонно.
+    uint16_t f0 = 0u, f1 = 0u, s0 = 0u, s1 = 0u;
+    uint32_t q0 = 0u, q1 = 0u, bf0 = 0u, bf1 = 0u;
+    const bool v0 = load_bank(0u, f0, s0, q0, bf0) == Status::Ok;
+    const bool v1 = load_bank(1u, f1, s1, q1, bf1) == Status::Ok;
+    uint32_t max_seq = 0u;
+    if (v0 && q0 > max_seq) max_seq = q0;
+    if (v1 && q1 > max_seq) max_seq = q1;
+    if (max_seq == 0xFFFFFFFFu) return Status::HardwareError;
+    const uint32_t next_seq = max_seq + 1u;
+
+    // Новый заголовок пишем в свободный банк, старый стираем только после
+    // успешной записи: прерывание format() не откатывает seq к единице.
+    uint32_t target = 0u;
+    uint32_t old_bank = 1u;
+    if (v0 || v1) {
+        const uint32_t cur = (v0 && v1) ? ((q1 >= q0) ? 1u : 0u) : (v1 ? 1u : 0u);
+        target = cur ^ 1u;
+        old_bank = cur;
+        if (storage_->erase(target * bank_size_, bank_size_) != Status::Ok) {
             return Status::HardwareError;
         }
+    } else {
+        for (uint32_t b = 0u; b < 2u; ++b) {
+            if (storage_->erase(b * bank_size_, bank_size_) != Status::Ok) {
+                return Status::HardwareError;
+            }
+        }
+        target = 0u;
+        old_bank = 1u;
     }
-    active_bank_ = 0u;
-    active_seq_ = 1u;
-    active_pos_ = kBankHeaderSize;
+    const Status h = write_bank_header(target, next_seq, schema_, kFormatVersion);
+    if (h != Status::Ok) return h;
+    if (old_bank != target &&
+        storage_->erase(old_bank * bank_size_, bank_size_) != Status::Ok) {
+        return Status::HardwareError;
+    }
+
+    active_bank_ = target;
+    active_seq_ = next_seq;
+    active_pos_ = target * bank_size_ + kBankHeaderSize;
     active_format_ = kFormatVersion;
     count_ = 0u;
     for (auto& e : entries_) e = Entry{};
     needs_compact_ = false;
-    return write_bank_header(0u, 1u, schema_, kFormatVersion);
+    return Status::Ok;
 }
 
 Status Store::get(const char* key, void* buffer, Size capacity, Size& len) noexcept {

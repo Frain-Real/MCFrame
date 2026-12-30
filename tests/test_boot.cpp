@@ -81,6 +81,37 @@ Loader& L() { return Loader::instance(); }
 mock_platform::FlashModel& F() { return mock_platform::flash_model(); }
 mock_platform::BootModel&  B() { return mock_platform::boot_model(); }
 
+/// Носитель с отказом записи на заданном вызове — для проверки обработки
+/// ошибок записи меток загрузчиком.
+class FaultStorage : public ota::Storage {
+public:
+    explicit FaultStorage(ota::Storage& inner) noexcept : inner_(inner) {}
+    void fail_write(uint32_t number) noexcept { fail_at_ = number; writes_ = 0u; }
+    void clear_fail() noexcept { fail_at_ = 0u; }
+    Status begin() noexcept override { return inner_.begin(); }
+    void end() noexcept override { inner_.end(); }
+    uint32_t capacity() const noexcept override { return inner_.capacity(); }
+    uint32_t page_size() const noexcept override { return inner_.page_size(); }
+    uint32_t write_granularity() const noexcept override { return inner_.write_granularity(); }
+    Status erase(uint32_t offset, uint32_t len) noexcept override {
+        return inner_.erase(offset, len);
+    }
+    Status write(uint32_t offset, const void* data, uint32_t len) noexcept override {
+        ++writes_;
+        if (fail_at_ != 0u && writes_ == fail_at_) return Status::HardwareError;
+        return inner_.write(offset, data, len);
+    }
+    Status read(uint32_t offset, void* data, uint32_t len) noexcept override {
+        return inner_.read(offset, data, len);
+    }
+    const char* name() const noexcept override { return inner_.name(); }
+
+private:
+    ota::Storage& inner_;
+    uint32_t writes_ = 0u;
+    uint32_t fail_at_ = 0u;
+};
+
 // ─────────────────────────── «Образ прошивки» ──────────────────────────────
 //
 // Настоящий образ начинается с таблицы векторов: первое слово — начальный SP,
@@ -102,7 +133,8 @@ void make_body(uint8_t seed) {
 }
 
 /// Положить «образ» в слот: вектор + тело, затем CRC32 всего образа.
-uint32_t place_image_in(const Layout& layout, uint8_t slot, uint8_t seed) {
+uint32_t place_image_in(const Layout& layout, uint8_t slot, uint8_t seed,
+                        const LayoutTag* tag = nullptr) {
     make_body(seed);
 
     uint8_t image[kImageSize];
@@ -116,6 +148,10 @@ uint32_t place_image_in(const Layout& layout, uint8_t slot, uint8_t seed) {
     std::memcpy(image, &sp, 4u);
     std::memcpy(image + 4u, &reset, 4u);
     std::memcpy(image + 8u, g_body, kImageBody);
+    // Метка раскладки внутри образа (как в настоящем .rodata): загрузчик
+    // отказывается грузить образ без неё или с меткой чужой версии/геометрии.
+    const LayoutTag image_tag = (tag != nullptr) ? *tag : layout_tag_for(layout);
+    std::memcpy(image + 8u, &image_tag, sizeof image_tag);
 
     F().preload(slot_addr, image, kImageSize);
     return ota::proto::image_crc(image, kImageSize);
@@ -205,6 +241,10 @@ void reset_world(const Config& cfg) {
     // отдельно (иначе счётчик из прошлого сценария выглядел бы как «устройство
     // уже пыталось грузить эту прошивку»).
     mock_platform::watchdog_model().reset();
+    // Метка раскладки в образе загрузчика: приложение сверяет её перед
+    // работой с OTA (см. fill_ota_config/confirm_self).
+    const LayoutTag boot_tag = layout_tag_for(cfg.layout);
+    F().preload(cfg.layout.boot_offset, &boot_tag, sizeof boot_tag);
     const Status st = g_store.init(&g_flash, kLayout.meta_offset);
     (void)st;
     const Status is = L().init(cfg);
@@ -430,6 +470,48 @@ void test_trial_and_rollback() {
           exhausted.reason == Reason::NoRollback && exhausted.action == Action::Stay);
 }
 
+// ── 4b. Отказ записи Failed при откате ─────────────────────────────────────
+
+void test_rollback_write_failure() {
+    (void)std::puts("откат: ошибка записи Failed не пускает сломанный слот:");
+
+    Config cfg = make_cfg(0u, /*max_attempts*/ 1u);
+    FaultStorage fault(g_flash);
+    cfg.storage = &fault;
+    reset_world(cfg);
+
+    const uint32_t crc_a = place_image(0u, 12u);
+    const uint32_t crc_b = place_image(1u, 13u);
+    put_record(0u, ota::proto::State::Running, crc_a);
+    put_record(1u, ota::proto::State::Activated, crc_b);
+
+    Decision d1{};
+    check("первая загрузка", L().evaluate(d1) == Status::Ok);
+    check("грузим пробный слот", d1.action == Action::Load && d1.slot == 1u && d1.trial);
+
+    // Опыт исчерпан на втором evaluate: запись попытки проходит (вызов 2),
+    // а запись Failed сломанного слота — третий вызов записи — отказывает.
+    fault.fail_write(3u);
+    const uint32_t rb_before = L().stats().rollbacks;
+    Decision d2{};
+    check("evaluate при отказе записи Failed", L().evaluate(d2) == Status::Ok);
+    check("управление не отдано сломанному слоту",
+          d2.action == Action::Stay && d2.reason == Reason::NoRollback);
+    check("сломанный слот не выбран", d2.slot != 1u);
+    check_eq<uint32_t>("откат засчитан", L().stats().rollbacks - rb_before, 1u);
+
+    // После восстановления записи сломанный слот помечается Failed, и
+    // выбирается прежний рабочий слот.
+    fault.clear_fail();
+    Decision d3{};
+    check("повторный evaluate после восстановления", L().evaluate(d3) == Status::Ok);
+    check("выбран прежний слот", d3.action == Action::Load && d3.slot == 0u);
+    ota::SlotRecord rec{};
+    (void)read_record(1u, rec);
+    check("сломанный слот помечен Failed",
+          !ota::proto::state_is_loadable(static_cast<ota::proto::State>(rec.state)));
+}
+
 // ─────────────── 5. Как приложение узнаёт свой слот и подтверждает загрузку ──
 
 void test_app_side() {
@@ -477,6 +559,74 @@ void test_app_side() {
           fill_ota_config(ocfg, cfg) == Status::NotFound);
     check("confirm_self вне слотов -> NotFound", confirm_self(cfg) == Status::NotFound);
 
+    ota::Service::instance().shutdown();
+}
+
+// ─────── 5b. Одна загрузка = одна попытка (загрузчик + сервис OTA) ─────────
+
+void test_single_trial_count() {
+    (void)std::puts("счётчик попыток: загрузчик и сервис не удваивают загрузку:");
+
+    const Config cfg = make_cfg(0u, /*max_attempts*/ 2u);
+    reset_world(cfg);
+
+    const uint32_t crc_a = place_image(0u, 31u);
+    const uint32_t crc_b = place_image(1u, 32u);
+    put_record(0u, ota::proto::State::Running, crc_a);
+    put_record(1u, ota::proto::State::Activated, crc_b);
+
+    // Первая загрузка: загрузчик начислил попытку №1.
+    Decision d{};
+    check("загрузчик: решение", L().evaluate(d) == Status::Ok);
+    check("загрузчик: грузим активированный слот",
+          d.action == Action::Load && d.slot == 1u && d.trial);
+    check_eq<uint32_t>("загрузчик: попытка №1", d.attempts, 1u);
+
+    simulate_running_from(1u);
+    ota::Config ocfg{};
+    check("fill_ota_config", fill_ota_config(ocfg, cfg) == Status::Ok);
+    ocfg.transport = nullptr;
+    ocfg.keep_awake = false;
+    ocfg.use_watchdog_stall = false;
+    check("сервис OTA поднят", ota::Service::instance().init(ocfg) == Status::Ok);
+
+    ota::BootInfo bi{};
+    check("сервис: boot_check", ota::Service::instance().boot_check(bi) == Status::Ok);
+    check("сервис: попытка не начислена повторно",
+          bi.valid && bi.trial && !bi.rollback_needed);
+    check_eq<uint32_t>("сервис: та же попытка №1", bi.boot_attempts, 1u);
+    // Повторный boot_check в той же загрузке (его же делает confirm_self)
+    // тоже не должен начислять попытку снова.
+    ota::BootInfo bi_again{};
+    check("сервис: повторный boot_check",
+          ota::Service::instance().boot_check(bi_again) == Status::Ok);
+    check_eq<uint32_t>("сервис: повторный boot_check — та же попытка №1",
+                       bi_again.boot_attempts, 1u);
+    ota::Service::instance().shutdown();
+
+    // Вторая загрузка без подтверждения: загрузчик начисляет попытку №2 —
+    // последнюю разрешённую. Сервис обязан считать её же, а не №3.
+    Decision d2{};
+    check("второй запуск загрузчика", L().evaluate(d2) == Status::Ok);
+    check("второй запуск: всё ещё пробный слот",
+          d2.action == Action::Load && d2.slot == 1u && d2.trial);
+    check_eq<uint32_t>("загрузчик: попытка №2", d2.attempts, 2u);
+
+    simulate_running_from(1u);
+    check("сервис OTA поднят снова", ota::Service::instance().init(ocfg) == Status::Ok);
+    ota::BootInfo bi2{};
+    check("сервис: boot_check #2", ota::Service::instance().boot_check(bi2) == Status::Ok);
+    check("сервис: предела ещё не достигли",
+          bi2.valid && bi2.trial && !bi2.rollback_needed);
+    check_eq<uint32_t>("сервис: попытка №2, не №3", bi2.boot_attempts, 2u);
+
+    // Подтверждение на последней разрешённой попытке обязано сработать.
+    check("confirm_self подтверждает загрузку", confirm_self(cfg) == Status::Ok);
+    ota::SlotRecord rec{};
+    (void)read_record(1u, rec);
+    check("слот подтверждён (Running)",
+          rec.state == static_cast<uint8_t>(ota::proto::State::Running));
+    check_eq<uint32_t>("счётчик сброшен после подтверждения", rec.boot_attempts, 0u);
     ota::Service::instance().shutdown();
 }
 
@@ -728,6 +878,72 @@ void test_layout_guard() {
                        L().stats().jumps - jumps_before, 0u);
 }
 
+// ─────── 7b. Метка раскладки: смешанные boot/app несовместимы ──────────────
+//
+// F4-раскладка менялась несовместимо (boot 16K/meta 0x4000 -> boot 32K/meta
+// 0xC0000). Смешанная пара «новый загрузчик + старое приложение» стирает
+// половину загрузчика при записи метаданных, а «старый загрузчик + новое
+// приложение» оставляет OTA мёртвым. Поэтому оба образа несут метку раскладки
+// и отказываются работать с чужой.
+void test_layout_tag_migration() {
+    (void)std::puts("метка раскладки: смешанные boot/app отвергаются:");
+
+    Config cfg = make_cfg();
+    LayoutTag old_tag = layout_tag_for(kLayout);
+    old_tag.version = kLayoutTagVersion - 1u;
+
+    // 1. Старый образ (метка другой версии) под новым загрузчиком не грузится.
+    reset_world(cfg);
+    const uint32_t crc_old = place_image_in(kLayout, 0u, 41u, &old_tag);
+    put_record(0u, ota::proto::State::Verified, crc_old);
+    Decision d{};
+    check("evaluate", L().evaluate(d) == Status::Ok);
+    check("образ с чужой версией метки -> Stay/LayoutMismatch",
+          d.action == Action::Stay && d.reason == Reason::LayoutMismatch);
+    check("прыжка не было", B().jumps == 0u);
+    ota::SlotRecord rec{};
+    check("метка не испорчена (не Failed)", read_record(0u, rec) && rec.verified());
+
+    // 2. Образ без метки (прошивка старой сборки) не грузится даже как
+    //    «образ без метки» (первая прошивка).
+    const LayoutTag no_tag{};
+    reset_world(cfg);
+    (void)place_image_in(kLayout, 0u, 42u, &no_tag);
+    Decision d2{};
+    (void)L().evaluate(d2);
+    check("старый образ без метки -> Stay/LayoutMismatch",
+          d2.action == Action::Stay && d2.reason == Reason::LayoutMismatch);
+
+    // 3. Метка другой геометрии (например, прежняя F4-раскладка).
+    Layout old_layout = kLayout;
+    old_layout.boot_size = 16u * 1024u;
+    const LayoutTag old_geo = layout_tag_for(old_layout);
+    reset_world(cfg);
+    const uint32_t crc_geo = place_image_in(kLayout, 0u, 43u, &old_geo);
+    put_record(0u, ota::proto::State::Verified, crc_geo);
+    Decision d3{};
+    (void)L().evaluate(d3);
+    check("другая геометрия -> Stay/LayoutMismatch",
+          d3.action == Action::Stay && d3.reason == Reason::LayoutMismatch);
+
+    // 4. Приложение под чужим загрузчиком не включает OTA и не подтверждает
+    //    загрузку (иначе писало бы метаданные не туда).
+    reset_world(cfg);
+    F().preload(cfg.layout.boot_offset, &old_tag, sizeof old_tag);
+    simulate_running_from(1u);
+    ota::Config ocfg{};
+    check("fill_ota_config: загрузчик чужой версии -> NotSupported",
+          fill_ota_config(ocfg, cfg) == Status::NotSupported);
+    check("confirm_self: загрузчик чужой версии -> NotSupported",
+          confirm_self(cfg) == Status::NotSupported);
+
+    // 5. С меткой текущей раскладки всё работает.
+    reset_world(cfg);
+    simulate_running_from(1u);
+    check("fill_ota_config: совпадающая метка -> Ok",
+          fill_ota_config(ocfg, cfg) == Status::Ok);
+}
+
 
 // Ключи для проверки подписи в загрузчике. Первый — тестовый ключ сборки
 // mock (совпадает с MCFRAME_OTA_PUBLIC_KEY_HEX по умолчанию в boot.cpp),
@@ -792,6 +1008,33 @@ void test_signature_policy() {
     // загрузчик принял бы неподписанный образ «по умолчанию».
     check("signed без верификатора отвергнут",
           L().init(signed_cfg) == Status::InvalidArg);
+
+    // F1/G4 (REQUIRE_SIGNATURE=1, VERIFY_SIGNATURE=0): ECDSA в загрузчике
+    // отсутствует, подписанная политика опирается на маркер kRecFlagSignOk,
+    // выставленный OTA-приёмником после проверки подписи. Моделируем это
+    // маркерной политикой — верификатор не задан, init обязан принять.
+    Config marker_cfg = base;
+    marker_cfg.require_signature = true;
+    marker_cfg.marker_only_signature = true;
+    marker_cfg.allow_unrecorded_image = false;
+    reset_world(marker_cfg);
+    check("signed marker-only без верификатора принят",
+          L().init(marker_cfg) == Status::Ok);
+    const uint32_t crc_marker = place_image(0u, 27u);
+    put_record(0u, ota::proto::State::Verified, crc_marker);
+    Decision md{};
+    check("marker-only: неподписанный образ отвергнут",
+          L().evaluate(md) == Status::Ok && md.action == Action::Stay &&
+          md.reason == Reason::UnsignedImage);
+    ota::SlotRecord marker_rec{};
+    check("marker-only: метка читается", g_store.load(0u, marker_rec) == Status::Ok);
+    marker_rec.state = static_cast<uint8_t>(ota::proto::State::Verified);
+    marker_rec.flags = ota::kRecFlagCrcOk | ota::kRecFlagSignOk;
+    check("marker-only: метка с маркером записана",
+          g_store.store(0u, marker_rec) == Status::Ok);
+    check("marker-only: reinit", L().init(marker_cfg) == Status::Ok);
+    check("marker-only: образ с маркером грузится",
+          L().evaluate(md) == Status::Ok && md.can_load() && md.slot == 0u);
 
     signed_cfg.verify_signature = &verify_image_signature;
     reset_world(signed_cfg);
@@ -927,6 +1170,62 @@ void test_signature_wiring() {
     ota::Service::instance().shutdown();
 }
 
+void test_anti_rollback() {
+    (void)std::puts("anti-rollback в загрузчике:");
+
+    // Активированный старый слот при живом новом не грузим: снимаем
+    // активацию и загружаем установленный (более новый) слот.
+    Config base = make_cfg();
+    reset_world(base);
+    simulate_running_from(1u);                   // работаем из слота 1 (v10)
+    const uint32_t crc_a = place_image(0u, 41u);
+    const uint32_t crc_b = place_image(1u, 42u);
+    put_record(0u, ota::proto::State::Activated, crc_a, kImageSize, 0u, 0u,
+               nullptr, 9u);
+    put_record(1u, ota::proto::State::Running, crc_b, kImageSize, 0u, 0u,
+               nullptr, 10u);
+    Decision d{};
+    check("оценка", L().evaluate(d) == Status::Ok);
+    check("старый Activated отклонён, грузим установленный",
+          d.action == Action::Load && d.slot == 1u && !d.trial);
+    ota::SlotRecord rec{};
+    check("старый слот снят с активации",
+          read_record(0u, rec) &&
+          rec.state == static_cast<uint8_t>(ota::proto::State::Verified));
+
+    // Обычная ситуация «работает старый Running, лежит новый Verified» — не
+    // откат: новый ещё не активирован, грузим текущий.
+    reset_world(base);
+    simulate_running_from(0u);
+    const uint32_t crc_c = place_image(0u, 43u);
+    const uint32_t crc_d = place_image(1u, 44u);
+    put_record(0u, ota::proto::State::Running, crc_c, kImageSize, 0u, 0u,
+               nullptr, 9u);
+    put_record(1u, ota::proto::State::Verified, crc_d, kImageSize, 0u, 0u,
+               nullptr, 10u);
+    check("reinit", L().init(base) == Status::Ok);
+    check("оценка при непроверенном новом", L().evaluate(d) == Status::Ok);
+    check("грузим работающий старый, пока новый не активирован",
+          d.action == Action::Load && d.slot == 0u);
+
+    // Автоматический откат после исчерпания пробных загрузок обязан работать,
+    // даже если прежний слот старее сломанного пробного.
+    Config roll = make_cfg(0u, /*max_attempts*/ 1u);
+    reset_world(roll);
+    simulate_running_from(1u);
+    const uint32_t crc_e = place_image(0u, 45u);
+    const uint32_t crc_f = place_image(1u, 46u);
+    put_record(0u, ota::proto::State::Running, crc_e, kImageSize, 0u, 0u,
+               nullptr, 9u);
+    put_record(1u, ota::proto::State::Activated, crc_f, kImageSize, 0u, 0u,
+               nullptr, 10u);
+    check("reinit rollback", L().init(roll) == Status::Ok);
+    Decision d1{}, d2{};
+    check("первая пробная", L().evaluate(d1) == Status::Ok && d1.slot == 1u);
+    check("вторая попытка -> откат", L().evaluate(d2) == Status::Ok);
+    check("откат на старый слот разрешён", d2.action == Action::Load && d2.slot == 0u);
+}
+
 void test_version_wiring() {
     (void)std::puts("версия прошивки: порог отката и версия установленного образа:");
 
@@ -936,10 +1235,13 @@ void test_version_wiring() {
 
     Config version_cfg = base;
     version_cfg.fw_version = 0x00020003u;
+    version_cfg.max_boot_attempts = 7u;
     ota::Config ocfg{};
     check("fill_ota_config с версией",
           fill_ota_config(ocfg, version_cfg) == Status::Ok);
     check_eq<uint32_t>("fw_version перенесён", ocfg.fw_version, 0x00020003u);
+    check_eq<uint32_t>("max_boot_attempts перенесён",
+                       ocfg.max_boot_attempts, 7u);
 
     // Версия установленного образа — максимум среди годных записей слотов.
     reset_world(base);
@@ -982,14 +1284,18 @@ int main() {
     test_image_damaged_after_verify();
     test_attempts_note_fallback();
     test_trial_and_rollback();
+    test_rollback_write_failure();
     test_app_side();
+    test_single_trial_count();
     test_window_and_hash();
     test_unrecorded_image();
     test_layout_guard();
+    test_layout_tag_migration();
     test_signature_policy();
     test_meta_backup_fallback();
     test_signature_wiring();
     test_version_wiring();
+    test_anti_rollback();
 
     (void)std::printf("\nвсего проверок: %d, провалов: %d\n", g_total, g_failed);
     if (g_failed != 0) (void)std::puts("FAIL");

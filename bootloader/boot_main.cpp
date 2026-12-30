@@ -191,6 +191,11 @@ int main() {
 #if MCFRAME_BOOT_REQUIRE_SIGNATURE && MCFRAME_BOOT_VERIFY_SIGNATURE
     // F4: загрузчик перепроверяет ECDSA сам.
     bcfg.verify_signature = &boot::verify_image_signature;
+#elif MCFRAME_BOOT_REQUIRE_SIGNATURE
+    // F1/G4: подпись в загрузчик не влезает. Политика signed опирается на
+    // маркер kRecFlagSignOk: OTA-приёмник в приложении проверяет подпись и
+    // выставляет флаг, а загрузчик обязан его требовать.
+    bcfg.marker_only_signature = true;
 #endif
 #if MCFRAME_BOOTLOADER_OTA
     // Окно ожидания обслуживает приёмник (см. host_poll/host_active).

@@ -217,4 +217,80 @@ inline constexpr Layout kBoard = {
 
 static_assert(kBoard.valid(), "раскладка сборки непригодна: слоты/метаданные пересекаются");
 
+// ─────────────────────── Версия/метка раскладки образов ─────────────────────
+//
+// F4-РАСКЛАДКА МЕНЯЛАСЬ НЕСОВМЕСТИМО: старый загрузчик жил в 16 КБ и хранил
+// метаданные OTA по смещению 0x4000 (сектор 1), а новый занимает 32 КБ
+// (секторы 0–1) и перенёс метаданные в 0xC0000 (сектор 10), слот A — в 0x10000.
+// Частичное обновление недопустимо:
+//   * СТАРОЕ приложение под НОВЫМ загрузчиком пишет метаданные по 0x4000 —
+//     прямо в сектор 1 нового 32-КБ загрузчика — и стирает половину его кода;
+//   * НОВОЕ приложение под СТАРЫМ загрузчиком не видит метаданные по 0xC0000:
+//     OTA и откат молча не работают.
+// Поэтому загрузчик и приложение ОБЯЗАНЫ прошиваться ВМЕСТЕ, а каждая
+// сборка несёт в образе метку kImageLayoutTag (магия + версия + хеш геометрии
+// Layout). Загрузчик ищет метку в образе слота и отказывается грузить образ с
+// чужой меткой; приложение сверяет метку в области загрузчика и при
+// несовпадении не включает OTA (см. fill_ota_config/confirm_self). Старый
+// образ метки не содержит вовсе, поэтому смешанная пара отвергается.
+//
+// ВАЖНО: при любом несовместимом изменении раскладки (boot/slot/meta/NVS)
+// увеличивайте kLayoutTagVersion. Хеш геометрии ловит и несовпадение адресов,
+// и версия — явный сигнал «образы должны меняться вместе».
+inline constexpr uint64_t kLayoutTagMagic = 0x4D43464C4C41594FULL;
+#ifndef MCFRAME_FLASH_LAYOUT_VERSION
+#define MCFRAME_FLASH_LAYOUT_VERSION 2u
+#endif
+inline constexpr uint32_t kLayoutTagVersion =
+    static_cast<uint32_t>(MCFRAME_FLASH_LAYOUT_VERSION);
+
+/// Метка раскладки, вшитая в образ загрузчика и приложения (.rodata).
+/// Магия + версия + хеш геометрии: старого образа здесь просто нет.
+struct LayoutTag {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t layout_hash;
+};
+
+constexpr uint32_t layout_hash_mix(uint32_t h, uint32_t value) noexcept {
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        h ^= (value >> (i * 8u)) & 0xFFu;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/// Хеш геометрии раскладки (FNV-1a): ни один адрес/размер не должен
+/// совпасть при несовместимой раскладке.
+constexpr uint32_t layout_geometry_hash(const Layout& l) noexcept {
+    uint32_t h = 2166136261u;
+    h = layout_hash_mix(h, l.boot_offset);
+    h = layout_hash_mix(h, l.boot_size);
+    h = layout_hash_mix(h, l.slot_offset[0]);
+    h = layout_hash_mix(h, l.slot_offset[1]);
+    h = layout_hash_mix(h, l.slot_size[0]);
+    h = layout_hash_mix(h, l.slot_size[1]);
+    h = layout_hash_mix(h, l.meta_offset);
+    h = layout_hash_mix(h, l.meta_size);
+    h = layout_hash_mix(h, l.meta_backup_offset);
+    h = layout_hash_mix(h, l.meta_backup_size);
+    return h;
+}
+
+constexpr LayoutTag layout_tag_for(const Layout& l) noexcept {
+    return LayoutTag{kLayoutTagMagic, kLayoutTagVersion, layout_geometry_hash(l)};
+}
+
+constexpr bool layout_tag_matches(const LayoutTag& tag, const Layout& l) noexcept {
+    const LayoutTag expected = layout_tag_for(l);
+    return tag.magic == expected.magic && tag.version == expected.version &&
+           tag.layout_hash == expected.layout_hash;
+}
+
+/// Метка ТЕКУЩЕГО образа. Линкер обязан сохранить её в образе (на неё есть
+/// ссылка из boot.cpp, см. image_layout_tag()). Загрузчик ищет такую же метку
+/// в образе слота, приложение — в образе загрузчика.
+__attribute__((used)) inline constexpr LayoutTag kImageLayoutTag = layout_tag_for(kBoard);
+
+
 } // namespace embed::boot
