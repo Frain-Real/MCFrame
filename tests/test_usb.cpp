@@ -728,6 +728,41 @@ void test_usb_hal_fake_smoke() {
     }
 }
 
+void pack_setup(uint8_t* b, uint8_t type, uint8_t req, uint16_t value,
+                uint16_t index, uint16_t len) {
+    b[0] = type;
+    b[1] = req;
+    b[2] = static_cast<uint8_t>(value);
+    b[3] = static_cast<uint8_t>(value >> 8);
+    b[4] = static_cast<uint8_t>(index);
+    b[5] = static_cast<uint8_t>(index >> 8);
+    b[6] = static_cast<uint8_t>(len);
+    b[7] = static_cast<uint8_t>(len >> 8);
+}
+
+void test_f4_rx_grxstsp() {
+    std::puts("F4 OTG RX/GRXSTSP:");
+    usb::fake::otg_reset_fake();
+    embed::stm32f4g4::usb::OtgFsHal hal;
+    usb::cdc::Acm acm;
+    usb::Port port(hal, acm);
+    check("F4 RX init", hal.init(usb::Port::on_setup, nullptr, &port) == Status::Ok);
+    uint8_t setup[8]{};
+    pack_setup(setup, 0x80u, 0x06u, 0x0100u, 0u, 18u);
+    usb::fake::otg_push_rx(0u, 6u, setup, sizeof(setup));
+    hal.poll();
+    check("F4 GRXSTSP popped from 0x20", usb::fake::g_otg_rxq_head == 1u);
+    check("F4 EP0 IN armed for device descriptor",
+          (usb::fake::otg_reg_value(0x900u) & (1u << 31)) != 0u &&
+          (usb::fake::otg_reg_value(0x910u) & 0x7Fu) == 18u);
+    usb::fake::otg_complete_tx(0u);
+    hal.poll();
+    check("F4 EP0 IN captured 18 descriptor bytes",
+          usb::fake::g_otg_tx_log_len[0] == 18u &&
+          usb::fake::g_otg_tx_log[0][0] == 18u &&
+          usb::fake::g_otg_tx_log[0][1] == 1u);
+}
+
 }
 
 int main() {
@@ -743,6 +778,7 @@ int main() {
     test_cdc_transport();
     test_rndis();
     test_usb_hal_fake_smoke();
+    test_f4_rx_grxstsp();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return g_failed == 0 ? 0 : 1;
