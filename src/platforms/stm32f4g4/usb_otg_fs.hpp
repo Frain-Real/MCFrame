@@ -54,6 +54,10 @@ private:
     Size          ctrl_out_len_ = 0u;
     Size          ctrl_pos_ = 0u;
     embed::usb::Setup pending_setup_{};
+    // Control IN данные копируются: ep0_write асинхронный (продолжение по
+    // XFRC), а вызывающий код передаёт временные буферы (get_configuration,
+    // qualifier, ответы класса), которые к следующему poll уже не живы.
+    uint8_t       ctrl_in_buf_[512]{};
     const uint8_t* ctrl_in_data_ = nullptr;
     Size          ctrl_in_len_ = 0u;
     Size          ctrl_in_pos_ = 0u;

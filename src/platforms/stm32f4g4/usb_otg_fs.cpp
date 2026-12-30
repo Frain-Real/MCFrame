@@ -375,7 +375,10 @@ void OtgFsHal::handle_ep0_in_done() noexcept {
 Status OtgFsHal::ep0_write(const void* data, Size len) noexcept {
     if (!inited_) return Status::Unavailable;
     if (len != 0u && data == nullptr) return Status::InvalidArg;
-    ctrl_in_data_ = static_cast<const uint8_t*>(data);
+    if (len > sizeof(ctrl_in_buf_)) return Status::NoMemory;
+    const auto* src = static_cast<const uint8_t*>(data);
+    for (Size i = 0u; i < len; ++i) ctrl_in_buf_[i] = src[i];
+    ctrl_in_data_ = ctrl_in_buf_;
     ctrl_in_len_ = len;
     ctrl_in_pos_ = 0u;
     ctrl_in_active_ = true;

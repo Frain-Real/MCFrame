@@ -40,6 +40,9 @@ private:
     uint8_t ctrl_out_[4096]{};
     Size ctrl_out_len_ = 0u;
     Size ctrl_pos_ = 0u;
+    // Control IN данные копируются: ep0_write асинхронный (продолжение по
+    // CTR_TX), а вызывающий код передаёт временные буферы.
+    uint8_t ctrl_in_buf_[512]{};
     const uint8_t* ctrl_in_ = nullptr;
     Size ctrl_in_len_ = 0u;
     Size ctrl_in_pos_ = 0u;

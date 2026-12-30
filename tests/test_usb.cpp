@@ -954,6 +954,48 @@ void test_f4_ep0_control_out() {
           (usb::fake::otg_reg_value(0xB00u) & (1u << 21)) == 0u);
 }
 
+void test_ep0_in_copy() {
+    std::puts("EP0 IN buffer lifetime:");
+    uint8_t data[100]{};
+    for (size_t i = 0u; i < sizeof(data); ++i) data[i] = static_cast<uint8_t>(i + 1u);
+    // F4
+    {
+        usb::fake::otg_reset_fake();
+        embed::stm32f4g4::usb::OtgFsHal hal;
+        check("F4 copy init", hal.init(nullptr, nullptr, nullptr) == Status::Ok);
+        uint8_t stack_buf[100]{};
+        std::memcpy(stack_buf, data, sizeof(data));
+        check("F4 ep0_write 100B", hal.ep0_write(stack_buf, sizeof(stack_buf)) == Status::Ok);
+        std::memset(stack_buf, 0xEEu, sizeof(stack_buf));
+        usb::fake::otg_complete_tx(0u);
+        hal.poll();
+        usb::fake::otg_complete_tx(0u);
+        hal.poll();
+        check("F4 remaining EP0 IN chunk survives caller overwrite",
+              usb::fake::g_otg_tx_log_len[0] == 100u &&
+              std::memcmp(usb::fake::g_otg_tx_log[0], data, sizeof(data)) == 0);
+        check("F4 ep0_write too big rejected", hal.ep0_write(stack_buf, 10000u) == Status::NoMemory);
+    }
+    // G4
+    {
+        usb::fake::g4_reset_fake();
+        embed::stm32g4::usb::UsbFsG4Hal hal;
+        check("G4 copy init", hal.init(nullptr, nullptr, nullptr) == Status::Ok);
+        uint8_t stack_buf[100]{};
+        std::memcpy(stack_buf, data, sizeof(data));
+        check("G4 ep0_write 100B", hal.ep0_write(stack_buf, sizeof(stack_buf)) == Status::Ok);
+        std::memset(stack_buf, 0xEEu, sizeof(stack_buf));
+        usb::fake::g4_inject_in_done(0u);
+        hal.poll();
+        usb::fake::g4_inject_in_done(0u);
+        hal.poll();
+        check("G4 remaining EP0 IN chunk survives caller overwrite",
+              usb::fake::g_g4_tx_log_len[0] == 100u &&
+              std::memcmp(usb::fake::g_g4_tx_log[0], data, sizeof(data)) == 0);
+        check("G4 ep0_write too big rejected", hal.ep0_write(stack_buf, 10000u) == Status::NoMemory);
+    }
+}
+
 void test_f4_set_address() {
     std::puts("F4 OTG SET_ADDRESS:");
     usb::fake::otg_reset_fake();
@@ -1029,6 +1071,7 @@ int main() {
     test_f4_rx_fifo0();
     test_f4_endpoints_and_bulk();
     test_f4_ep0_control_out();
+    test_ep0_in_copy();
     test_f4_set_address();
     test_g4_epn_r_toggle();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
