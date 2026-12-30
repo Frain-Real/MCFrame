@@ -188,9 +188,10 @@ int main() {
     bcfg.storage   = &g_flash;
     bcfg.layout    = kLayout;
     bcfg.window_ms = kWindowMs;
-    // Проверка подписи зашитым в образ ключом: при signed-политике загрузчик
-    // не верит одному флагу метки, а перепроверяет подпись сам.
+#if MCFRAME_BOOT_REQUIRE_SIGNATURE && MCFRAME_BOOT_VERIFY_SIGNATURE
+    // F4: загрузчик перепроверяет ECDSA сам.
     bcfg.verify_signature = &boot::verify_image_signature;
+#endif
 #if MCFRAME_BOOTLOADER_OTA
     // Окно ожидания обслуживает приёмник (см. host_poll/host_active).
     bcfg.host_poll   = &host_poll;

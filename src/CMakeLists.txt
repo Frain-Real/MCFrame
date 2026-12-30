@@ -305,21 +305,16 @@ endif()
 # а не «молчаливым» отключением SHA.
 target_compile_definitions(MCFrame PUBLIC
     MCFRAME_BOOT_VERIFY_HASH=${MCFRAME_BOOT_VERIFY_HASH}
-    MCFRAME_BOOT_REQUIRE_SIGNATURE=${MCFRAME_BOOT_REQUIRE_SIGNATURE})
+    MCFRAME_BOOT_REQUIRE_SIGNATURE=${MCFRAME_BOOT_REQUIRE_SIGNATURE}
+    MCFRAME_BOOT_VERIFY_SIGNATURE=${MCFRAME_BOOT_VERIFY_SIGNATURE})
 if(MCFRAME_OTA_PUBLIC_KEY)
     target_compile_definitions(MCFrame PUBLIC
         MCFRAME_OTA_PUBLIC_KEY_HEX="${MCFRAME_OTA_PUBLIC_KEY}")
 endif()
-if(_mcframe_meta_backup_mode STREQUAL "ON")
-    set(_mcframe_meta_backup 1)
-elseif(_mcframe_meta_backup_mode STREQUAL "OFF")
-    set(_mcframe_meta_backup 0)
-else()
-    set(_mcframe_meta_backup 1)
-endif()
 target_compile_definitions(MCFrame PUBLIC MCFRAME_META_BACKUP=${_mcframe_meta_backup})
-if(MCU_TARGET STREQUAL "stm32f4")
-    # 16-КБ bootloader: таблица CRC32 (1 КБ) не помещается с запасом.
+if(MCU_TARGET MATCHES "^stm32")
+    # F1/F4 ограничены размером загрузчика/слота: таблица CRC32 (1 КБ)
+    # не помещается с запасом, экономия заметна и в приложении.
     target_compile_definitions(MCFrame PUBLIC MCFRAME_CRC_SMALL=1)
 endif()
 

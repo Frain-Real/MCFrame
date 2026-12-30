@@ -78,6 +78,25 @@ else()
     set(MCFRAME_BOOT_VERIFY_HASH 1)
     set(MCFRAME_BOOT_REQUIRE_SIGNATURE 1)
 endif()
+# Перепроверка подписи самим загрузчиком. На 128-КБ платах (F1/G4) образ
+# загрузчика не вмещает ECDSA; там signed-политика проверяет флаг kRecFlagSignOk,
+# который выставляет OTA-приёмник приложения после проверки подписи. На F4
+# загрузчик 32 КБ и проверяет подпись сам.
+if(MCFRAME_BOOT_SECURITY STREQUAL "signed")
+    if(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "mock")
+        set(MCFRAME_BOOT_VERIFY_SIGNATURE 1)
+    else()
+        set(MCFRAME_BOOT_VERIFY_SIGNATURE 0)
+        message(STATUS "MCFrame: signed на ${MCU_TARGET}: загрузчик проверяет флаг/hash, подпись проверяет OTA-приёмник")
+    endif()
+elseif(MCU_TARGET STREQUAL "mock")
+    # На стенде тесты политики signed используют встроенный верификатор.
+    set(MCFRAME_BOOT_VERIFY_SIGNATURE 1)
+else()
+    set(MCFRAME_BOOT_VERIFY_SIGNATURE 0)
+endif()
+message(STATUS "MCFrame: проверка подписи загрузчиком=${MCFRAME_BOOT_VERIFY_SIGNATURE}")
+
 # Публичный ключ ECDSA P-256 (X||Y, 64 байта = 128 hex-символов), которым
 # проверяется подпись OTA-образа. Зашивается в загрузчик и приложение.
 set(MCFRAME_OTA_PUBLIC_KEY "" CACHE STRING
@@ -95,21 +114,7 @@ if(MCFRAME_BOOT_REQUIRE_SIGNATURE AND NOT MCFRAME_OTA_PUBLIC_KEY)
     message(FATAL_ERROR "MCFRAME_BOOT_SECURITY=signed требует MCFRAME_OTA_PUBLIC_KEY: "
                         "подпись нечем проверять")
 endif()
-# Резервная копия метаданных OTA. По умолчанию включена для ВСЕХ целей:
-# раскладка резервирует область под неё (F4 16K, G4 4K, F1/mock 2K), а
-# осознанное -DMCFRAME_META_BACKUP=OFF возвращает прежнее поведение сборки.
-option(MCFRAME_META_BACKUP "Резервная копия метаданных OTA (все цели)" ON)
-
 message(STATUS "MCFrame: boot security=${MCFRAME_BOOT_SECURITY}")
-if(MCU_TARGET STREQUAL "stm32f4")
-    if(MCFRAME_BOOT_SECURITY STREQUAL "crc")
-        message(STATUS "MCFrame: F4 boot использует CRC32 явно (16-КБ сектор); "
-                       "SHA/signed: -DMCFRAME_BOOT_SECURITY=sha|signed")
-    else()
-        message(WARNING "MCFrame: F4 boot security=${MCFRAME_BOOT_SECURITY} "
-                        "может не уложиться в 16 КБ; проверьте размер bootloader_fw")
-    endif()
-endif()
 set_property(CACHE MCFRAME_IMAGE PROPERTY STRINGS flat slot)
 
 # Квант round-robin для задач одного приоритета, тиков (0 — выключен).
@@ -118,8 +123,21 @@ set(MCFRAME_TIME_SLICE_TICKS "0" CACHE STRING
     "Квант round-robin в тиках (0 = выключен)")
 
 # Логи: сколько записей хранить и какой уровень компилировать.
-set(MCFRAME_LOG_ENTRIES "8" CACHE STRING "Записей в кольце логов")
-set(MCFRAME_LOG_LEVEL "3" CACHE STRING "Порог логов: 0 Error .. 3 Debug")
+# F1 в слот 52 КБ не вмещает отладочные логи: по умолчанию для него 0/1.
+if(NOT DEFINED MCFRAME_LOG_ENTRIES)
+    if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "slot")
+        set(MCFRAME_LOG_ENTRIES "1" CACHE STRING "Записей в кольце логов")
+    else()
+        set(MCFRAME_LOG_ENTRIES "8" CACHE STRING "Записей в кольце логов")
+    endif()
+endif()
+if(NOT DEFINED MCFRAME_LOG_LEVEL)
+    if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "slot")
+        set(MCFRAME_LOG_LEVEL "0" CACHE STRING "Порог логов: 0 Error .. 3 Debug")
+    else()
+        set(MCFRAME_LOG_LEVEL "3" CACHE STRING "Порог логов: 0 Error .. 3 Debug")
+    endif()
+endif()
 
 # Сколько ядер планировщика компилируется в код. На одноядерных MCU
 # значение 1: очереди и поиск наименее загруженного ядра тогда не нужны.
@@ -144,7 +162,17 @@ if(NOT _mcframe_meta_backup_mode MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR
         "MCFRAME_META_BACKUP: ожидается AUTO|ON|OFF, получено '${MCFRAME_META_BACKUP}'")
 endif()
-message(STATUS "MCFrame: meta backup=${_mcframe_meta_backup_mode}")
+if(_mcframe_meta_backup_mode STREQUAL "ON")
+    set(_mcframe_meta_backup 1)
+elseif(_mcframe_meta_backup_mode STREQUAL "OFF")
+    set(_mcframe_meta_backup 0)
+elseif(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4" OR MCU_TARGET STREQUAL "mock")
+    set(_mcframe_meta_backup 1)
+else()
+    # F1: слоты 52 КБ, резервный журнал не помещается в образ загрузчика.
+    set(_mcframe_meta_backup 0)
+endif()
+message(STATUS "MCFrame: meta backup=${_mcframe_meta_backup}")
 
 # Печатать отчёт об аварии (Fault/panic) через платформенный лог.
 #
@@ -152,8 +180,13 @@ message(STATUS "MCFrame: meta backup=${_mcframe_meta_backup_mode}")
 # BKP) и перезагрузка остаются, печать — нет. Это нужно, если приложение
 # переполняет слот 52 КБ; приложение может само вызвать fault::last().
 if(NOT DEFINED MCFRAME_FAULT_REPORT)
-    set(MCFRAME_FAULT_REPORT ON CACHE BOOL
-        "Печатать отчёт об аварии (OFF экономит ~400 Б Flash)")
+    if(MCU_TARGET STREQUAL "stm32")
+        set(MCFRAME_FAULT_REPORT OFF CACHE BOOL
+            "Печатать отчёт об аварии (OFF экономит ~400 Б Flash)")
+    else()
+        set(MCFRAME_FAULT_REPORT ON CACHE BOOL
+            "Печатать отчёт об аварии (OFF экономит ~400 Б Flash)")
+    endif()
 endif()
 message(STATUS "MCFrame: отчёт об аварии=${MCFRAME_FAULT_REPORT}")
 

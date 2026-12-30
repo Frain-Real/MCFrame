@@ -122,6 +122,9 @@ struct Decision {
 #ifndef MCFRAME_BOOT_REQUIRE_SIGNATURE
 #define MCFRAME_BOOT_REQUIRE_SIGNATURE 0
 #endif
+#ifndef MCFRAME_BOOT_VERIFY_SIGNATURE
+#define MCFRAME_BOOT_VERIFY_SIGNATURE 1
+#endif
 
 /// Проверка подписи образа. Контракт совпадает с ota::SignatureVerifier, но
 /// объявлен здесь, чтобы загрузчику не требовался заголовок сервиса OTA.
@@ -166,9 +169,9 @@ struct Config {
     /// переопределить для конкретного Loader.
     bool verify_hash = (MCFRAME_BOOT_VERIFY_HASH != 0);
 
-    /// Требовать, чтобы метка слота подтверждала проверенную подпись
-    /// (kRecFlagSignOk). Сама подпись проверяется при OTA-приёме; загрузчик
-    /// лишь не даёт обойти эту проверку. Политика signed включает это поле.
+    /// Требовать подтверждённую подпись (kRecFlagSignOk). На F4 загрузчик
+    /// перепроверяет ECDSA сам; на F1/G4 (16–20 КБ загрузчика) полагается на
+    /// флаг, выставленный OTA-приёмником после проверки подписи.
     bool require_signature = (MCFRAME_BOOT_REQUIRE_SIGNATURE != 0);
 
     /// Верификатор подписи для приёмника OTA. Переносится в ota::Config:

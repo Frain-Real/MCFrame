@@ -39,7 +39,7 @@ else()
     target_link_options(bootloader_fw PRIVATE -Oz -Wl,--gc-sections)
     # Загрузчик не печатает: строки/формат занимают место в его секторе.
     # Диагностика остаётся в приложении.
-    target_compile_definitions(bootloader_fw PRIVATE MCFRAME_BOOT_LOGS=0)
+    target_compile_definitions(bootloader_fw PRIVATE MCFRAME_BOOT_LOGS=0 MCFRAME_FAULT_REPORT=0)
 
     # Образ загрузчика: адрес и размер — из общей раскладки.
     mcframe_firmware_bootloader(bootloader_fw)

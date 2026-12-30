@@ -30,13 +30,13 @@
 # ---------------------------------------------------------------------------
 
 if(MCU_TARGET STREQUAL "stm32f4")
-    # F4: 16K boot (сектор 0) + 16K meta-журнал (сектор 1) +
-    # 32K NVS (секторы 2-3) + 448K слот A + 384K слот B +
-    # 16K meta-backup (начало сектора 11) = 912K.
-    # Метаданные лежат В СВОЁМ 16K-секторе рядом с загрузчиком; обновление —
-    # append 80-байтной записи без стирания сектора. Слот A — 0x10000.
-    set(_layout_boot "16K")
-    set(_layout_slot "448K")
+    # F4: 32K boot (секторы 0-1: ECDSA-проверка подписи) +
+    # 32K NVS (секторы 2-3) + 320K слот A (секторы 4-6) +
+    # 384K слот B (секторы 7-9) + 16K meta (сектор 10) +
+    # 16K meta-backup (сектор 11). Итого 800K из 1M; слот A — 0x10000.
+    # Метаданные лежат в своём секторе 10; backup — в отдельном секторе 11.
+    set(_layout_boot "32K")
+    set(_layout_slot "320K")
     set(_layout_slot1 "384K")
     set(_layout_total "1M")
     set(_layout_meta "16K")
@@ -68,7 +68,7 @@ else()
 endif()
 
 # Осознанно выключенный backup освобождает зарезервированную под него область.
-if(NOT MCFRAME_META_BACKUP)
+if(NOT _mcframe_meta_backup)
     set(_layout_meta_backup "0K")
 endif()
 
@@ -118,7 +118,7 @@ math(EXPR _flash_base  "0x08000000")
 
 # ── NVS: отдельная область, не пересекающаяся со слотами/meta ───────────────
 #
-# F4: NVS лежит СРАЗУ ЗА загрузчиком, в секторах 2-3 (по 16K). Это
+# F4: NVS лежит СРАЗУ ЗА загрузчиком (32K), в секторах 2-3 (по 16K). Это
 # единственный безопасный вариант на 1 МБ: секторы F4 — 16/64/128K, а слоты
 # и meta занимают остальное. 32K = два банка по 16K, каждый — целый сектор.
 # Flat-образ F4 линкуется только до начала NVS (32K): self-test в неё не
@@ -154,11 +154,11 @@ endif()
 if(MCU_TARGET STREQUAL "stm32f4")
     # meta — сразу за загрузчиком; NVS — следующие два 16K-сектора;
     # слот A — с 0x10000. Метаданные больше не лежат в конце.
-    math(EXPR _meta_off    "${_boot_size}")
-    math(EXPR _nvs_offset "${_boot_size} + ${_meta_size}")
+    math(EXPR _nvs_offset "${_boot_size}")
     math(EXPR _slot0_off  "${_nvs_offset} + ${_nvs_size}")
     math(EXPR _slot1_off  "${_slot0_off} + ${_slot_size}")
-    math(EXPR _meta_backup_off "${_slot1_off} + ${_slot1_size}")
+    math(EXPR _meta_off   "${_slot1_off} + ${_slot1_size}")
+    math(EXPR _meta_backup_off "${_meta_off} + ${_meta_size}")
     math(EXPR _flash_end  "${_meta_backup_off} + ${_meta_backup_size}")
 else()
     math(EXPR _slot0_off  "0 + ${_boot_size}")

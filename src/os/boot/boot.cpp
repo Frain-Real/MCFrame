@@ -359,13 +359,8 @@ Status Loader::evaluate(Decision& out) noexcept {
         return Status::Ok;
     }
 
-    // ── Подпись образа ──
-    //
-    // Флаг kRecFlagSignOk — не доказательство: его мог выставить старый
-    // приёмник, повреждённая метка или злоумышленник с доступом к метаданным.
-    // При signed-политике загрузчик ПЕРЕПРОВЕРЯЕТ подпись сам, по зашитому в
-    // образ ключу и по заново посчитанному SHA-256 образа. Неподписанный или
-    // подписанный чужим ключом образ не грузится.
+#if MCFRAME_BOOT_VERIFY_SIGNATURE
+    // Флаг kRecFlagSignOk — не доказательство: перепроверяем подпись сами.
     if (cfg_.require_signature) {
         bool sig_ok = (rec.hash_kind == static_cast<uint8_t>(ota::proto::HashKind::Sha256)) &&
                       (rec.signature_kind == ota::kSignKindEcdsaP256) &&
@@ -392,6 +387,7 @@ Status Loader::evaluate(Decision& out) noexcept {
             return Status::Ok;
         }
     }
+#endif
 
     out.slot       = slot;
     out.image_size = rec.image_size;
