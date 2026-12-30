@@ -7,6 +7,7 @@
 #   ./build.sh stm32g4         # Phase 0 stub
 #   ./build.sh esp32c3         # Phase 0 stub (нужен ESP-IDF toolchain)
 #   ./build.sh mock Release    # mock, конфигурация Release
+#   ./build.sh mock Debug -DMCFRAME_SANITIZE=ON   # host-тесты с ASan/UBSan
 #
 # Третий и последующие аргументы уходят в cmake как есть:
 #   ./build.sh stm32 Release -DMCFRAME_LTO=OFF
@@ -77,7 +78,7 @@ if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
     case "${TARGET}" in
         mock)
             echo "  Нужны: cmake >= 3.20 и компилятор C++ (g++ или clang++);"
-            echo "         в Debug включаются ASan/UBSan."
+            echo "         ASan/UBSan по умолчанию выключены: -DMCFRAME_SANITIZE=ON."
             echo "  Соберутся: ${BUILD_DIR}/example/example_host,"
             echo "             ${BUILD_DIR}/bootloader/bootloader_host и тесты."
             echo "  Дальше: ${BUILD_DIR}/example/example_host"

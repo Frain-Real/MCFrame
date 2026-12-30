@@ -11,12 +11,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build_type: [Debug, Release]
+        include:
+          - build_type: Debug
+            cmake_args: -DMCFRAME_SANITIZE=ON
+          - build_type: Release
+            cmake_args: -DMCFRAME_SANITIZE=OFF
     steps:
       - uses: actions/checkout@v4
 
       - name: Configure + build
-        run: ./build.sh mock ${{ matrix.build_type }}
+        run: ./build.sh mock ${{ matrix.build_type }} ${{ matrix.cmake_args }}
 
       - name: Tests (ASan/UBSan в Debug, LTO в Release)
         run: ctest --test-dir .build/mock --output-on-failure
@@ -34,7 +38,7 @@ jobs:
             g++-multilib lib32asan8 lib32ubsan1
 
       - name: Configure + build (32-bit, ASan/UBSan)
-        run: ./build.sh mock Debug -DMCFRAME_32BIT=ON
+        run: ./build.sh mock Debug -DMCFRAME_32BIT=ON -DMCFRAME_SANITIZE=ON
 
       - name: Tests (32-bit)
         run: ctest --test-dir .build/mock --output-on-failure
@@ -58,15 +62,14 @@ jobs:
               -DMCFRAME_OTA_PUBLIC_KEY=60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299
           - name: global-allocator
             # ASan перехватывает malloc до main() и конфликтует с override.
-            cmake_args: >-
-              -DMCFRAME_OVERRIDE_GLOBAL_ALLOCATOR=ON -DMCFRAME_SANITIZE=OFF
+            cmake_args: -DMCFRAME_OVERRIDE_GLOBAL_ALLOCATOR=ON
     steps:
       - uses: actions/checkout@v4
 
       - name: Configure
         run: |
           cmake -S . -B .build/options -DMCU_TARGET=mock \
-            -DCMAKE_BUILD_TYPE=Debug ${{ matrix.cmake_args }}
+            -DCMAKE_BUILD_TYPE=Debug -DMCFRAME_SANITIZE=OFF ${{ matrix.cmake_args }}
 
       - name: Build
         run: cmake --build .build/options -j2

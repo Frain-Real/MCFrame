@@ -627,7 +627,7 @@ embed::rust::run();        // если Rust-приложение слинков�
 
 - Host: `./build.sh mock Debug && ctest --test-dir .build/mock --output-on-failure` — 34 набора (ядро, IPC, память, таймеры, NVS, OTA/метаданные, boot, power, watchdog, net/W5500, RNDIS, MQTT/HTTP/DNS/SNTP, TLS, USB, littlefs, shell, RTC, Rust bridge, тесты платформы). Для новых изменений число растёт; ориентируйтесь на `ctest --test-dir .build/mock -N`.
 - Fuzz (`MCFRAME_FUZZ=ON`, Clang/libFuzzer): цели `fuzz_http_url`, `fuzz_ota_payload` и расширяемый набор (OTA-декодер, DHCP/DNS/HTTP/MQTT/RNDIS/SNTP и др.); в CI каждая цель гоняется `-runs=2000` на корпусе. Сборка в `.build/fuzz/tests/fuzz/`.
-- Coverage: `./tools/coverage.sh .build/coverage` (gcovr), минимум 60% в CI. Sanitizers: `-DMCFRAME_SANITIZE=ON` (mock). 32-bit: `-DMCFRAME_32BIT=ON` (mock, multilib).
+- Coverage: `./tools/coverage.sh .build/coverage` (gcovr), минимум 60% в CI; coverage собирается без санитайзеров. Sanitizers: `-DMCFRAME_SANITIZE=ON` (mock, по умолчанию OFF; CI включает ASan/UBSan в Debug-сборках). 32-bit: `-DMCFRAME_32BIT=ON` (mock, multilib).
 - CI (`.github/workflows/`): mock Debug/Release; mock-32bit; матрица опций (`MCFRAME_MAX_CORES`, `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, `MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR`); `target_plan.py --check`; stm32 F4/G4 phase2/phase3; sanitizers; сборка C3 в ESP-IDF 6.0.2 и проверки проекта; mcflash-тесты; stm32-cross (flat/shell/slot, бюджеты 20K/52K/128K); Rust host+ARM; mbedTLS host/компиляция; fuzz-smoke; coverage.
 
 ## <a id="hil"></a>HIL

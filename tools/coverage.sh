@@ -3,7 +3,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 build="${1:-$root/.build/coverage}"
 cmake -S "$root" -B "$build" -DMCU_TARGET=mock -DCMAKE_BUILD_TYPE=Debug \
-      -DMCFRAME_COVERAGE=ON
+      -DMCFRAME_COVERAGE=ON -DMCFRAME_SANITIZE=OFF
 cmake --build "$build" --parallel
 ctest --test-dir "$build" --output-on-failure
 if ! command -v gcovr >/dev/null; then

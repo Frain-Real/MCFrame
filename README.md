@@ -47,6 +47,10 @@ TLS для F4/G4 включается `MCFRAME_MBEDTLS=ON` (нужны сабм�
 ./build.sh mock Debug
 ctest --test-dir .build/mock --output-on-failure     # 34 набора; число растёт
 
+# Host-тесты с ASan/UBSan (по умолчанию санитайзеры выключены)
+./build.sh mock Debug -DMCFRAME_SANITIZE=ON
+ctest --test-dir .build/mock --output-on-failure
+
 # STM32F1
 ./build.sh stm32 Release                          # flat
 ./build.sh stm32 Release -DMCFRAME_IMAGE=slot     # загрузчик + два слота
@@ -70,7 +74,7 @@ export PATH="$PWD/.build/mbedtls-venv/bin:$PATH"
 
 # 32-bit host (нужен multilib)
 sudo apt-get install -y g++-multilib lib32asan8 lib32ubsan1
-./build.sh mock Debug -DMCFRAME_32BIT=ON
+./build.sh mock Debug -DMCFRAME_32BIT=ON -DMCFRAME_SANITIZE=ON
 ctest --test-dir .build/mock --output-on-failure
 
 # Fuzz (Clang/libFuzzer)

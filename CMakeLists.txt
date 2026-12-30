@@ -251,6 +251,7 @@ if(MCFRAME_SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
 endif()
+message(STATUS "MCFrame: sanitizers=${MCFRAME_SANITIZE} coverage=${MCFRAME_COVERAGE} fuzz=${MCFRAME_FUZZ}")
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/mcu_flags.cmake)
 

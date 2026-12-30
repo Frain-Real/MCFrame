@@ -17,13 +17,11 @@ if(MCFRAME_32BIT)
     list(APPEND MCU_ARCH_FLAGS -m32)
 endif()
 
-# Санитайзеры ловят порчу памяти и UB, которые на MCU проявляются
-# как «загадочные» HardFault.
-set(MCFRAME_SANITIZE ON CACHE BOOL "Включить ASan/UBSan для mock-сборки")
-if(MCFRAME_SANITIZE)
-    list(APPEND MCU_C_FLAGS   -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer)
-    list(APPEND MCU_CXX_FLAGS -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer)
-    set(MCU_LINK_OPTIONS -fsanitize=address,undefined)
+# ASan/UBSan здесь не включаем: флаги и сама опция MCFRAME_SANITIZE
+# (default OFF) задаются в корневом CMakeLists.txt — один источник истины.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    list(APPEND MCU_C_FLAGS   -g -O0)
+    list(APPEND MCU_CXX_FLAGS -g -O0)
 else()
     list(APPEND MCU_C_FLAGS   -g -O2)
     list(APPEND MCU_CXX_FLAGS -g -O2)
