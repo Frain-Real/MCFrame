@@ -8,7 +8,6 @@ include(GNUInstallDirs)
 
 # ─────────── Ядро ОС (не зависит от платформы) ───────────
 set(OS_CORE_SOURCES
-    os/random.cpp
     os/fault/fault.cpp
     os/log/log.cpp
     os/shell/shell.cpp
