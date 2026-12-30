@@ -661,12 +661,6 @@ inline void RndisSocket::on_tcp(const uint8_t* src, uint16_t, const uint8_t* dat
         return;
     }
     if (state_ != State::Established) return;
-    if ((flags & 0x01u) != 0u) {
-        ack_ = seq + 1u + static_cast<uint32_t>(tlen - ihl);
-        (void)send_tcp(0x10u, nullptr, 0u);
-        state_ = State::ClosedByPeer;
-        return;
-    }
     const Size dlen = tlen - ihl;
     if (dlen > 0u) {
         if (seq > ack_) {
@@ -684,8 +678,12 @@ inline void RndisSocket::on_tcp(const uint8_t* src, uint16_t, const uint8_t* dat
                 if (n < dlen - behind) ++dropped_;    // не влезло: остаток придёт повтором
             }
         }
-        (void)send_tcp(0x10u, nullptr, 0u);
     }
+    if ((flags & 0x01u) != 0u && seq + static_cast<uint32_t>(dlen) == ack_) {
+        ack_ += 1u;
+        state_ = State::ClosedByPeer;
+    }
+    if (dlen > 0u || (flags & 0x01u) != 0u) (void)send_tcp(0x10u, nullptr, 0u);
 }
 
 } // namespace embed::net
