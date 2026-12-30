@@ -4,9 +4,6 @@
 #include "../iplatform.hpp"
 namespace embed {
 
-// ----------------------------------------------------------------------------
-// Base helpers
-// ----------------------------------------------------------------------------
 
 constexpr uint32_t Gcd(uint32_t a, uint32_t b) noexcept
 {
@@ -18,9 +15,6 @@ constexpr uint32_t Gcd(uint32_t a, uint32_t b) noexcept
     return a;
 }
 
-// ----------------------------------------------------------------------------
-// Calendar date/time
-// ----------------------------------------------------------------------------
 
 struct DateTime
 {
@@ -74,8 +68,7 @@ constexpr bool IsValid(const DateTime& dt) noexcept
     return true;
 }
 
-// Civil date -> days since Unix epoch.
-// Алгоритм в стиле Howard Hinnant, без libc.
+// Civil date -> days since Unix epoch (Howard Hinnant, без libc).
 constexpr int64_t DaysFromCivil(int y, int m, int d) noexcept
 {
     y -= (m <= 2) ? 1 : 0;
@@ -101,8 +94,7 @@ constexpr uint64_t ToEpochSeconds(const DateTime& dt) noexcept
                 static_cast<int64_t>(dt.minute) * 60 +
                 static_cast<int64_t>(dt.second);
 
-    // Даты раньше эпохи Unix — ошибка вызывающего. Прежде значение молча
-    // схлопывалось в 0, что выглядело как «1 января 1970».
+// Даты раньше эпохи Unix — ошибка вызывающего.
     if (s <= 0) {
         return 0;
     }
@@ -155,9 +147,6 @@ constexpr DateTime FromEpochSeconds(uint64_t epoch_sec) noexcept
     };
 }
 
-// ----------------------------------------------------------------------------
-// Timer module
-// ----------------------------------------------------------------------------
 
 enum class Repeat : uint8_t
 {
@@ -166,9 +155,6 @@ enum class Repeat : uint8_t
     Weekly
 };
 
-// Платформенный слой приходит из platform::ops(). Никаких «platform_enter_critical»
-// здесь больше нет: их дублировал общий Lock из common.hpp, и оба варианта
-// были не реализованы.
 
  inline void platform_timer_init() noexcept {platform::ops().timer_init();}
  inline bool platform_timer_can_period_ms(uint32_t period_ms) noexcept {return platform::ops().timer_can_period_ms(period_ms);}
@@ -176,8 +162,7 @@ enum class Repeat : uint8_t
  inline void platform_timer_start() noexcept {platform::ops().timer_start();}
  inline void platform_timer_stop() noexcept {platform::ops().timer_stop();}
 
-// TimerSetPeriodMs() должен программировать аппаратный таймер так,
-// чтобы его прерывание вызывалось каждые period_ms.
+// TimerSetPeriodMs() должен программировать аппаратный таймер так, чтобы прерывание шло каждые period_ms.
 
 template <
     uint8_t MaxTimers,
@@ -199,32 +184,25 @@ public:
     };
     struct Config
     {
-        // Минимальный период аппаратного тика.
-        // Желательно 1 мс, если железо позволяет.
+// Минимальный период аппаратного тика (желательно 1 мс).
         uint32_t min_tick_ms = 1;
 
-        // Максимальный период аппаратного тика.
-        // Обычно 1000 мс достаточно для календарных будильников.
+// Максимальный период (обычно 1000 мс).
         uint32_t max_tick_ms = 1000;
 
-        // Тик по умолчанию, если нет активных таймеров/будильников.
+// Тик по умолчанию, если нет активных таймеров/будильников.
         uint32_t default_tick_ms = 10;
 
-        // Период проверки календарных будильников.
-        // Если есть активный будильник, модуль попытается сделать тик
-        // кратным этому значению.
+// Период проверки календарных будильников; тик старается быть ему кратным.
         uint32_t alarm_tick_ms = 1000;
 
-        // Максимальное число "догоняющих" вызовов периодического таймера
-        // за один тик, если прерывания были задержаны.
+// Максимум догоняющих вызовов периодического таймера за один тик.
         uint8_t max_catchup = 3;
 
-        // Если true, календарное время считается валидным сразу.
-        // Обычно нужно только для тестов.
+// Считать календарное время валидным сразу (обычно для тестов).
         bool start_time_valid = false;
     };
 
-    // Init / start
     static Status Init(const Config& cfg) noexcept
     {
         Lock lock;
@@ -244,8 +222,7 @@ public:
         if (cfg_.max_catchup == 0) {
             cfg_.max_catchup = 1;
         }
-        // alarm_tick_ms должен делиться на тик, иначе ComputeDesiredTickLocked
-        // не сможет подобрать общий период.
+// alarm_tick_ms должен делиться на тик (ComputeDesiredTickLocked).
         if (cfg_.alarm_tick_ms < cfg_.min_tick_ms) {
             cfg_.alarm_tick_ms = cfg_.min_tick_ms;
         }
@@ -309,16 +286,8 @@ public:
         return Status::Ok;
     }
 
-    // Hardware ISR entry
 
-    // Вызывать из обработчика прерывания аппаратного таймера.
-    // Например:
-    //
-    // extern "C" void TIM6_IRQHandler()
-    // {
-    //     OsTimer::TickIsr();
-    // }
-    //
+// Вызывать из обработчика прерывания аппаратного таймера.
     static void TickIsr() noexcept
     {
         Lock lock;                       // прерывания уже запрещены, но
@@ -327,29 +296,17 @@ public:
 
         ProcessTimers(now_ms_);
         ProcessAlarms(now_ms_);
-        // Системный тик: сюда подключаются периодические системные функции,
-        // например scheduler::tick().
+// Системный тик: периодические системные функции (например scheduler::tick()).
         SystemTick();
     }
 
-    // Функция системного тика.
-    // Если у вас уже есть Scheduler::Tick(), зарегистрируйте его через
-    // RegisterSystemHook(), либо вручную добавьте вызов сюда.
     static void SystemTick() noexcept
     {
         RunSystemHooks();
     }
 
-    // System hooks
 
-    // Регистрация периодической системной функции, которая будет вызываться
-    // каждый системный тик.
-    //
-    // Пример подключения планировщика:
-    //
-    // void SchedulerTickHook(void*) { Scheduler::Tick(); }
-    // OsTimer::RegisterSystemHook(SchedulerTickHook, nullptr);
-    //
+// Регистрация функции, вызываемой каждый системный тик.
     static Status RegisterSystemHook(Callback_h cb, void* arg) noexcept
     {
         if (cb == nullptr) {
@@ -368,7 +325,6 @@ public:
         return Status::Aborted;
     }
 
-    // Software timers
     static Status CreateTimer(uint32_t period_ms,
                               bool periodic,
                               Callback_h cb,
@@ -417,7 +373,7 @@ public:
         s.seq++;
         Status st = UpdateTickLocked();
         if (st != Status::Ok) {
-            // Откат.
+// Откат.
             s.active = false;
             s.seq++;
             return st;
@@ -487,10 +443,8 @@ public:
         return Status::Ok;
     }
 
-    // Calendar alarms
 
-    // Устанавливает календарный будильник.
-    // Требует синхронизированного времени: сначала вызвать SyncTime().
+// Установить календарный будильник; требует SyncTime().
     static Status SetAlarm(const DateTime& at,
                            Repeat repeat,
                            Callback_h cb,
@@ -507,8 +461,7 @@ public:
         }
 
         const uint64_t due = ToEpochSeconds(at);
-        // Одноразовый будильник в прошлом сработал бы немедленно — это
-        // почти всегда ошибка вызывающего, поэтому сообщаем о ней явно.
+// Одноразовый будильник в прошлом — ошибка вызывающего.
         if (repeat == Repeat::Once && due <= NowEpochSeconds()) {
             return Status::InvalidArg;
         }
@@ -550,14 +503,8 @@ public:
         return Status::Ok;
     }
 
-    // Time synchronization
 
-    // Синхронизация календарного времени.
-    //
-    // Например, после получения времени из RTC или по сети:
-    //
-    // OsTimer::SyncTime(1735689600ULL, 0);
-    //
+// Синхронизация календарного времени (epoch, offset).
     static Status SyncTime(uint64_t epoch_sec, uint32_t ms = 0) noexcept
     {
         if (ms >= 1000) {
@@ -575,8 +522,7 @@ public:
         return Status::Ok;
     }
 
-    // Плавная/ручная корректировка календарного времени.
-    // Положительное значение двигает время вперёд, отрицательное назад.
+// Ручная корректировка: положительное значение двигает вперёд, отрицательное назад.
     static Status AdjustTimeMs(int32_t delta_ms) noexcept
     {
         Lock lock;
@@ -593,32 +539,20 @@ public:
         return time_valid_;
     }
 
-    /// Доступно ли монотонное время: таймер инициализирован и запущен.
-    ///
-    /// Нужно всем, кто ждёт с таймаутом: если тик не идёт, NowMs() не
-    /// растёт и любой таймаут превращается в «ждать вечно». Клиенты
-    /// (например асинхронный ввод-вывод) по этому флагу переключаются на
-    /// резервный механизм ограниченного ожидания.
+/// Доступно ли монотонное время (таймер запущен); без него таймауты не работают.
     static bool TimeAvailable() noexcept
     {
         return running_;
     }
 
-    // Монотонное время, миллисекунды.
-    //
-    // ВАЖНО: now_ms_ — 64-битное значение, а на 32-битном Cortex-M3 его
-    // чтение/запись неатомарны. TickIsr() пишет его, а читают задачи, поэтому
-    // чтение защищено критической секцией: иначе можно получить
-    // рассинхронизированные половинки (старшее слово от нового значения,
-    // младшее от старого).
+// now_ms_ — 64 бита; на Cortex-M3 чтение неатомарно, поэтому под критической секцией.
     static uint64_t NowMs() noexcept
     {
         Lock lock;
         return static_cast<uint64_t>(now_ms_);
     }
 
-    // Календарное время в секундах от 1970 года.
-    // Если время не синхронизировано, возвращает 0.
+// Календарное время, секунды с 1970; 0 — не синхронизировано.
     static uint64_t NowEpochSeconds() noexcept
     {
         Lock lock;
@@ -652,34 +586,25 @@ public:
         return FromEpochSeconds(NowEpochSeconds());
     }
 
-    /// Статическое потребление RAM модулем времени (для отчётов о памяти).
-    /// Определяется ёмкостями MaxTimers/MaxAlarms/MaxSystemHooks.
+/// Статическое потребление RAM модулем (MaxTimers/MaxAlarms/MaxSystemHooks).
     static constexpr Size static_bytes() noexcept {
         return sizeof(cfg_) + sizeof(now_ms_) + sizeof(wall_offset_ms_)
              + sizeof(tick_ms_) + sizeof(running_) + sizeof(time_valid_)
              + sizeof(timers_) + sizeof(alarms_) + sizeof(hooks_);
     }
 
-    // Принудительно пересчитать и применить тик аппаратного таймера.
-    // Полезно, если конфигурация менялась вне модуля или нужно обновить
-    // энергопотребление после остановки одного таймера.
+// Пересчитать и применить тик аппаратного таймера.
     static Status RefreshTick() noexcept
     {
         Lock lock;
         return UpdateTickLocked();
     }
 
-    // ── Энергосбережение и диагностика ──
 
-    /// Период системного тика, мс. Нужен тем, кто переводит тики во время
-    /// (супервизор энергосбережения, отчёты).
+/// Период системного тика, мс.
     static uint32_t TickMs() noexcept { return tick_ms_; }
 
-    /// Через сколько миллисекунд сработает ближайший программный таймер или
-    /// будильник. kNoDeadline — активных нет.
-    ///
-    /// Это «сколько времени у системы есть», то есть одна из границ горизонта
-    /// сна: заснуть дольше — значит проспать собственный таймер.
+/// Через сколько мс сработает ближайший таймер/будильник; kNoDeadline — активных нет.
     static uint32_t NextDeadlineMs() noexcept
     {
         Lock lock;
@@ -718,20 +643,14 @@ public:
         return best;
     }
 
-    /// Продвинуть монотонное время на delta_ms БЕЗ тиков.
-    ///
-    /// Нужно после глубокого сна: SysTick в STOP не считает, а время ОС
-    /// обязано идти — иначе таймауты и будильники «зависают» навсегда.
-    /// Обработчики сработавших таймеров/будильников вызываются ЗДЕСЬ, то есть
-    /// в контексте вызывающего (у супервизора — idle-задача), а не в
-    /// прерывании. Системные хуки (RegisterSystemHook) НЕ вызываются:
-    /// перепланирование — дело вызывающего (см. scheduler::advance_ticks).
+/// Продвинуть монотонное время на delta_ms после глубокого сна (без системных хуков).
+/// Обработчики таймеров/будильников вызываются здесь, в контексте вызывающего.
     static Status AdvanceMs(uint32_t delta_ms) noexcept
     {
         if (delta_ms == 0u) return Status::Ok;
 
         Lock lock;
-        // Время стоит — продвигать нечего: вернуть Ok значило бы соврать.
+// Время стоит — продвигать нечего.
         if (!running_) return Status::Unavailable;
 
         now_ms_ += delta_ms;
@@ -799,7 +718,6 @@ private:
     static inline AlarmSlot alarms_[kAlarmStorage]{};
     static inline HookSlot hooks_[kHookStorage]{};
 
-    // Small helpers
     static bool TimerValidLocked(const TimerHandle& h) noexcept
     {
         if (h.index >= MaxTimers) {
@@ -832,7 +750,6 @@ private:
         }
     }
 
-    // Tick selection / hardware timer configuration
     static uint32_t FitTickLocked(uint32_t g) noexcept
     {
         if (g == 0) {
@@ -844,10 +761,7 @@ private:
         if (g <= cfg_.max_tick_ms) {
             return g;
         }
-        // Если GCD больше максимального допустимого тика, ищем наибольший
-        // делитель, который помещается в ограничения платформы.
-        // Это редкая операция, она выполняется только при изменении набора
-        // таймеров, не в каждом тике.
+// GCD больше максимума — ищем наибольший допустимый делитель (редкая операция).
         for (uint32_t t = cfg_.max_tick_ms; t >= cfg_.min_tick_ms; --t) {
             if (g % t == 0) {
                 return t;
@@ -890,7 +804,7 @@ private:
         if (new_tick_ms < cfg_.min_tick_ms || new_tick_ms > cfg_.max_tick_ms) {
             return Status::Unavailable;
         }
-        // Проверка, что выбранный тик делит все активные периоды.
+// Выбранный тик должен делить все активные периоды.
         for (uint8_t i = 0; i < MaxTimers; ++i) {
             const TimerSlot& s = timers_[i];
             if (s.used && s.active && s.period_ms > 0) {
@@ -922,7 +836,6 @@ private:
         return ApplyTickLocked(desired);
     }
 
-    // Processing
     static void ProcessTimers(uint64_t now) noexcept
     {
         for (uint8_t i = 0; i < MaxTimers; ++i) {
@@ -948,8 +861,7 @@ private:
                     cb(arg);
                 }
                 fired++;
-                // Если callback изменил таймер (стоп, рестарт, удаление),
-                // не трогаем его состояние.
+// Если callback изменил таймер (стоп/рестарт/удаление), не трогаем его состояние.
                 if (!(timers_[i].used &&
                       timers_[i].active &&
                       timers_[i].seq == seq)) {
@@ -962,8 +874,7 @@ private:
                 }
                 timers_[i].due_ms += period;
             }
-            // Если таймер всё ещё сильно позади, не устраиваем burst,
-            // а синхронизируем его относительно текущего момента.
+// Таймер сильно позади — синхронизируем, а не устраиваем burst.
             if (timers_[i].used &&
                 timers_[i].active &&
                 timers_[i].due_ms <= now) {
@@ -998,7 +909,7 @@ private:
             if (cb != nullptr) {
                 cb(arg);
             }
-            // Если callback отменил или изменил будильник, не трогаем его.
+// Если callback отменил или изменил будильник, не трогаем его.
             if (!(alarms_[i].used &&
                   alarms_[i].active &&
                   alarms_[i].seq == seq)) {
@@ -1020,9 +931,7 @@ private:
                 alarms_[i].seq++;
                 continue;
             }
-            // Если время резко уехало вперёд, не вызываем тысячи срабатываний.
-            // Будильник сработает один раз и будет перенесён на следующий
-            // корректный момент.
+// Время резко ушло вперёд — будильник сработает один раз и перенесётся.
             uint64_t due = alarms_[i].due_sec;
             if (wall_sec >= due) {
                 uint64_t delta = wall_sec - due + 1;

@@ -1,4 +1,3 @@
-// os/time/rtc.cpp
 #include "rtc.hpp"
 
 #include "../config/time_config.hpp"
@@ -28,8 +27,7 @@ Status WallClock::init() noexcept {
     if (st == Status::Ok) return Status::Ok;
     if (st != Status::TimeNotSynced && st != Status::NotFound) return st;
 
-    // RTC пуст: если ОС уже знает время (например, его только что получили
-    // по сети), сохраняем его, чтобы оно пережило сброс.
+// RTC пуст: сохраняем уже известное ОС время, чтобы оно пережило сброс.
     if (config::OsTimer::TimeValid()) {
         return persist();
     }
@@ -48,8 +46,7 @@ Status WallClock::set_epoch(uint64_t epoch_sec) noexcept {
     if (epoch_sec == 0u) return Status::InvalidArg;
     const Status st = config::OsTimer::SyncTime(epoch_sec, 0u);
     if (st != Status::Ok) return st;
-    // Ошибка записи RTC не отменяет уже установленное системное время:
-    // приложение должно знать, что время есть, но после сброса его не будет.
+// Ошибка записи RTC не отменяет установленное системное время.
     const Status w = persist();
     if (w != Status::Ok) {
         log::write_u32(log::Level::Warn, "RTC", "persist_failed",

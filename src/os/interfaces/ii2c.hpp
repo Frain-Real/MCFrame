@@ -1,4 +1,3 @@
-// ii2c.hpp
 #pragma once
 
 #include "iinterface.hpp"
@@ -7,42 +6,28 @@
 
 namespace embed {
 
-/// 7-битный адрес устройства I2C.
-///
-/// Объявлен СНАРУЖИ шаблона II2c: иначе у драйверов с разными стратегиями
-/// (Polling/Async/Dma) получились бы взаимоисключающие типы адреса, и один
-/// и тот же прикладной код нельзя было бы прогнать по всем трём.
+/// 7-битный адрес I2C (вне шаблона, общий для всех стратегий).
 struct I2cAddress {
     uint8_t value = 0u;          // 7 бит
 
     explicit constexpr I2cAddress(uint8_t a = 0u) noexcept : value(a & 0x7Fu) {}
 
-    /// Байт адреса для операции записи (бит R/W = 0).
+/// Байт адреса записи (R/W = 0).
     constexpr uint8_t writeByte() const noexcept {
         return static_cast<uint8_t>(value << 1);
     }
-    /// Байт адреса для операции чтения (бит R/W = 1).
+/// Байт адреса чтения (R/W = 1).
     constexpr uint8_t readByte() const noexcept {
         return static_cast<uint8_t>((value << 1) | 1u);
     }
-    /// Адрес допустим (не 0 и не зарезервированный диапазон).
+/// Адрес допустим.
     constexpr bool valid() const noexcept {
         return value != 0u && value < 0x78u;
     }
 };
 
-/// Интерфейс I2C (ведущий и ведомый).
-///
-/// АДРЕСАЦИЯ
-/// Адрес устройства передаётся в каждой операции, а не задаётся при
-/// конфигурации: на одной шине обычно несколько устройств, и привязывать
-/// драйвер к одному адресу неудобно.
-///
-/// ЗАВЕРШЕНИЕ ОПЕРАЦИИ
-/// Как и у UART, определяется стратегией интерфейса:
-///   Polling — драйвер опрашивает флаги в pollOnIrq();
-///   Async   — onCompleteIrq()/onErrorIrq() из обработчика событий;
-///   Dma     — onDmaComplete() из обработчика DMA.
+/// Интерфейс I2C (ведущий и ведомый). Адрес передаётся в каждой операции;
+/// завершение определяется стратегией (pollOnIrq / onCompleteIrq / onDmaComplete).
 template<typename Impl>
 class II2c : public IHwInterface<Impl>
 {
@@ -57,72 +42,61 @@ public:
         Speed      speed = Speed::Standard100k;
         bool       enableClockStretching = true;
         MasterMode role = MasterMode::Master;
-        /// Частота шины APB1 в герцах — нужна для расчёта таймингов.
-        /// Для STM32F103: 36 МГц при SYSCLK 72 МГц.
+/// Частота APB1, Гц (у STM32F103 — 36 МГц); нужна для таймингов.
         uint32_t   peripheralClockHz = 36000000u;
-        /// Собственный адрес для режима Slave.
+/// Собственный адрес для режима Slave.
         Address    ownAddress{};
     };
 
     using AsyncMode = typename IHwInterface<Impl>::AsyncMode;
 
-    // ─────────────────────────── Настройка ───────────────────────────
 
     Status configure(const Config& config) noexcept {
         return self().configure(config);
     }
 
-    // ─────────────── Асинхронный запуск операции драйвером ───────────────
 
-    /// Привязать объект завершения к следующей операции.
+/// Записать данные.
     Status setCompletion(async::completion& token) noexcept {
         return self().setCompletion(token);
     }
 
-    /// Записать данные без ожидания; завершение — через привязанный объект.
+/// Прочитать данные.
     Status startWrite(Address addr, const void* data, Size len) noexcept {
         return self().startWrite(addr, data, len);
     }
 
-    /// Прочитать данные без ожидания.
+/// Запись регистра: адрес регистра + значение (2 байта).
     Status startRead(Address addr, void* buffer, Size len) noexcept {
         return self().startRead(addr, buffer, len);
     }
 
-    /// Запись + повторный START + чтение без ожидания.
+/// Запись длинной последовательности в регистр (несколько байт подряд).
     Status startWriteRead(Address addr, const void* tx, Size tx_len,
                           void* rx, Size rx_len) noexcept {
         return self().startWriteRead(addr, tx, tx_len, rx, rx_len);
     }
 
-    /// Прервать операцию и освободить шину (STOP + сброс периферии).
+/// Чтение регистра: 1 или 2 байта.
     Status abort() noexcept { return self().abort(); }
 
-    /// Есть ли аппаратный DMA.
+/// Чтение блочное из регистра.
     static constexpr bool hasDma() noexcept { return Impl::kHasDma; }
 
-    // ─────────────────────── Операции обмена ───────────────────────
 
-    /// Подключить опрос интерфейса к ожиданию (нужно только для Polling).
-    ///
-    /// AsyncPort опрашивает интерфейс сам, но методы ниже ждут completion
-    /// напрямую: без опроса драйвер в режиме Polling не завершил бы обмен
-    /// никогда (в mock это незаметно — он завершает операцию внутри start*).
+/// Подключить опрос интерфейса к ожиданию (нужно для Polling).
     static void armPoll(async::completion& token) noexcept {
         if (async::DriverStrategy<Impl>::get() == async::Strategy::Polling) {
             token.set_poll(&poll_once, nullptr);
         }
     }
 
-    /// Снять операцию, если она НЕ завершилась (таймаут): драйвер не должен
-    /// остаться с указателем на локальный объект завершения, который вот-вот
-    /// будет уничтожен (см. IUart::releaseIfPending).
+/// Снять незавершённую операцию, чтобы драйвер не держал указатель на локальный объект.
     void releaseIfPending(async::completion& token) noexcept {
         if (self().pendingCompletion() == &token) (void)self().abort();
     }
 
-    /// Ожидание завершения операции по привязанному объекту.
-    /// Вынесено в базу: драйверу остаётся только выставить завершение.
+/// Ожидание завершения по привязанному объекту.
     static Status waitCompletion(async::completion& token,
                                  Timeout timeout) noexcept {
         if (timeout != WaitForever) {
@@ -133,7 +107,7 @@ public:
         return token.status();
     }
 
-    /// Записать данные устройству: START, адрес+W, байты, STOP.
+/// Вызывается из обработчика событий I2C.
     Status write(Address addr, const void* data, Size len, Size& written,
                  Timeout timeout = WaitForever) noexcept {
         written = 0u;
@@ -158,7 +132,7 @@ public:
         return token.status();
     }
 
-    /// Прочитать данные от устройства: START, адрес+R, байты, STOP.
+/// Вызывается из обработчика DMA (HT или TC).
     Status read(Address addr, void* buffer, Size len, Size& bytesRead,
                 Timeout timeout = WaitForever) noexcept {
         bytesRead = 0u;
@@ -183,8 +157,7 @@ public:
         return token.status();
     }
 
-    /// Запись с последующим повторным START и чтением — типовая операция
-    /// «прочитать регистр устройства». STOP между фазами НЕ ставится.
+/// Запись + повторный START + чтение (STOP между фазами не ставится).
     Status writeRead(Address addr,
                      const void* tx, Size tx_len,
                      void* rx, Size rx_len, Size& bytesRead,
@@ -214,7 +187,7 @@ public:
         return token.status();
     }
 
-    /// Прочитать один регистр (байт).
+/// Сканирование шины: найти все адреса.
     Status readRegister(Address addr, uint8_t reg, uint8_t& value,
                         Timeout timeout = WaitForever) noexcept {
         Size got = 0u;
@@ -223,7 +196,7 @@ public:
         return (got == 1u) ? Status::Ok : Status::Timeout;
     }
 
-    /// Записать один регистр (байт).
+/// Прочитать одиночный байт (адрес регистра + 1 байт).
     Status writeRegister(Address addr, uint8_t reg, uint8_t value,
                          Timeout timeout = WaitForever) noexcept {
         const uint8_t buf[2] = { reg, value };
@@ -231,8 +204,7 @@ public:
         return write(addr, buf, 2u, written, timeout);
     }
 
-    /// Сканирование шины: found[i] == true, если устройство с адресом i
-    /// ответило. Занимает до 127 операций — не вызывать в горячем пути.
+/// Сканирование шины: found[i] — устройство ответило; до 127 операций.
     Status scan(bool (&found)[128], Timeout per_addr_timeout = 5u) noexcept {
         for (unsigned i = 0u; i < 128u; ++i) found[i] = false;
 
@@ -249,16 +221,16 @@ public:
         return self().recover();
     }
 
-    // ─────────────────────── Точки входа прерываний ───────────────────────
+/// Проверка наличия устройства на адресе.
 
-    /// Операция завершена (EV-прерывание).
+/// Есть ли устройство на адресе.
     void onCompleteIrq() noexcept { self().onCompleteIrq(); }
-    /// Ошибка (NACK/AF/BERR/ARLO — ER-прерывание).
+/// Ожидание с таймаутом.
     void onErrorIrq(Status st) noexcept { self().onErrorIrq(st); }
-    /// Обслуживание без прерываний: опрос флагов.
+/// Цикл с опросом.
     void pollOnIrq() noexcept { self().pollOnIrq(); }
 
-    /// Текущий привязанный объект завершения (nullptr, если операции нет).
+/// Получить данные.
     async::completion* pendingCompletion() noexcept {
         return self().pendingCompletion();
     }
@@ -270,7 +242,7 @@ private:
     Impl&       self()       noexcept { return *static_cast<Impl*>(this); }
     const Impl& self() const noexcept { return *static_cast<const Impl*>(this); }
 
-    /// Опрос интерфейса вместо прерывания — для стратегии Polling.
+/// Работает ли драйвер.
     static void poll_once(async::completion& /*c*/, void* /*arg*/) noexcept {
         Impl::instance().pollOnIrq();
     }

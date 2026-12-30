@@ -1,6 +1,4 @@
-// fault.cpp
-// Обработчик аварии не гонится за скоростью: важнее уложиться в бюджет
-// Flash (52 КБ слота). -Os даёт заметную экономию на форматировании отчёта.
+// Обработчик аварии оптимизирован под бюджет Flash (52 КБ слота): -Os.
 #if defined(__GNUC__)
 #pragma GCC optimize("Os")
 #endif
@@ -8,10 +6,8 @@
 
 #include <cstddef>
 
-/// Слабая реализация: в загрузчике (где нет планировщика) имени задачи нет.
-/// Сильная реализация живёт в sheduler.cpp и перекрывает эту, если
-/// планировщик слинкован. Определение обязано быть в глобальной области:
-/// extern "C" внутри anonymous namespace получил бы внутреннюю линковку.
+/// Слабая реализация (в загрузчике нет планировщика); сильную даёт sheduler.cpp.
+/// Обязана быть в глобальной области: extern "C" в anonymous namespace стал бы внутренним.
 namespace embed {
 extern "C" __attribute__((weak)) const char* mcframe_fault_task_name() noexcept {
     return nullptr;
@@ -24,8 +20,7 @@ using embed::fault::Record;
 using embed::fault::Info;
 using embed::fault::Kind;
 
-/// Запись в .noinit: startup зануляет только .bss, поэтому после reset
-/// (но не после потери питания) здесь остаётся причина аварии.
+/// Запись в .noinit: startup зануляет только .bss, поэтому переживает reset.
 #if defined(MCFRAME_TARGET_MCU)
 __attribute__((section(".noinit"), used))
 #endif
@@ -109,8 +104,7 @@ void append_dec(char*& p, char* end, uint32_t v) noexcept {
     while (n > 0u && p < end) *p++ = tmp[--n];
 }
 
-/// Сохранить снимок и завершить работу: без возврата в неопределённое
-/// состояние ядра.
+/// Сохранить снимок и завершить работу; возврата нет.
 [[noreturn]] void die(Info& info) noexcept {
     embed::fault::capture(info);
     embed::fault::report();
@@ -118,8 +112,7 @@ void append_dec(char*& p, char* end, uint32_t v) noexcept {
     const embed::platform::Ops& ops = embed::platform::ops();
     if (ops.reset != nullptr) ops.reset();
 
-    // Если платформа не умеет reset (или тестовая заглушка вернулась) —
-    // остаёмся здесь: отладчик увидит точное место, а не «прыжок в мусор».
+// Если reset не сработал — остаёмся здесь (отладчик увидит место).
     for (;;) {
 #if defined(__GNUC__)
         __asm volatile("" ::: "memory");
@@ -132,9 +125,7 @@ void append_dec(char*& p, char* end, uint32_t v) noexcept {
 namespace embed::fault {
 
 bool init() noexcept {
-    // Идемпотентность: если запись уже загружена и валидна — не перечитываем.
-    // Если же записи нет (clear() или пустой .noinit), проверяем ещё раз:
-    // BKP-метка могла появиться/обновиться.
+// Идемпотентность: валидную запись не перечитываем; без записи проверяем BKP-метку.
     if (g_initialized && g_had_fault) return true;
     g_initialized = true;
     g_had_fault   = false;
@@ -144,7 +135,7 @@ bool init() noexcept {
         return true;
     }
 
-    // Полной записи нет (потеря питания?), но BKP-метка переживает и её.
+// Полной записи нет, но BKP-метка переживает потерю питания.
     uint16_t note = 0u;
     const platform::Ops& ops = platform::ops();
     if (ops.watchdog != nullptr && ops.watchdog->note_read != nullptr) {
@@ -198,8 +189,7 @@ void capture(const Info& info) noexcept {
     r.cfsr    = info.cfsr;
 
 #if !defined(MCFRAME_FAULT_REPORT) || (MCFRAME_FAULT_REPORT)
-    // Полный дамп нужен отчёту; в тихом режиме (slot) он только занимает
-    // место в образе и в записи.
+// Полный дамп нужен отчёту; в тихом режиме (slot) не включается.
     r.psr   = info.psr;
     r.sp    = info.sp;
     r.r0    = info.r0;
@@ -225,8 +215,7 @@ void capture(const Info& info) noexcept {
     g_initialized = true;
     g_had_fault   = true;
 
-    // Короткая метка переживает потерю питания, когда .noinit уже потерян.
-    // Полный PC туда не влезает, но «был Fault такого типа» — уже ответ.
+// Короткая BKP-метка переживает потерю питания, когда .noinit потерян.
     const platform::Ops& ops = platform::ops();
     if (ops.watchdog != nullptr && ops.watchdog->note_write != nullptr) {
         const uint16_t note = static_cast<uint16_t>(
@@ -282,8 +271,7 @@ void report() noexcept {
     platform_log_line(buf);
 
 #if defined(MCFRAME_FAULT_VERBOSE) && (MCFRAME_FAULT_VERBOSE)
-    // Полный набор регистров нужен отладчику, но не бюджету слота в 52 КБ.
-    // Включается -DMCFRAME_FAULT_VERBOSE=1, когда размер не критичен.
+// Полный набор регистров — только при -DMCFRAME_FAULT_VERBOSE=1.
     p = buf;
     append_str(p, end, "  hfsr=0x");
     append_hex(p, end, r.hfsr);
@@ -311,7 +299,7 @@ void report() noexcept {
     platform_log_line(buf);
 #endif
 #else
-    // Тихий режим: запись сохранена, строка не печатается.
+// Тихий режим: запись сохранена, строка не печатается.
     return;
 #endif
 }

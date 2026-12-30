@@ -1,12 +1,10 @@
-// iinterface.hpp
 #pragma once
 #include "../common.hpp"
 #include "../async/async_kernel.hpp"   // время и уступка для линейных методов
 
 namespace embed {
 
-  /// Дескриптор аппаратного интерфейса.
-  /// Заполняется наследником как static constexpr kDescriptor.
+/// Дескриптор аппаратного интерфейса; наследник задаёт static constexpr kDescriptor.
   struct InterfaceDescriptor
   {
       const char* name;
@@ -18,16 +16,7 @@ namespace embed {
       bool supportsPowerControl;
   };
 
-  /// CRTP-база для аппаратных интерфейсов.
-  ///
-  /// Исправлено относительно прежней версии:
-  ///  * деструктор был protected и НЕ virtual — удаление через
-  ///    IHwInterface<T>* давало UB; теперь public virtual;
-  ///  * descriptor() каждый наследник обязан был реализовать сам, и в
-  ///    mock-реализациях он остался без return (UB + -Werror=return-type).
-  ///    Теперь дескриптор один на наследника (kDescriptor) и берётся из базы;
-  ///  * Config{} в базе конфликтовал с Config у IUart/II2c — удалён;
-  ///  * методы помечены noexcept: в прошивке исключений нет.
+/// CRTP-база аппаратных интерфейсов; дескриптор — Impl::kDescriptor.
   template<typename Impl>
   class IHwInterface
   {
@@ -58,7 +47,6 @@ namespace embed {
           return self().ioctl(request, arg);
       }
 
-      /// Дескриптор берётся у наследника: Impl::kDescriptor.
       const InterfaceDescriptor& descriptor() const noexcept {
           return Impl::kDescriptor;
       }
@@ -77,8 +65,6 @@ namespace embed {
     protected:
       IHwInterface() = default;
 
-      // ── Помощники для линейных методов интерфейсов ──
-      // Вынесены в базу, чтобы каждый драйвер не дублировал их.
 
       static uint64_t timerNow() noexcept { return async::kernel::time_ms(); }
       static bool     timerAvailable() noexcept { return async::kernel::has_time(); }

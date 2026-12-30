@@ -1,12 +1,5 @@
-// os/kernel/backend_freertos/api.hpp
-// ---------------------------------------------------------------------------
-// ESP32-C3: kernel API поверх FreeRTOS/ESP-IDF.
-//
-// Здесь НЕТ планировщика MCFrame: на C3 WiFi/BLE требуют FreeRTOS (ADR-004).
-// Все объекты статические (configSUPPORT_STATIC_ALLOCATION=1).
-// Приоритеты MCFrame 0..7 отображаются в 12..5; верхние приоритеты IDF
-// (WiFi/BLE/таймеры) не трогаем.
-// ---------------------------------------------------------------------------
+// ESP32-C3: kernel API поверх FreeRTOS (планировщик MCFrame не используется, ADR-004).
+// Приоритеты MCFrame 0..7 отображаются в 12..5; все объекты статические.
 #pragma once
 
 #include "freertos/FreeRTOS.h"
@@ -16,7 +9,7 @@
 #include "freertos/event_groups.h"
 
 #include "../../common.hpp"
-#include "../../core/primitives/semaphore.hpp"   // sem_type
+#include "../../core/primitives/semaphore.hpp"
 
 namespace embed::kernel {
 

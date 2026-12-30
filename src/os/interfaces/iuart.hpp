@@ -1,4 +1,3 @@
-// iuart.hpp
 #pragma once
 #include "iinterface.hpp"
 #include "../async/async_completion.hpp"
@@ -6,22 +5,8 @@
 
 namespace embed {
 
-/// Интерфейс UART.
-///
-/// ДВА УРОВНЯ ИСПОЛЬЗОВАНИЯ
-///
-/// 1. Наследование (реализация драйвера). Наследник предоставляет
-///    примитивы: configure/open/close/read/write/ioctl и хуки прерываний
-///    onRxIrq()/onTxIrq()/onError().
-///
-/// 2. Прикладной код. Пишет ЛИНЕЙНО через async::AsyncPort<Hal>
-///    (см. os/async/async_port.hpp) либо блокирующими методами ниже,
-///    если асинхронный модуль не нужен.
-///
-/// Кто завершает операцию, решает стратегия интерфейса:
-///   Polling — драйвер сам, в poll_on_irq();
-///   Async   — обработчик прерывания вызывает onRxIrq()/onTxIrq();
-///   Dma     — обработчик DMA вызывает onDmaComplete().
+/// Интерфейс UART: наследник даёт примитивы и хуки прерываний; приложение использует
+/// линейный API (AsyncPort или блокирующие методы ниже). Завершение — по стратегии.
 template<typename Impl>
 class IUart : public IHwInterface<Impl>
 {
@@ -36,81 +21,57 @@ public:
         unsigned dataBits = 8u;
         Parity   parity   = Parity::None;
         StopBits stopBits = StopBits::One;
-        /// Включить аппаратное управление потоком (RTS/CTS), если есть.
+/// Включить аппаратный поток (RTS/CTS), если есть.
         bool     flowControl = false;
     };
 
     using AsyncMode = typename IHwInterface<Impl>::AsyncMode;
 
-    // ─────────────────────────── Настройка ───────────────────────────
 
     Status configure(const Config& config) noexcept {
         return self().configure(config);
     }
 
-    // ─────────────── Асинхронный запуск операции драйвером ───────────────
-    //
-    // Так работает связка с async::AsyncPort:
-    //   1. порт вызывает setCompletion(&token) и startWrite()/startRead();
-    //   2. драйвер запускает передачу и НЕ ждёт её;
-    //   3. завершение приходит из прерывания или DMA, драйвер вызывает
-    //      token->post_ok(n) / token->post_error(st);
-    //   4. порт в это время спит и просыпается по завершению.
-    //
-    // Именно поэтому приложению не нужны колбэки: пробуждение берёт на
-    // себя объект завершения.
+// Асинхронный запуск для AsyncPort: setCompletion(&token), startWrite/startRead,
+// завершение из ISR/DMA через token->post_ok()/post_error(); порт ждёт и просыпается.
 
-    /// Привязать объект завершения к следующей операции.
+/// Отправить строку с CRLF.
     Status setCompletion(async::completion& token) noexcept {
         return self().setCompletion(token);
     }
 
-    /// Запустить передачу и вернуть управление СРАЗУ.
-    /// Завершение — через привязанный setCompletion() объект.
+/// Запустить передачу и вернуться сразу; завершение — через привязанный объект.
     Status startWrite(const void* data, Size len) noexcept {
         return self().startWrite(data, len);
     }
 
-    /// Запустить приём и вернуть управление СРАЗУ.
+/// Запустить приём и вернуться сразу.
     Status startRead(void* buffer, Size capacity) noexcept {
         return self().startRead(buffer, capacity);
     }
 
-    /// Прервать текущую операцию (например по таймауту).
+/// Привязать объект завершения к текущей операции.
     Status abort() noexcept { return self().abort(); }
 
-    /// Есть ли аппаратный DMA для этого интерфейса.
+/// Включить/выключить приём.
     static constexpr bool hasDma() noexcept { return Impl::kHasDma; }
 
-    // ─────────────────────── Линейные операции ───────────────────────
-    //
-    // Обёртки над start*/completion: одно и то же ядро, поэтому логика
-    // таймаутов и разбора ошибок не дублируется.
-    //
-    // ВАЖНО про стратегию Polling: операция завершается только тогда, когда
-    // кто-то опрашивает интерфейс. AsyncPort опрашивает его сам, а линейные
-    // методы ждут completion напрямую — поэтому вооружают объект завершения
-    // опросом (armPoll). Иначе драйвер опроса не проснулся бы никогда,
-    // и работа в Polling «висела» бы до таймаута.
+// Линейные методы ждут completion напрямую, поэтому в Polling вооружают его
+// опросом (armPoll): иначе драйвер опроса не завершит операцию.
 
-    /// Подключить опрос интерфейса к ожиданию (нужно только для Polling).
+// Приём/передача в прерывании не должны перетирать друг друга.
     static void armPoll(async::completion& token) noexcept {
         if (async::DriverStrategy<Impl>::get() == async::Strategy::Polling) {
             token.set_poll(&poll_once, nullptr);
         }
     }
 
-    /// Снять операцию, если она НЕ завершилась (таймаут).
-    ///
-    /// Обязательно: объект завершения здесь локальный и умирает при выходе,
-    /// а драйвер хранит на него указатель. Без снятия операции следующий
-    /// post() из прерывания писал бы в уничтоженный объект (это ловит ASan,
-    /// а на МКУ это порча стека соседней задачи).
+/// Снять операцию, если не завершилась: драйвер не должен держать указатель на локальный объект.
     void releaseIfPending(async::completion& token) noexcept {
         if (self().pendingCompletion() == &token) (void)self().abort();
     }
 
-    /// Отправить ровно len байт, дождавшись завершения.
+/// Проверить достижимость скорости (без обязательства её применить).
     Status write(const void* data, Size len, Size& written,
                  Timeout timeout = WaitForever) noexcept {
         written = 0u;
@@ -137,7 +98,7 @@ public:
         return token.status();
     }
 
-    /// Прочитать до capacity байт, дождавшись хотя бы одного.
+/// Прочитать данные.
     Status read(void* buffer, Size capacity, Size& bytesRead,
                 Timeout timeout = WaitForever) noexcept {
         bytesRead = 0u;
@@ -164,7 +125,7 @@ public:
         return token.status();
     }
 
-    /// Отправить строку с CRLF — удобно для AT-команд и логов.
+/// Отправить буфер (в режиме вызова приём отправленных байт игнорируется).
     Status writeLine(const char* text) noexcept {
         if (text == nullptr) return Status::InvalidArg;
         Size n = 0u;
@@ -177,7 +138,7 @@ public:
         return st;
     }
 
-    /// Читать до терминатора (терминатор поглощается, в буфер не входит).
+/// Отправить строку (без завершающего нуля).
     Status readLine(void* buffer, Size capacity, Size& bytesRead,
                     uint32_t timeout = 1000u) noexcept {
         if (buffer == nullptr || capacity == 0u) return Status::InvalidArg;
@@ -204,7 +165,7 @@ public:
 
             for (Size i = 0u; i < got; ++i) {
                 if (static_cast<char>(out[bytesRead]) == '\n') {
-                    // Отбрасываем CR перед LF — обычное завершение строки.
+// Отбрасываем CR перед LF.
                     if (bytesRead > 0u && static_cast<char>(out[bytesRead - 1u]) == '\r') {
                         --bytesRead;
                     }
@@ -217,25 +178,21 @@ public:
         }
     }
 
-    // ─────────────────────── Точки входа прерываний ───────────────────────
-    //
-    // Драйвер вызывает их из своих обработчиков. Приложение их не трогает:
-    // именно поэтому колбэки писать не нужно.
+// Точки входа для драйвера (из его обработчиков); приложение их не трогает.
 
-    /// Готовность к приёму (RXNE / DMA HT/TC на приём).
+/// Вызывается из обработчика приёма.
     void onRxIrq() noexcept { self().onRxIrq(); }
-    /// Передача завершена (TXE/TC / DMA TC на передачу).
+/// Вызывается из обработчика передачи.
     void onTxIrq() noexcept { self().onTxIrq(); }
-    /// Ошибка канала (ORE/FE/NE, DMA TE, NACK на I2C).
+/// Вызывается из обработчика DMA (HT или TC).
     void onErrorIrq(Status st) noexcept { self().onErrorIrq(st); }
 
-    /// Текущий привязанный объект завершения (nullptr, если операции нет).
+/// Вызывается при ошибке линии/переполнении/четности.
     async::completion* pendingCompletion() noexcept {
         return self().pendingCompletion();
     }
 
-    /// Обслуживание без прерываний: опрос регистров.
-    /// Вызывается асинхронным модулем в цикле ожидания.
+/// Обслуживание без прерываний: опрос регистров.
     void pollOnIrq() noexcept { self().pollOnIrq(); }
 
 protected:

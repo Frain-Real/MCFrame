@@ -1,68 +1,48 @@
-// dma_config.hpp
 #pragma once
 #include <cstdint>
 
 namespace embed::config {
 
-// ВАЖНО: это карта ТОЛЬКО для STM32F1 (7 каналов DMA1, RM0008).
-// F4/G4 живут на потоках/каналах DMA1/DMA2 + CHSEL/DMAMUX и используют
-// platforms/stm32f4g4/dma_map_m4.hpp; общая таблица на два семейства
-// невозможна — у них разная модель маршрутизации.
-//
-// DMA STM32F103RB (medium density): ТОЛЬКО DMA1, 7 каналов.
-// DMA2 у этого кристалла отсутствует физически, поэтому его каналы
-// и запросы (ADC2/ADC3/SPI3/TIM5/TIM8/I2C2) здесь не описаны:
-// прежде они приводили к записи в несуществующие регистры и HardFault.
+// Карта DMA только для STM32F1 (DMA1, 7 каналов); F4/G4 — dma_map_m4.hpp.
+// DMA2 у F103 физически нет: его каналы не описывать (иначе запись в несуществующие регистры и HardFault).
 constexpr uint8_t DMA1_CHANNELS = 7;
 constexpr uint8_t DMA2_CHANNELS = 0;
 constexpr uint8_t TOTAL_CHANNELS = DMA1_CHANNELS + DMA2_CHANNELS;
 
-/// Глубина очереди арбитра каналов DMA (dma_arbiter.hpp).
-///
-/// Очередь статическая: слот хранит саму работу, объект завершения и каналы —
-/// около 130 байт на слот (точный размер даёт DmaArbiter::static_bytes()).
-/// Четыре слота — это ~520 байт RAM; этого хватает, чтобы все каналы DMA1
-/// имели по работе в очереди. Приложению с длинной очередью запросов значение
-/// поднимается здесь или флагом -DMCFRAME_DMA_ARBITER_JOBS=n.
-///
-/// Если арбитр не используется, его объект в прошивку не попадает вовсе:
-/// единственный экземпляр — статическая переменная внутри dma_arbiter.cpp,
-/// а объектный файл линкуется только при обращении.
+/// Глубина статической очереди арбитра каналов (~130 Б на слот); -DMCFRAME_DMA_ARBITER_JOBS=n.
 #ifndef MCFRAME_DMA_ARBITER_JOBS
 #define MCFRAME_DMA_ARBITER_JOBS 4
 #endif
 constexpr uint16_t DMA_ARBITER_JOBS = MCFRAME_DMA_ARBITER_JOBS;
 
-/// Запросы DMA. Строгое перечисление вместо строк: опечатка в имени
-/// периферии теперь ошибка компиляции, а не «NotSupported» в рантайме.
+/// Запросы DMA: строгое перечисление, опечатка — ошибка компиляции.
 enum class DmaRequest : uint8_t {
     None = 0,
 
-    Adc1,        // DMA1 Ch1
+    Adc1,
 
-    Spi1Rx,      // DMA1 Ch2
-    Spi1Tx,      // DMA1 Ch3
+    Spi1Rx,
+    Spi1Tx,
 
-    Spi2Rx,      // DMA1 Ch4
-    Spi2Tx,      // DMA1 Ch5
+    Spi2Rx,
+    Spi2Tx,
 
-    Usart1Tx,    // DMA1 Ch4  (совпадает со Spi2Rx — взаимоисключающие)
-    Usart1Rx,    // DMA1 Ch5
+    Usart1Tx,
+    Usart1Rx,
 
-    Usart2Rx,    // DMA1 Ch6
-    Usart2Tx,    // DMA1 Ch7
+    Usart2Rx,
+    Usart2Tx,
 
-    Usart3Tx,    // DMA1 Ch3
-    Usart3Rx,    // DMA1 Ch2
+    Usart3Tx,
+    Usart3Rx,
 
-    I2c1Tx,      // DMA1 Ch6
-    I2c1Rx,      // DMA1 Ch7
+    I2c1Tx,
+    I2c1Rx,
 
     Count_
 };
 
-/// Описание запроса: в каком канале он может обслуживаться.
-/// Один запрос может допускать несколько каналов (альтернативные маппинги).
+/// Описание запроса: допустимые каналы (возможны альтернативные маппинги).
 struct DeviceMapping {
     DmaRequest request;
     uint8_t    channels[2];
@@ -88,7 +68,7 @@ inline constexpr DeviceMapping mappings[] = {
 
 inline constexpr uint8_t mappings_count = sizeof(mappings) / sizeof(mappings[0]);
 
-/// Человекочитаемое имя запроса (для логов/отладки).
+/// Имя запроса для логов.
 inline const char* request_name(DmaRequest r) noexcept {
     switch (r) {
         case DmaRequest::None:     return "None";
