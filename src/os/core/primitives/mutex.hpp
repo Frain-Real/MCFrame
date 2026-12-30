@@ -195,6 +195,9 @@ public:
     void unlock() noexcept {
         Lock l;
         if (depth_ == 0u) return;            // разблокировка без захвата
+        // Разблокировать может только владелец: чужая задача (или код вне
+        // задачи) не должен снимать глубину, будить ожидающих и менять PI.
+        if (owner_ == nullptr || sched_api::current() != owner_) return;
         if (--depth_ != 0u) return;
 
         TaskHandler self = owner_;
