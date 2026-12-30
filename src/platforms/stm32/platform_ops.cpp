@@ -21,6 +21,8 @@
 #include "stm32f10x.h"
 #include "core_cm3.h"
 
+#include "../common/platform_ops_common.hpp"   // общий разбор Fault и validate() Ops
+
 #include <cstdint>
 
 // ─────────────── Регионы памяти: приходят из линкер-скрипта ────────────────
@@ -199,47 +201,12 @@ extern "C" __attribute__((used)) void fault_c(uint32_t* frame,
         embed::arch::armv7m::decode_exception_frame(frame, exc_return);
 
     embed::fault::Info info{};
-    info.kind = static_cast<embed::fault::Kind>(kind + 1u);
-    info.pc   = ff.pc;
-    info.lr   = ff.lr;
-    info.cfsr = SCB->CFSR;
-
-#if !defined(MCFRAME_FAULT_REPORT) || (MCFRAME_FAULT_REPORT)
-    // В тихом режиме эти поля не нужны отчёту — не тратим на них Flash/RAM.
-    info.psr   = ff.psr;
-    info.r0    = ff.r0;
-    info.r1    = ff.r1;
-    info.r2    = ff.r2;
-    info.r3    = ff.r3;
-    info.r12   = ff.r12;
-    info.sp    = ff.sp;
-    info.hfsr  = SCB->HFSR;
-    info.mmfar = SCB->MMFAR;
-    info.bfar  = SCB->BFAR;
-#endif
+    embed::platform::detail::fault_fill_info(ff, kind, info);
 
     embed::fault::capture(info);
     embed::fault::report();
-
-    const embed::platform::Ops& ops = embed::platform::ops();
-    if (ops.reset != nullptr) ops.reset();
-    for (;;) {
-        __asm volatile("" ::: "memory");
-    }
+    embed::platform::detail::fault_reset_or_hang();
 }
-
-#define MCFRAME_FAULT_WRAPPER(name, kind_value)                                \
-    extern "C" void name(void) __attribute__((naked, used));                   \
-    extern "C" void name(void) {                                               \
-        __asm volatile(                                                        \
-            "tst lr, #4          \n"                                          \
-            "ite eq              \n"                                          \
-            "mrseq r0, msp       \n"                                          \
-            "mrsne r0, psp       \n"                                          \
-            "mov r1, lr          \n"                                          \
-            "movs r2, #" #kind_value " \n"                                    \
-            "b fault_c           \n");                                        \
-    }
 
 MCFRAME_FAULT_WRAPPER(HardFault_Handler, 0)
 MCFRAME_FAULT_WRAPPER(MemManage_Handler, 1)
@@ -437,52 +404,7 @@ static const Ops kOps{
 const Ops& ops() noexcept { return kOps; }
 
 bool validate() noexcept {
-    // Проверяем ровно то, что не может проверить компилятор. Отсутствие
-    // таблицы энергосбережения проявилось бы разыменованием nullptr в
-    // idle-задаче, то есть падением в простое — самом «тихом» месте системы.
-    if (kOps.power == nullptr) return false;
-    if (kOps.power->caps == nullptr) return false;
-    if (kOps.power->sysclk_hz == nullptr) return false;
-    if (kOps.power->set_profile == nullptr) return false;
-    if (kOps.power->deep_sleep == nullptr) return false;
-    if (kOps.power->deep_sleep_horizon_ms == nullptr) return false;
-    if (kOps.power->deep_sleep_granularity_ms == nullptr) return false;
-
-    // Сторожевой таймер: его отсутствие проявилось бы падением в прерывании
-    // тика — то есть ровно там, где защита от зависаний и нужна.
-    if (kOps.watchdog == nullptr) return false;
-    if (kOps.watchdog->caps == nullptr) return false;
-    if (kOps.watchdog->closest_timeout_ms == nullptr) return false;
-    if (kOps.watchdog->start == nullptr) return false;
-    if (kOps.watchdog->kick == nullptr) return false;
-    if (kOps.watchdog->stop == nullptr) return false;
-
-    // Переход к другой прошивке: его отсутствие проявилось бы отказом
-    // загрузчика ровно в тот момент, когда исправлять уже нечего.
-    if (kOps.i2c_bind == nullptr) return false;
-    if (kOps.boot == nullptr) return false;
-    if (kOps.boot->image_base == nullptr) return false;
-    if (kOps.boot->image_plausible == nullptr) return false;
-    if (kOps.boot->jump == nullptr) return false;
-    if (kOps.boot->relocate_vectors == nullptr) return false;
-
-    // Встроенная Flash: её отсутствие проявилось бы отказом записи посреди
-    // обновления — то есть когда слот уже стёрт, а откатиться некуда.
-    if (kOps.flash == nullptr) return false;
-    if (kOps.flash->caps == nullptr) return false;
-    if (kOps.flash->capacity == nullptr) return false;
-    if (kOps.flash->page_size == nullptr) return false;
-    if (kOps.flash->write_granularity == nullptr) return false;
-    if (kOps.flash->unlock == nullptr) return false;
-    if (kOps.flash->lock == nullptr) return false;
-    if (kOps.flash->erase == nullptr) return false;
-    if (kOps.flash->program == nullptr) return false;
-    if (kOps.flash->read == nullptr) return false;
-
-    // Аварийный сброс: без него panic()/Fault не смогли бы завершиться.
-    if (kOps.reset == nullptr) return false;
-    if (kOps.fault_enable == nullptr) return false;
-    return true;
+    return detail::validate_ops(kOps);
 }
 
 } // namespace platform

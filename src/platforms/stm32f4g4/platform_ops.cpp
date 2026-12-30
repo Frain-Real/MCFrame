@@ -14,6 +14,8 @@
 
 #include "stm32m4_min.h"
 
+#include "../common/platform_ops_common.hpp"   // общий разбор Fault и validate() Ops
+
 #include <cstdint>
 
 extern "C" {
@@ -325,7 +327,7 @@ const Ops kOps{
 } // namespace
 
 const Ops& ops() noexcept { return kOps; }
-bool validate() noexcept { return true; }
+bool validate() noexcept { return detail::validate_ops(kOps); }
 
 } // namespace embed::platform
 
@@ -340,46 +342,12 @@ extern "C" __attribute__((used)) void fault_c(uint32_t* frame,
         embed::arch::armv7m::decode_exception_frame(frame, exc_return);
 
     embed::fault::Info info{};
-    info.kind = static_cast<embed::fault::Kind>(kind + 1u);
-    info.pc   = ff.pc;
-    info.lr   = ff.lr;
-    info.cfsr = SCB->CFSR;
-
-#if !defined(MCFRAME_FAULT_REPORT) || (MCFRAME_FAULT_REPORT)
-    info.psr   = ff.psr;
-    info.r0    = ff.r0;
-    info.r1    = ff.r1;
-    info.r2    = ff.r2;
-    info.r3    = ff.r3;
-    info.r12   = ff.r12;
-    info.sp    = ff.sp;
-    info.hfsr  = SCB->HFSR;
-    info.mmfar = SCB->MMFAR;
-    info.bfar  = SCB->BFAR;
-#endif
+    embed::platform::detail::fault_fill_info(ff, kind, info);
 
     embed::fault::capture(info);
     embed::fault::report();
-
-    const embed::platform::Ops& ops = embed::platform::ops();
-    if (ops.reset != nullptr) ops.reset();
-    for (;;) {
-        __asm volatile("" ::: "memory");
-    }
+    embed::platform::detail::fault_reset_or_hang();
 }
-
-#define MCFRAME_FAULT_WRAPPER(name, kind_value)                                \
-    extern "C" void name(void) __attribute__((naked, used));                   \
-    extern "C" void name(void) {                                               \
-        __asm volatile(                                                        \
-            "tst lr, #4          \n"                                          \
-            "ite eq              \n"                                          \
-            "mrseq r0, msp       \n"                                          \
-            "mrsne r0, psp       \n"                                          \
-            "mov r1, lr          \n"                                          \
-            "movs r2, #" #kind_value " \n"                                    \
-            "b fault_c           \n");                                        \
-    }
 
 MCFRAME_FAULT_WRAPPER(HardFault_Handler, 0)
 MCFRAME_FAULT_WRAPPER(MemManage_Handler, 1)
