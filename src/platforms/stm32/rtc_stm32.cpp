@@ -10,6 +10,12 @@ constexpr uint16_t kMagic = 0x4D43u;   // 'MC'
 void enable_backup() noexcept {
     RCC->APB1ENR |= RCC_APB1ENR_PWREN | RCC_APB1ENR_BKPEN;
     PWR->CR      |= PWR_CR_DBP;
+    // Источник тактирования (RTCSEL) обычно выбирает power::init(). Если он
+    // уже выбран, а RTCEN снят, включаем RTC по первому обращению — WallClock
+    // не должен зависеть от того, включали ли глубокий сон.
+    if ((RCC->BDCR & RCC_BDCR_RTCSEL) != 0u) {
+        RCC->BDCR |= RCC_BDCR_RTCEN;
+    }
 }
 
 bool rtc_clocked() noexcept {

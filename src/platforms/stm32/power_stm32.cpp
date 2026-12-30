@@ -20,12 +20,11 @@ namespace {
 
 // ───────────────────────────── Внутреннее состояние ─────────────────────────
 Config   g_cfg{};
-// g_inited/g_rtc_ready/g_rtc_prescaler читаются только кодом глубокого сна:
-// без флага сборки MCFRAME_STM32_DEEP_SLEEP их использование исчезает, и
-// [[maybe_unused]] честно говорит об этом компилятору.
+// g_rtc_prescaler нужен и обычной настройке RTC; g_inited/g_rtc_ready без
+// флага MCFRAME_STM32_DEEP_SLEEP только записываются, поэтому [[maybe_unused]].
 [[maybe_unused]] bool     g_inited      = false;
 [[maybe_unused]] bool     g_rtc_ready   = false;
-[[maybe_unused]] uint32_t g_rtc_prescaler = 0u;
+uint32_t g_rtc_prescaler = 0u;
 
 platform::PowerProfile g_profile = platform::PowerProfile::Performance;
 uint32_t g_sysclk_hz = 0u;
@@ -146,7 +145,8 @@ bool apply_low_power() noexcept {
 }
 
 // ─────────────────────────────────── RTC ───────────────────────────────────
-#if MCFRAME_STM32_DEEP_SLEEP
+// RTC настраивается всегда, а не только ради глубокого сна: на нём держится
+// WallClock (настенное время переживает сброс ядра), которому STOP не нужен.
 
 /// Доступ к регистрам резервной области: без DBP запись в RTC игнорируется.
 void enable_backup_access() noexcept {
@@ -205,6 +205,8 @@ bool rtc_config_end() noexcept {
     RTC->CRL &= ~RTC_CRL_CNF;
     return spin_until([] { return (RTC->CRL & RTC_CRL_RTOFF) != 0u; });
 }
+
+#if MCFRAME_STM32_DEEP_SLEEP
 
 uint32_t rtc_counter() noexcept {
     // Два чтения подряд: CNTH/CNTL читаются не одновременно, поэтому пара
@@ -385,46 +387,41 @@ Status init(const Config& cfg) noexcept {
         return Status::NotSupported;
     }
 
-#if MCFRAME_STM32_DEEP_SLEEP
-    if (cfg.deep_sleep_enabled) {
-        enable_backup_access();
+    g_rtc_ready = false;
+    enable_backup_access();
 
-        if (!select_rtc_clock(cfg.rtc_clock)) {
-            // Источник тактирования RTC уже выбран другим (RTCSEL пишется
-            // один раз) либо кварц не запустился.
-            g_last_error = Status::HardwareError;
-            return Status::HardwareError;
-        }
-
-        const uint32_t rtc_hz = (cfg.rtc_clock == RtcClock::Lse) ? kLseHz
-                                                                 : kLsiHzNominal;
-        g_rtc_prescaler = rtc_hz - 1u;   // счётчик RTC инкрементируется раз в секунду
-
-        if (!rtc_config_begin()) {
-            g_last_error = Status::HardwareError;
-            return Status::HardwareError;
-        }
-        RTC->PRLH = 0u;
-        RTC->PRLL = g_rtc_prescaler & 0xFFFFu;
-        if (!rtc_config_end()) {
-            g_last_error = Status::HardwareError;
-            return Status::HardwareError;
-        }
-
-        if ((RTC->CRL & RTC_CRL_RSF) == 0u) {
-            // Регистры RTC ещё не синхронизированы с тактированием RTC.
-            g_last_error = Status::Unavailable;
-            return Status::Unavailable;
-        }
-
-        // Счётчик RTC — это настенное время, которое переживает сброс ядра
-        // в резервной области. Сбрасывать его при init нельзя: иначе каждая
-        // перезагрузка откатывала бы часы назад (а с ними и интервалы сна).
-        g_rtc_ready = true;
-    } else {
-        g_rtc_ready = false;
+    if (!select_rtc_clock(cfg.rtc_clock)) {
+        // Источник тактирования RTC уже выбран другим (RTCSEL пишется
+        // один раз) либо кварц не запустился.
+        g_last_error = Status::HardwareError;
+        return Status::HardwareError;
     }
-#endif
+
+    const uint32_t rtc_hz = (cfg.rtc_clock == RtcClock::Lse) ? kLseHz
+                                                             : kLsiHzNominal;
+    g_rtc_prescaler = rtc_hz - 1u;   // счётчик RTC инкрементируется раз в секунду
+
+    if (!rtc_config_begin()) {
+        g_last_error = Status::HardwareError;
+        return Status::HardwareError;
+    }
+    RTC->PRLH = 0u;
+    RTC->PRLL = g_rtc_prescaler & 0xFFFFu;
+    if (!rtc_config_end()) {
+        g_last_error = Status::HardwareError;
+        return Status::HardwareError;
+    }
+
+    if ((RTC->CRL & RTC_CRL_RSF) == 0u) {
+        // Регистры RTC ещё не синхронизированы с тактированием RTC.
+        g_last_error = Status::Unavailable;
+        return Status::Unavailable;
+    }
+
+    // Счётчик RTC — это настенное время, которое переживает сброс ядра
+    // в резервной области. Сбрасывать его при init нельзя: иначе каждая
+    // перезагрузка откатывала бы часы назад (а с ними и интервалы сна).
+    g_rtc_ready = true;
 
     g_inited = true;
     return Status::Ok;

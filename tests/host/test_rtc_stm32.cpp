@@ -39,6 +39,14 @@ int main() {
 
     check("write 0 rejected", stm32::rtc::backend().write(0u) == Status::InvalidArg);
 
+    // Источник тактирования уже выбран, но RTCEN снят: backend обязан
+    // включить RTC по первому обращению, а не требовать power::init().
+    RCC->BDCR = RCC_BDCR_RTCSEL_LSI;
+    check("read enables RTC on demand",
+          stm32::rtc::backend().read(epoch) == Status::Ok &&
+          epoch == 1777777777ull &&
+          (RCC->BDCR & RCC_BDCR_RTCEN) != 0u);
+
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return failed == 0 ? 0 : 1;

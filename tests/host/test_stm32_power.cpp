@@ -266,6 +266,43 @@ void test_rtc_enabled_when_source_preselected() {
           (g_rcc.regs.BDCR & RCC_BDCR_RTCEN) != 0u);
 }
 
+void test_rtc_enabled_without_deep_sleep() {
+    (void)std::puts("RTC без глубокого сна (WallClock):");
+    resetHardware();
+
+    // Настенное время RTC переживает сброс ядра и без STOP.
+    g_rtc.advanceSeconds(123u);
+
+    stm32::power::Config cfg{};
+    cfg.deep_sleep_enabled = false;
+    cfg.rtc_clock          = stm32::power::RtcClock::Lsi;
+
+    check("init без глубокого сна == Ok", stm32::power::init(cfg) == Status::Ok);
+    check("доступ к резервной области разрешён (DBP)",
+          (g_pwr.cr() & PWR_CR_DBP) != 0u);
+    check("тактирование RTC выбрано (RTCSEL = LSI)",
+          (g_rcc.regs.BDCR & RCC_BDCR_RTCSEL) == RCC_BDCR_RTCSEL_LSI);
+    check("RTC включён без deep sleep",
+          (g_rcc.regs.BDCR & RCC_BDCR_RTCEN) != 0u);
+    check("LSI запущен", g_rcc.lsi_enabled());
+    check("прескалер записан (секундный счёт)",
+          g_rtc.prescaler_set() && g_rtc.prescaler() == 40000u - 1u);
+    check_eq<unsigned long long>("счётчик настенного времени сохранён",
+          g_rtc.counter(), 123ull);
+    check_eq<unsigned long long>("горизонт глубокого сна остался нулевым",
+          stm32::power::deep_sleep_horizon_ms(), 0ull);
+    check("DeepSleep не заявлен",
+          (stm32::power::caps() &
+           static_cast<uint32_t>(platform::PowerCaps::DeepSleep)) == 0u);
+
+    // Конфликт источника тактирования виден и без deep sleep.
+    resetHardware();
+    g_rcc.regs.BDCR = RCC_BDCR_RTCSEL_LSE;
+    cfg.rtc_clock   = stm32::power::RtcClock::Lsi;
+    check("чужой RTCSEL — HardwareError даже без deep sleep",
+          stm32::power::init(cfg) == Status::HardwareError);
+}
+
 }
 
 int main() {
@@ -276,6 +313,7 @@ int main() {
     test_deep_sleep_sequence();
     test_deep_sleep_clears_stale_pending();
     test_rtc_enabled_when_source_preselected();
+    test_rtc_enabled_without_deep_sleep();
     test_refuses_without_wake_source();
     test_model_catches_missing_wake_source();
     test_profiles();
