@@ -99,7 +99,7 @@ else()
 endif()
 
 foreach(_extra platform.cpp platform_adc.cpp power_stm32.cpp watchdog_stm32.cpp
-               brownout_stm32.cpp brownout_m4.cpp rtc_stm32.cpp rtc_m4.cpp
+               rtc_stm32.cpp rtc_m4.cpp
                flash_stm32.cpp flash_mock.cpp boot_stm32.cpp boot_mock.cpp)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/platforms/${MCU_TARGET}/${_extra}")
         list(APPEND OS_PLATFORM_SOURCES platforms/${MCU_TARGET}/${_extra})
