@@ -51,8 +51,8 @@ inline constexpr uint32_t kBankHeaderSize = 32u;
 inline constexpr uint32_t kRecordHeaderSize = 24u;
 inline constexpr uint32_t kMaxCipherOverhead = 32u;
 inline constexpr uint32_t kRecordMagic = 0x4E565232u;   // "NVR2"
-inline constexpr uint32_t kBankMagic   = 0x4E564232u;   // "NVB2"
-inline constexpr uint16_t kFormatVersion = 2u;
+inline constexpr uint32_t kBankMagic   = 0x4E564233u;   // "NVB3"
+inline constexpr uint16_t kFormatVersion = 3u;
 inline constexpr uint16_t kBankFlagEncrypted = 1u << 0;
 
 inline constexpr uint32_t kAlignedKeyLen = (kMaxKeyLen + 3u) & ~3u;
@@ -79,6 +79,15 @@ public:
     virtual Status open(uint64_t nonce, const void* aad, Size aad_len,
                         const void* cipher, Size len, void* out,
                         Size& plain_len) noexcept = 0;
+
+    /// Открыть запись старого формата: AAD — ключ, без доменного префикса.
+    virtual Status open_legacy(uint64_t nonce, const void* aad, Size aad_len,
+                               const void* cipher, Size len, void* out,
+                               Size& plain_len) noexcept {
+        (void)nonce; (void)aad; (void)aad_len; (void)cipher; (void)len;
+        (void)out; (void)plain_len;
+        return Status::NotSupported;
+    }
 };
 
 struct Config {
@@ -161,7 +170,7 @@ private:
         uint16_t value_len = 0u;   ///< длина значения (для encrypted — с тегом)
         uint8_t  key_len = 0u;
         uint8_t  flags = 0u;
-        uint8_t  format = 2u;      ///< 1 или 2 (старый/новый формат записи)
+        uint8_t  format = 3u;      ///< 1, 2 или 3 (формат записи/банка)
         bool     used = false;
     };
 
@@ -181,6 +190,10 @@ private:
     Status read_key(const Entry& e, char out[kMaxKeyLen + 1]) const noexcept;
     Status read_nonce(const Entry& e, uint64_t& nonce) const noexcept;
     Status read_value(const Entry& e, void* out) const noexcept;
+    Status open_entry(const Entry& e, const char* key, uint64_t nonce,
+                      const void* cipher, Size len, void* out,
+                      Size& plain_len) const noexcept;
+    Status probe_legacy_v2(bool& readable) noexcept;
 
     static uint32_t hash_key(const char* key, Size len) noexcept;
     static uint32_t align4(uint32_t n) noexcept { return (n + 3u) & ~3u; }
@@ -198,7 +211,7 @@ private:
     uint32_t      active_pos_ = 0u;
     uint32_t      count_ = 0u;
     uint16_t      schema_ = 1u;
-    uint16_t      active_format_ = 2u;
+    uint16_t      active_format_ = 3u;
     bool          needs_compact_ = false;
     bool          initialized_ = false;
 

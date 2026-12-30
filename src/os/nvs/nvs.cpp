@@ -8,6 +8,8 @@ namespace {
 
 constexpr uint32_t kBankMagicV1 = 0x4E564231u;   // "NVB1"
 constexpr uint16_t kBankVersionV1 = 1u;
+constexpr uint32_t kBankMagicV2 = 0x4E564232u;   // "NVB2"
+constexpr uint16_t kBankVersionV2 = 2u;
 constexpr uint32_t kRecordMagicV1 = 0x4E565331u; // "NVS1"
 constexpr uint32_t kRecordHeaderV1 = 32u;
 constexpr uint32_t kKeyLenV1 = 16u;
@@ -148,7 +150,7 @@ Status Store::read_key(const Entry& e, char out[kMaxKeyLen + 1]) const noexcept 
 
 Status Store::read_nonce(const Entry& e, uint64_t& nonce) const noexcept {
     nonce = 0u;
-    if (e.format != 2u) return Status::Ok;   // v1 не шифровался
+    if (e.format == 1u) return Status::Ok;   // v1 не шифровался
     uint8_t buf[8]{};
     const Status st = storage_->read(e.offset + 8u, buf, sizeof(buf));
     if (st != Status::Ok) return st;
@@ -164,6 +166,53 @@ Status Store::read_value(const Entry& e, void* out) const noexcept {
     return storage_->read(value_off, out, e.value_len);
 }
 
+Status Store::open_entry(const Entry& e, const char* key, uint64_t nonce,
+                         const void* cipher, Size len, void* out,
+                         Size& plain_len) const noexcept {
+    if (cipher_ == nullptr) return Status::NotSupported;
+    if (e.format == 2u) {
+        return cipher_->open_legacy(nonce, key, std::strlen(key),
+                                    cipher, len, out, plain_len);
+    }
+    if (e.format != kFormatVersion) return Status::NotSupported;
+    uint8_t aad[kAadPrefixSize + kMaxKeyLen]{};
+    const Size aad_len = make_aad(aad, key, std::strlen(key), e.flags,
+                                  e.value_len, nonce, e.offset, e.bank, e.seq);
+    return cipher_->open(nonce, aad, aad_len, cipher, len, out, plain_len);
+}
+
+Status Store::probe_legacy_v2(bool& readable) noexcept {
+    readable = true;
+    for (const auto& e : entries_) {
+        if (!e.used || (e.flags & kFlagEncrypted) == 0u) continue;
+        if (cipher_ == nullptr) {
+            readable = false;
+            return Status::Ok;
+        }
+        const Size overhead = cipher_->overhead();
+        if (e.value_len < overhead || e.value_len - overhead > kMaxValueLen ||
+            e.value_len > sizeof(record_)) {
+            readable = false;
+            return Status::Ok;
+        }
+        char key[kMaxKeyLen + 1]{};
+        Status st = read_key(e, key);
+        if (st != Status::Ok) return st;
+        uint64_t nonce = 0u;
+        st = read_nonce(e, nonce);
+        if (st != Status::Ok) return st;
+        st = read_value(e, record_);
+        if (st != Status::Ok) return st;
+        Size plain_len = 0u;
+        st = open_entry(e, key, nonce, record_, e.value_len, plain_, plain_len);
+        if (st != Status::Ok) {
+            readable = false;
+            return Status::Ok;
+        }
+    }
+    return Status::Ok;
+}
+
 Status Store::load_bank(uint32_t bank, uint16_t& format, uint16_t& schema,
                         uint32_t& seq, uint32_t& flags) noexcept {
     format = 0u; schema = 0u; seq = 0u; flags = 0u;
@@ -177,6 +226,15 @@ Status Store::load_bank(uint32_t bank, uint16_t& format, uint16_t& schema,
         if (get_u16(hdr + 4u) != kFormatVersion) return Status::NotFound;
         if (crc32(hdr, 28u) != get_u32(hdr + 28u)) return Status::NotFound;
         format = kFormatVersion;
+        schema = get_u16(hdr + 6u);
+        seq = get_u32(hdr + 8u);
+        flags = get_u32(hdr + 12u);
+        return Status::Ok;
+    }
+    if (magic == kBankMagicV2) {
+        if (get_u16(hdr + 4u) != kBankVersionV2) return Status::NotFound;
+        if (crc32(hdr, 28u) != get_u32(hdr + 28u)) return Status::NotFound;
+        format = 2u;
         schema = get_u16(hdr + 6u);
         seq = get_u32(hdr + 8u);
         flags = get_u32(hdr + 12u);
@@ -225,6 +283,12 @@ Status Store::scan() noexcept {
             format = kFormatVersion;
             bank_flags = get_u32(hdr + 12u);
             bank_seq = get_u32(hdr + 8u);
+        } else if (get_u32(hdr) == kBankMagicV2 &&
+                   get_u16(hdr + 4u) == kBankVersionV2 &&
+                   crc32(hdr, 28u) == get_u32(hdr + 28u)) {
+            format = 2u;
+            bank_flags = get_u32(hdr + 12u);
+            bank_seq = get_u32(hdr + 8u);
         } else if (get_u32(hdr) == kBankMagicV1 &&
                    get_u16(hdr + 4u) == kBankVersionV1 &&
                    crc32(hdr, 10u) == get_u32(hdr + 10u)) {
@@ -254,7 +318,7 @@ Status Store::scan() noexcept {
             uint8_t flags = 0u;
             char key[kMaxKeyLen + 1]{};
 
-            if (format == 2u) {
+            if (format != 1u) {
                 if (get_u32(rh) != kRecordMagic) { dirty = true; break; }
                 key_len = rh[4];
                 flags = rh[5];
@@ -291,13 +355,21 @@ Status Store::scan() noexcept {
                 key_len = static_cast<uint8_t>(std::strlen(key));
             }
 
-            if ((bank_flags & kBankFlagEncrypted) != 0u &&
-                (flags & kFlagEncrypted) == 0u) {
-                dirty = true; break;
-            }
-            if (format == 2u && (flags & kFlagEncrypted) != 0u &&
-                get_u64(record_ + 8u) != make_nonce(bank_seq, bank, pos)) {
-                dirty = true; break;
+            if (format == kFormatVersion) {
+                if ((bank_flags & kBankFlagEncrypted) != 0u &&
+                    (flags & kFlagEncrypted) == 0u) {
+                    dirty = true; break;
+                }
+                if ((flags & kFlagEncrypted) != 0u &&
+                    get_u64(record_ + 8u) != make_nonce(bank_seq, bank, pos)) {
+                    dirty = true; break;
+                }
+            } else if (format == 2u && (flags & kFlagEncrypted) != 0u) {
+                const uint64_t recorded = get_u64(record_ + 8u);
+                const bool at_seq = recorded == make_nonce(bank_seq, bank, pos);
+                const bool previous = bank_seq > 0u &&
+                    recorded == make_nonce(bank_seq - 1u, bank, pos);
+                if (!at_seq && !previous) { dirty = true; break; }
             }
             if (!valid_key_path(key)) { dirty = true; break; }
 
@@ -398,15 +470,26 @@ Status Store::init(const Config& cfg) noexcept {
     const Status s = scan();
     if (s != Status::Ok) return s;
 
-    // Зашифрованный Store не должен читать незашифрованный банк: при
-    // первом включении шифрования переписываем старые записи в новый банк.
-    if (cipher_ != nullptr && (active_flags & kBankFlagEncrypted) == 0u) {
-        needs_compact_ = true;
-    }
-
-    // Старый формат: переписываем в v2, сохраняя значения.
+    // Старый формат: переписываем в текущий, сохраняя значения.
+    bool legacy_blocked = false;
     if (active_format_ == 1u) {
         schema_ = (cfg.schema_version == 0u) ? 1u : cfg.schema_version;
+        needs_compact_ = true;
+    } else if (active_format_ == 2u) {
+        bool readable = false;
+        const Status p = probe_legacy_v2(readable);
+        if (p != Status::Ok) return p;
+        if (readable) {
+            needs_compact_ = true;
+        } else {
+            legacy_blocked = true;
+        }
+    }
+
+    // Зашифрованный Store не должен читать незашифрованный банк: при
+    // первом включении шифрования переписываем старые записи в новый банк.
+    if (!legacy_blocked && cipher_ != nullptr &&
+        (active_flags & kBankFlagEncrypted) == 0u) {
         needs_compact_ = true;
     }
 
@@ -504,6 +587,12 @@ Status Store::set(const char* key, const void* data, Size len) noexcept {
         return Status::NotSupported;
     }
 
+    // Новые записи пишутся только в банк текущего формата.
+    if (active_format_ != kFormatVersion) {
+        const Status st = compact();
+        if (st != Status::Ok) return st;
+    }
+
     // Не пишем запись, если для неё нет места в таблице ключей: иначе
     // append() успел бы занять Flash, а ключ остался бы недоступен до
     // следующего сканирования.
@@ -552,6 +641,10 @@ Status Store::set(const char* key, const void* data, Size len) noexcept {
 Status Store::erase_key(const char* key) noexcept {
     if (!valid_key_path(key)) return Status::InvalidArg;
     if (find_mut(key) == nullptr) return Status::NotFound;
+    if (active_format_ != kFormatVersion) {
+        const Status st = compact();
+        if (st != Status::Ok) return st;
+    }
 
     const uint16_t tomb_flags = kFlagDeleted |
         ((cipher_ != nullptr) ? kFlagEncrypted : 0u);
@@ -597,13 +690,9 @@ Status Store::compact() noexcept {
             if (e.value_len > sizeof(record_)) return Status::Corruption;
             st = read_value(e, record_);
             if (st != Status::Ok) return st;
-            uint8_t aad[kAadPrefixSize + kMaxKeyLen]{};
-            const Size aad_len = make_aad(
-                aad, key, std::strlen(key), e.flags, e.value_len, nonce,
-                e.offset, e.bank, e.seq);
             Size plain_len = 0u;
-            st = cipher_->open(nonce, aad, aad_len,
-                               record_, e.value_len, plain_, plain_len);
+            st = open_entry(e, key, nonce, record_, e.value_len,
+                            plain_, plain_len);
             if (st != Status::Ok) return st;
             st = append(other, pos, key, plain_, plain_len, out_flags);
         } else {
@@ -661,12 +750,8 @@ Status Store::get(const char* key, void* buffer, Size capacity, Size& len) noexc
         if (st != Status::Ok) return st;
         st = read_value(e, record_);
         if (st != Status::Ok) return st;
-        uint8_t aad[kAadPrefixSize + kMaxKeyLen]{};
-        const Size aad_len = make_aad(aad, key, std::strlen(key), e.flags,
-                                      e.value_len, nonce, e.offset, e.bank, e.seq);
         Size got = 0u;
-        st = cipher_->open(nonce, aad, aad_len, record_, e.value_len,
-                           buffer, got);
+        st = open_entry(e, key, nonce, record_, e.value_len, buffer, got);
         if (st != Status::Ok) return st;
         len = got;
         return Status::Ok;
