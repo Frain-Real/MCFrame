@@ -14,6 +14,7 @@
 #include "watchdog_stm32.hpp"                // сторожевой таймер (IWDG), причина сброса
 #include "boot_stm32.hpp"                    // переход к образу прошивки (загрузчик)
 #include "flash_stm32.hpp"                   // встроенная Flash: слот OTA и записи
+#include "fault_frame.hpp"                   // раскладка фрейма исключения (в т.ч. FPU)
 #include "../../os/fault/fault.hpp"         // запись об аварии и отчёт
 #include "../../arch/armv7m/arch.hpp"       // общий контекст ARMv7-M
 
@@ -191,24 +192,27 @@ static void platform_fault_enable() OS_PLATFORM_FN {
 extern "C" __attribute__((used)) void fault_c(uint32_t* frame,
                                               uint32_t exc_return,
                                               uint32_t kind) {
-    (void)exc_return;   // стек уже выбран ассемблером
+    // В FPU-сборке аппаратура кладёт S0–S15/FPSCR перед базовым кадром:
+    // PC и LR тогда лежат не в frame[6]/frame[5]. EXC_RETURN сообщает
+    // раскладку, поэтому разбираем кадр по нему (стек уже выбран asm).
+    const embed::stm32::FaultFrame ff =
+        embed::stm32::decode_fault_frame(frame, exc_return);
 
     embed::fault::Info info{};
     info.kind = static_cast<embed::fault::Kind>(kind + 1u);
-    info.pc   = frame[6];
-    info.lr   = frame[5];
+    info.pc   = ff.pc;
+    info.lr   = ff.lr;
     info.cfsr = SCB->CFSR;
 
 #if !defined(MCFRAME_FAULT_REPORT) || (MCFRAME_FAULT_REPORT)
     // В тихом режиме эти поля не нужны отчёту — не тратим на них Flash/RAM.
-    info.psr   = frame[7];
-    info.r0    = frame[0];
-    info.r1    = frame[1];
-    info.r2    = frame[2];
-    info.r3    = frame[3];
-    info.r12   = frame[4];
-    info.sp    = static_cast<uint32_t>(
-        reinterpret_cast<uintptr_t>(frame));
+    info.psr   = ff.psr;
+    info.r0    = ff.r0;
+    info.r1    = ff.r1;
+    info.r2    = ff.r2;
+    info.r3    = ff.r3;
+    info.r12   = ff.r12;
+    info.sp    = ff.sp;
     info.hfsr  = SCB->HFSR;
     info.mmfar = SCB->MMFAR;
     info.bfar  = SCB->BFAR;
