@@ -284,6 +284,17 @@ void test_scheduler_objects() {
     check_eq<unsigned long long>("владелец унаследовал приоритет high",
           low.priority(), high.priority());
 
+    // Разблокировать мьютекс может только владелец: high сейчас текущая,
+    // и его unlock() обязан быть отклонён без снятия глубины/владельца.
+    m.unlock();
+    check("чужой unlock не освобождает мьютекс", m.locked());
+    check("владелец остался low", m.owner() == &low);
+    check_eq<unsigned long long>("приоритет low не восстановлен чужим unlock",
+          low.priority(), high.priority());
+
+    s.context_switch();
+    check("low снова текущая для своего unlock", s.current_task() == &low);
+
     m.unlock();
     check_eq<unsigned long long>("после unlock приоритет low восстановлен",
           low.priority(), low.base_priority());
