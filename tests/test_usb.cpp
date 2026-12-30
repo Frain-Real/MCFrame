@@ -881,6 +881,79 @@ void test_f4_endpoints_and_bulk() {
           (usb::fake::otg_reg_value(0xB20u) & 0x80000000u) != 0u);
 }
 
+void test_f4_ep0_control_out() {
+    std::puts("F4 OTG EP0 control-OUT:");
+    struct Probe final : usb::Class {
+        uint8_t cfg_[18] = {9, 2, 18, 0, 1, 0, 0, 0x80, 50,
+                            9, 4, 0, 0, 0, 0xFF, 0x00, 0x00, 0x00};
+        const uint8_t* config_descriptor(Size& len) const noexcept override {
+            len = sizeof(cfg_); return cfg_;
+        }
+        Status control(const usb::Setup&, const uint8_t* out, Size out_len,
+                       const uint8_t*& in, Size& in_len) noexcept override {
+            in = nullptr; in_len = 0u;
+            ++calls_;
+            len_ = out_len;
+            if (out_len != 0u && out_len <= sizeof(saved_)) std::memcpy(saved_, out, out_len);
+            return Status::Ok;
+        }
+        uint8_t saved_[128]{};
+        Size len_ = 0u;
+        uint32_t calls_ = 0u;
+    } cls;
+    usb::fake::otg_reset_fake();
+    usb::fake::g_rcc.AHB1ENR = 0u;
+    usb::fake::g_rcc.AHB2ENR = 0u;
+    embed::stm32f4g4::usb::OtgFsHal hal;
+    usb::Port port(hal, cls);
+    check("F4 control-OUT init", hal.init(usb::Port::on_setup, nullptr, &port) == Status::Ok);
+    uint8_t setup[8]{};
+    pack_setup(setup, 0x21u, 0x20u, 0u, 0u, 100u);
+    usb::fake::otg_push_rx(0u, 6u, setup, sizeof(setup));
+    hal.poll();
+    check("F4 control-OUT arms first 64B packet with EPENA",
+          usb::fake::g_otg_out_arms[0] == 1u &&
+          (usb::fake::otg_reg_value(0xB00u) & 0x80000000u) != 0u &&
+          (usb::fake::otg_reg_value(0xB10u) & 0x7Fu) == 64u &&
+          (usb::fake::otg_reg_value(0xB10u) & (0x3FFu << 19)) == (1u << 19));
+    uint8_t data[100]{};
+    for (size_t i = 0u; i < sizeof(data); ++i) data[i] = static_cast<uint8_t>(i + 1u);
+    usb::fake::otg_push_rx(0u, 2u, data, 64u);
+    hal.poll();
+    check("F4 control-OUT waits transfer complete after first packet", cls.calls_ == 0u);
+    usb::fake::otg_push_rx(0u, 3u, nullptr, 0u);
+    hal.poll();
+    check("F4 control-OUT re-arms 36B packet with EPENA",
+          cls.calls_ == 0u && usb::fake::g_otg_out_arms[0] == 2u &&
+          (usb::fake::otg_reg_value(0xB10u) & 0x7Fu) == 36u &&
+          (usb::fake::otg_reg_value(0xB00u) & 0x80000000u) != 0u);
+    usb::fake::otg_push_rx(0u, 2u, data + 64u, 36u);
+    hal.poll();
+    usb::fake::otg_push_rx(0u, 3u, nullptr, 0u);
+    hal.poll();
+    check("F4 control-OUT delivers full 100B to class",
+          cls.calls_ == 1u && cls.len_ == 100u &&
+          std::memcmp(cls.saved_, data, sizeof(data)) == 0);
+    check("F4 control-OUT status IN ZLP armed",
+          (usb::fake::otg_reg_value(0x900u) & 0x80000000u) != 0u &&
+          (usb::fake::otg_reg_value(0x910u) & 0x7Fu) == 0u);
+    usb::fake::otg_complete_tx(0u);
+    hal.poll();
+    check("F4 control-OUT status XFRC cleared",
+          (usb::fake::otg_reg_value(0x908u) & 1u) == 0u);
+
+    hal.stall_ep0();
+    check("F4 stall sets EP0 STALL",
+          (usb::fake::otg_reg_value(0x900u) & (1u << 21)) != 0u &&
+          (usb::fake::otg_reg_value(0xB00u) & (1u << 21)) != 0u);
+    pack_setup(setup, 0x80u, 0x06u, 0x0100u, 0u, 18u);
+    usb::fake::otg_push_rx(0u, 6u, setup, sizeof(setup));
+    hal.poll();
+    check("F4 new SETUP clears EP0 STALL",
+          (usb::fake::otg_reg_value(0x900u) & (1u << 21)) == 0u &&
+          (usb::fake::otg_reg_value(0xB00u) & (1u << 21)) == 0u);
+}
+
 void test_f4_set_address() {
     std::puts("F4 OTG SET_ADDRESS:");
     usb::fake::otg_reset_fake();
@@ -955,6 +1028,7 @@ int main() {
     test_f4_rx_grxstsp();
     test_f4_rx_fifo0();
     test_f4_endpoints_and_bulk();
+    test_f4_ep0_control_out();
     test_f4_set_address();
     test_g4_epn_r_toggle();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,

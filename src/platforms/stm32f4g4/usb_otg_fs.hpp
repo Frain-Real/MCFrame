@@ -41,6 +41,7 @@ private:
     void handle_rx() noexcept;
     void handle_ep0_in_done() noexcept;
     void send_ep0_next() noexcept;
+    void arm_ep0_out() noexcept;
     void push_out(uint8_t ep, const uint8_t* data, Size len) noexcept;
 
     static constexpr Size kOutRingSize = 256u;
@@ -58,6 +59,7 @@ private:
     Size          ctrl_in_pos_ = 0u;
     bool          ctrl_in_active_ = false;
     bool          expect_out_ = false;
+    Size          ep0_out_last_len_ = 0u;
     uint8_t       pending_address_ = 0u;
     bool          address_pending_ = false;
     // Приёмные кольца bulk OUT EP1..3. EPnR/RX FIFO не дают очереди сами,

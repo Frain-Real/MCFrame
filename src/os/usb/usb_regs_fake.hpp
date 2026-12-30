@@ -122,6 +122,12 @@ inline uint32_t otg_pop_rx() noexcept {
     if (g_otg_rxq_head >= g_otg_rxq_tail) {
         g_otg[kOtgGintsts >> 2] &= ~kOtgGintRxFlvl;
     }
+    // OUT transfer complete: ядро снимает EPENA и выставляет XFRC у DOEPINT.
+    if (ev.pktsts == 3u && ev.ep < kOtgEpCount) {
+        g_otg[(0xB00u + ev.ep * 0x20u) >> 2] &= ~(1u << 31);
+        g_otg[(0xB08u + ev.ep * 0x20u) >> 2] |= 1u;
+        g_otg[kOtgGintsts >> 2] |= (1u << 19);
+    }
     return static_cast<uint32_t>(ev.ep) | (static_cast<uint32_t>(ev.len) << 4) |
            (static_cast<uint32_t>(ev.pktsts) << 17);
 }

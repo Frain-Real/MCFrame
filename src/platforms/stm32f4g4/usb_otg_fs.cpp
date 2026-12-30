@@ -227,6 +227,7 @@ void OtgFsHal::handle_reset() noexcept {
     ctrl_out_len_ = 0u;
     ctrl_pos_ = 0u;
     expect_out_ = false;
+    ep0_out_last_len_ = 0u;
     pending_address_ = 0u;
     address_pending_ = false;
     pending_setup_ = embed::usb::Setup{};
@@ -268,11 +269,12 @@ void OtgFsHal::handle_rx() noexcept {
                 return;
             }
             expect_out_ = true;
-            // Принимаем data stage. Для длины <=64 хватает одного пакета;
-            // при большей длине OTG FS всё равно режет на 64-байтные пакеты.
-            const uint32_t packets = (s.length + kEp0Packet - 1u) / kEp0Packet;
-            OTG_REG(doeptsiz(0u)) = (packets << 19) | s.length;
-            OTG_REG(doepctl(0u)) |= kDiepCnak;
+            ctrl_out_len_ = 0u;
+            ep0_out_last_len_ = 0u;
+            // Принимаем data stage по одному 64-байтному пакету: OTG FS
+            // должен получить EPENA, иначе OUT-данные (SET_LINE_CODING,
+            // DFU DNLOAD, RNDIS SEND_ENCAPSULATED_COMMAND) не придут вовсе.
+            arm_ep0_out();
             return;
         }
 
@@ -282,21 +284,29 @@ void OtgFsHal::handle_rx() noexcept {
     }
 
     if (ep == 0u && (pktsts == 2u || pktsts == 3u)) {
-        if (expect_out_) {
+        if (pktsts == 2u && expect_out_) {
             const Size room = sizeof(ctrl_out_) - ctrl_out_len_;
             const Size n = (len > room) ? room : len;
             ctrl_out_len_ += read_fifo(ctrl_out_ + ctrl_out_len_, n);
-            if (ctrl_out_len_ >= pending_setup_.length || len < kEp0Packet) {
+            ep0_out_last_len_ = len;
+        } else if (pktsts == 2u) {
+            // Status OUT (ZLP) после IN data stage или лишний пакет — поглотить.
+            uint8_t tmp[8]{};
+            (void)read_fifo(tmp, len < sizeof(tmp) ? len : sizeof(tmp));
+        }
+        if (pktsts == 3u && expect_out_) {
+            if (ctrl_out_len_ >= pending_setup_.length ||
+                ep0_out_last_len_ < kEp0Packet) {
                 expect_out_ = false;
                 ctrl_pos_ = 0u;
                 if (setup_cb_ != nullptr) {
                     setup_cb_(ctx_, pending_setup_, ctrl_out_, ctrl_out_len_);
+                } else {
+                    stall_ep0();
                 }
+            } else {
+                arm_ep0_out();      // data stage длиннее 64 Б — следующий пакет
             }
-        } else {
-            // Status OUT после IN data stage (ZLP) — просто поглотить.
-            uint8_t tmp[8]{};
-            (void)read_fifo(tmp, len < sizeof(tmp) ? len : sizeof(tmp));
         }
         return;
     }
@@ -308,6 +318,13 @@ void OtgFsHal::handle_rx() noexcept {
         push_out(ep, tmp, got);
         if (out_cb_ != nullptr) out_cb_(ctx_, ep, tmp, got);
     }
+}
+
+void OtgFsHal::arm_ep0_out() noexcept {
+    const Size remaining = pending_setup_.length - ctrl_out_len_;
+    const Size pkt = (remaining > kEp0Packet) ? kEp0Packet : remaining;
+    OTG_REG(doeptsiz(0u)) = static_cast<uint32_t>(pkt) | (1u << 19);
+    OTG_REG(doepctl(0u)) = (OTG_REG(doepctl(0u)) & ~kDiepStall) | kDiepEpena | kDiepCnak;
 }
 
 void OtgFsHal::push_out(uint8_t ep, const uint8_t* data, Size len) noexcept {
