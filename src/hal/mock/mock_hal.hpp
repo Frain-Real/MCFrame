@@ -1,9 +1,5 @@
-// hal/mock/mock_hal.hpp
-// ---------------------------------------------------------------------------
-// Mock-реализации HAL: приложение и драйверы тестируются без платы.
-// Это не «пустышки»: SPI делает loopback, GPIO помнит уровень и умеет
-// дёргать IRQ, NVS/Flash хранят данные, Network/BLE отдают события.
-// ---------------------------------------------------------------------------
+// Mock-реализации HAL для тестов без платы: SPI loopback, GPIO помнит уровень
+// и умеет дёргать IRQ, NVS/Flash хранят данные, Network/BLE отдают события.
 #pragma once
 
 #include "../IGpio.hpp"
@@ -51,7 +47,6 @@ public:
     }
     void detach_irq() noexcept override { cb_ = nullptr; ctx_ = nullptr; }
 
-    // Тестовый триггер: как будто пришёл фронт.
     void trigger() noexcept { if (cb_ != nullptr) cb_(ctx_); }
 
     bool configured() const noexcept { return configured_; }

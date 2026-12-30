@@ -1,4 +1,3 @@
-// boards/esp32c3/esp_partition_storage.hpp
 // ESP-IDF partition как ota::Storage (для MCFrame OTA/MOLP на C3).
 #pragma once
 #include "os/ota/ota_storage.hpp"

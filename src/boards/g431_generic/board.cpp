@@ -14,8 +14,7 @@ namespace {
 namespace d = embed::stm32::dma;
 
 // NVS: 4 КБ в конце Flash у flat-образа; для slot-образа 0 (128 КБ заняты
-// bootloader + двумя слотами + метаданными). Внешнее хранилище — через
-// приложение и hal::INvs.
+// загрузчиком, слотами и метаданными). Внешнее — через приложение и hal::INvs.
 embed::nvs::HalNvs g_nvs;
 #if MCFRAME_NVS_SIZE > 0
 embed::ota::InternalFlashStorage g_nvs_flash{MCFRAME_NVS_OFFSET, MCFRAME_NVS_SIZE};
@@ -96,8 +95,7 @@ void init_peripherals() noexcept {
     (void)g_uart1.configure(uc);
     (void)g_uart1.open();
 
-    // ADC-пины — в аналоговый режим. Драйвер ADC каналы не конфигурирует:
-    // он не знает, на какой ноге какой канал (это знает карта платы).
+    // ADC-пины — в аналоговый режим: драйвер не знает, на какой ноге какой канал.
     for (const auto& use : board::kPins.uses) {
         if (use.signal == board::Signal::Adc) {
             (void)embed::stm32::configure_pin(use.pin, embed::hal::GpioMode::Analog);

@@ -1,4 +1,3 @@
-// boards/esp32c3/ble_esp.hpp
 #pragma once
 #include "hal/IBle.hpp"
 #include "freertos/FreeRTOS.h"

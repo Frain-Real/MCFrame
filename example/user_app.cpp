@@ -1,14 +1,5 @@
-// example/user_app.cpp
-// ---------------------------------------------------------------------------
-// Пример приложения: две задачи, самотест подсистем и отчёт о RAM.
-//
-// Что демонстрируется (и чего НЕ было в прежнем примере):
-//  * TCB и стеки статические — куча для задач не нужна;
-//  * регистрация задачи ОДНИМ вызовом add_task(t, stack, words), который
-//    сам инициализирует стек и переводит задачу в ready;
-//  * сон через scheduler::sleep_for_ms() с проверкой кода возврата;
-//  * измерение стека по водяному знаку, а не «на глаз».
-// ---------------------------------------------------------------------------
+// Пример приложения: задачи, самотест, отчёты о RAM/OTA/стороже/питании.
+// TCB и стеки статические; регистрация через add_task(t, stack, words).
 #include "user_app.hpp"
 
 #ifndef MCFRAME_APP_SHELL
@@ -37,8 +28,7 @@
   #include "boards/common/shell_board.hpp"
 #endif
 
-// Плата — единственное место, где известны USART/I2C/пины. Приложение
-// больше не включает uart_stm32.hpp/i2c_stm32.hpp напрямую.
+// Плата — единственное место, знающее USART/I2C/пины.
 #include "board.hpp"
 #include "os/core/memory/memory_manager.hpp"
 #include "os/core/primitives/types.hpp"   // embed::atomic_t — аналог std::atomic
@@ -49,19 +39,13 @@ namespace {
 embed::Status user_app_shell_register(embed::scheduler& sched) noexcept;
 #endif
 
-// ── Размеры стеков задач ──
-//
-// Подобраны по водяному знаку (см. user_app_report_ram): задача, которая
-// делает немного вычислений и уходит в sleep_for, укладывается в 48-64 слова.
-// Прежние 192 и 256 слов (768 и 1024 Б) были взяты «с запасом» и съедали
-// 1792 Б RAM.
+// Подобраны по водяному знаку (user_app_report_ram): sleep_for-задачам хватает 48-64 слов.
 constexpr uint32_t kBlinkStackWords  = 48u;    // 192 Б
 constexpr uint32_t kWorkerStackWords = 64u;    // 256 Б
 #if MCFRAME_RUST_APP
 constexpr uint32_t kRustStackWords   = 512u;   // Rust-приложению нужен запас
 #endif
 
-// ── Задачи ──
 embed::task     g_blink_tcb;
 uint32_t        g_blink_stack[kBlinkStackWords];
 
@@ -75,19 +59,13 @@ uint32_t        g_rust_stack[kRustStackWords];
 void rust_task(void*) noexcept { mcframe_rust_main(); }
 #endif
 
-// Счётчики задач — embed::atomic_t, а не std::atomic: <atomic> тянет
-// libstdc++ и не собирается для «голого» Cortex-M3. Инкремент идёт из задачи,
-// читает счётчик отчёт о RAM — то есть из другого контекста.
+// Счётчики — embed::atomic_t, а не std::atomic: <atomic> тянет libstdc++;
+// пишутся из задач, читаются отчётом из другого контекста.
 embed::atomic_t<uint32_t> g_blink_count{0u};
 embed::atomic_t<uint32_t> g_worker_count{0u};
 
-// ── Сторожевой таймер ──
-//
-// Участники — то, что обязано работать. Отметка делается в КОНЦЕ успешного
-// цикла: задача, которая отметилась и тут же упала, ничего не доказала бы.
-// Срок взят с запасом к периоду работы задачи (спит 5000 мс — отмечается не
-// реже 8000 мс): слишком туго выставленный срок превращает сторож в источник
-// ложных сбросов, слишком свободный — в бесполезный счётчик.
+// Участники сторожа — то, что ОБЯЗАНО работать; отметка в КОНЦЕ цикла,
+// срок с запасом к периоду (5000 мс -> 8000), иначе ложные сбросы.
 embed::watchdog::Participant g_blink_wd;
 embed::watchdog::Participant g_worker_wd;
 
@@ -113,10 +91,8 @@ void worker_task(void* /*ctx*/) noexcept {
     }
 }
 
-// ── АЦП ──
-// Внешний буфер ping-pong предоставляет приложение: так его размер и
-// размещение контролирует пользователь, а драйвер не тащит статические
-// килобайты. 2 канала × блок 4 кадра × 2 половины = 16 отсчётов = 32 Б.
+// Внешний ping-pong буфер даёт приложение: драйвер не держит статических
+// килобайт. 2 канала × 4 кадра × 2 половины = 16 отсчётов (32 Б).
 struct AdcKernel {
     static void yield() noexcept {
         (void)embed::scheduler::instance().sleep_for_ms(10);
@@ -131,8 +107,6 @@ Adc                  g_adc;
 AdcHal               g_adc_hal{};
 
 } // namespace
-
-// ─────────────────────────────── Регистрация ────────────────────────────────
 
 embed::Status user_app_register(embed::scheduler& sched) noexcept {
     embed::Status st = g_blink_tcb.init(&blink_task, nullptr, "blink",
@@ -158,8 +132,7 @@ embed::Status user_app_register(embed::scheduler& sched) noexcept {
     }
 #endif
 
-    // Задача приёма прошивки: она опрашивает интерфейс, объявленный в
-    // настройке OTA (см. user_app_ota_init).
+    // Задача приёма прошивки (интерфейс задан в user_app_ota_init).
     st = user_app_ota_register(sched);
     if (st != embed::Status::Ok) return st;
 
@@ -171,18 +144,13 @@ embed::Status user_app_register(embed::scheduler& sched) noexcept {
     return embed::Status::Ok;
 }
 
-// ─────────────────────────── Сторожевой таймер ──────────────────────────────
-
-// Счётчик предупреждений: пишется из прерывания, читается отчётом — поэтому
-// atomic, а не «просто переменная».
+// Пишется из прерывания, читается отчётом — поэтому atomic.
 embed::atomic_bool     g_watchdog_warned{false};
 embed::atomic_t<uint32_t> g_watchdog_warnings{0u};
 
 void user_app_watchdog_warning(void* /*arg*/) noexcept {
-    // ВАЖНО: это прерывание тика перед сбросом устройства. Здесь нельзя ни
-    // ждать, ни блокироваться, ни обмениваться по шинам. Логировать отсюда
-    // тоже нельзя: вывод в ITM ждёт отладчик и мог бы «подвесить» ядро вместо
-    // сброса — а сброс здесь и есть правильное поведение.
+    // Прерывание тика перед сбросом: нельзя ждать, блокироваться, обмениваться по
+    // шинам и логировать (ITM ждёт отладчик) — сброс здесь и есть нужное поведение.
     (void)g_watchdog_warnings.fetch_add(1u, embed::MemoryOrderRelaxed);
     g_watchdog_warned.store(true, embed::MemoryOrderRelease);
 }
@@ -195,13 +163,10 @@ embed::Status user_app_watchdog_register() noexcept {
     return Status::Ok;
 }
 
-// ──────────────────────────────── Самотест ──────────────────────────────────
-
 embed::Status user_app_selftest() noexcept {
     using namespace embed;
 
-    // Куча может быть не сконфигурирована (регион = 0 в линкере):
-    // тогда проверять нечего, это штатная конфигурация.
+    // Куча может быть не сконфигурирована (регион 0) — это штатная конфигурация.
     if (!g_memory_manager.heap_available()) return Status::Ok;
 
     void* a = g_memory_manager.heap_alloc(32u);
@@ -214,8 +179,7 @@ embed::Status user_app_selftest() noexcept {
     if (!g_memory_manager.heap_check()) return Status::Corruption;
     if (g_memory_manager.heap_faults() != 0u) return Status::Corruption;
 
-    // Запрос больше кучи обязан вернуть nullptr, а не «успех» с испорченной
-    // статистикой.
+    // Запрос больше кучи обязан вернуть nullptr, а не «успех» с порчей статистики.
     void* too_big = g_memory_manager.heap_alloc(g_memory_manager.heap_total() + 1u);
     if (too_big != nullptr) {
         g_memory_manager.heap_free(too_big);
@@ -223,8 +187,6 @@ embed::Status user_app_selftest() noexcept {
     }
     return Status::Ok;
 }
-
-// ─────────────────────────────────── АЦП ────────────────────────────────────
 
 embed::Status user_app_adc_demo() noexcept {
     using namespace embed;
@@ -251,11 +213,8 @@ embed::Status user_app_adc_demo() noexcept {
     return (st == Status::Ok) ? Status::Ok : st;
 }
 
-// ────────────────── UART и I2C: линейный код приложения ─────────────────────
-//
-// Главное, что здесь видно: прикладной код ПОСЛЕДОВАТЕЛЬНЫЙ и ОДИНАКОВЫЙ
-// для STM32 и mock. Ни одного колбэка. Стратегия (Polling/Async/Dma)
-// выбирается в Config драйвера, а не этим кодом.
+// Прикладной код последовательный и одинаковый для STM32 и mock, без колбэков;
+// стратегия (Polling/Async/Dma) выбирается в Config драйвера.
 
 namespace {
 
@@ -266,15 +225,11 @@ using I2cDriver  = board::I2c;
 embed::async::UartPort<UartDriver> g_uart;
 embed::async::I2cPort<I2cDriver>   g_i2c;
 
-/// Стратегия интерфейсов для примера.
-///
-/// Одна и та же константа уходит в Config обоих драйверов и на STM32, и на
-/// mock: у mock она проверяется (его «железо» фиксировано шаблоном), у STM32
-/// — реально выбирает режим. Поменяйте на Async/Polling, и прикладной код
-/// ниже не изменится ни на строку — это и есть смысл трёх стратегий.
+// Одна стратегия для обоих драйверов: на mock она проверяется, на STM32
+// реально выбирает режим; её смена не меняет прикладной код.
 constexpr embed::async::Strategy kDemoStrategy = embed::async::Strategy::Dma;
 
-/// Датчик на шине I2C: регистр 0x00 — температура, 0x01 — конфигурация.
+// Датчик на I2C: 0x00 — температура, 0x01 — конфигурация.
 constexpr uint8_t kSensorAddr = 0x48u;
 constexpr uint8_t kRegTemp    = 0x00u;
 constexpr uint8_t kRegConfig  = 0x01u;
@@ -284,7 +239,6 @@ constexpr uint8_t kRegConfig  = 0x01u;
 embed::Status user_app_async_demo() noexcept {
     using namespace embed;
 
-    // ── Настройка интерфейсов ──
     UartDriver::Config ucfg{};
     ucfg.baudRate = 115200u;
     ucfg.strategy = kDemoStrategy;
@@ -298,24 +252,17 @@ embed::Status user_app_async_demo() noexcept {
     if (I2cDriver::instance().configure(icfg) != Status::Ok) return Status::HardwareError;
     if (I2cDriver::instance().open() != Status::Ok) return Status::HardwareError;
 
-    // ── UART: три передачи подряд, линейно ──
     if (g_uart.writeLine("MCFrame: async io demo") != Status::Ok) return Status::HardwareError;
     if (g_uart.write("uart: line mode ok") != Status::Ok)          return Status::HardwareError;
 
-    // ── Через арбитр каналов DMA ──
-    //
-    // На STM32 каналы интерфейсов пересекаются (USART1_TX и I2C2_TX — это один
-    // DMA1 Ch4), поэтому работа не отказывает при занятом канале, а встаёт в
-    // очередь арбитра и выполняется, когда канал освободится. На mock
-    // DMA-каналов нет вовсе, и обёртка честно отвечает NotSupported — поэтому
-    // вызов только для МКУ.
+    // На STM32 каналы пересекаются (USART1_TX и I2C2_TX — DMA1 Ch4): арбитр
+    // ставит в очередь; на mock DMA нет — NotSupported.
 #ifdef MCFRAME_TARGET_MCU
     if (g_uart.writeQueued("uart: queued ok", 15u, 100u) != Status::Ok) {
         return Status::HardwareError;
     }
 #endif
 
-    // ── I2C: читаем датчик ──
     // На mock устройство нужно зарегистрировать; на STM32 отвечает железо.
 #ifndef MCFRAME_TARGET_MCU
     (void)embed::mock::g_i2c_bus.register_device(kSensorAddr);
@@ -330,17 +277,13 @@ embed::Status user_app_async_demo() noexcept {
         return Status::Ok;
     }
 
-    // ── Пишем конфигурацию датчика ──
     if (g_i2c.writeRegister(I2cAddress{kSensorAddr}, kRegConfig, 0x60u, 50u) != Status::Ok) {
         return Status::HardwareError;
     }
 
-    // ── Сообщаем результат по UART ──
     if (g_uart.writeLine("i2c: sensor ok") != Status::Ok) return Status::HardwareError;
 
-    // ── Проверка на mock-платформе ──
-    // На железе данные уходят в линию, здесь их можно проверить:
-    // все передачи и обмен по I2C действительно состоялись.
+    // На mock: проверяем, что передачи реально состоялись.
 #ifndef MCFRAME_TARGET_MCU
     {
         using namespace embed;
@@ -353,15 +296,11 @@ embed::Status user_app_async_demo() noexcept {
     }
 #endif
 
-    // В реальном приложении temperature ушло бы в протокол или лог.
     (void)temperature;
     return Status::Ok;
 }
 
-// ──────────────────────────── Отчёты: помощник ─────────────────────────────
-//
-// Печать числа без newlib: printf на МКУ тянет форматтер и float-подсистему,
-// а отчёту нужно ровно одно беззнаковое число в десятичном виде.
+// Печать u32 без newlib: printf на МКУ тянет форматтер и float.
 
 namespace {
 
@@ -386,46 +325,26 @@ void log_u32(const char* label, uint32_t value) {
 
 } // namespace
 
-// ────────────────────────────── OTA: обновление прошивки ─────────────────────
-//
-// Приложение — ВТОРАЯ половина схемы обновления. Первая — загрузчик
-// (bootloader/): он запускается первым, проверяет образ в слоте и умеет
-// откатиться, если новая прошивка не подтвердила себя.
-//
-// Что делает приложение:
-//   * принимает образ по протоколу OTA (тот же ota::Service, что и загрузчик);
-//   * ПОДТВЕРЖДАЕТ свою загрузку, когда дошло до конца инициализации, — без
-//     этого загрузчик будет считать её пробной и в конце концов откатится;
-//   * сообщает, ИЗ КАКОГО СЛОТА оно работает: слот берётся из VTOR (куда его
-//     загрузили), а не из константы сборки — иначе приложение, собранное для
-//     слота A и запущенное из B, «подтвердило» бы чужую загрузку.
-//
-// Раскладка берётся ИЗ ОДНОГО МЕСТА (os/boot/boot_layout.hpp + CMake): если
-// загрузчик и приложение разойдутся в адресах, загрузчик будет стирать не тот
-// слот, и это самая дорогая ошибка из возможных.
+// Приложение — вторая половина OTA (первая — загрузчик с откатом): принимает
+// образ, ПОДТВЕРЖДАЕТ загрузку и берёт слот из VTOR, а не из константы сборки.
+// Раскладка общая с загрузчиком и линкером (cmake/firmware_layout.cmake).
 
 namespace {
 
-// Раскладка — общая с загрузчиком и с линкером (см. cmake/firmware_layout.cmake).
 constexpr embed::boot::Layout kLayout = embed::boot::kBoard;
 
-/// Версия работающей прошивки. Уходит хосту в INFO и служит порогом для
-/// запрета откатов: без него «обновление» старым образом затирало бы рабочую
-/// версию, и устройство молча откатывалось.
+/// Версия прошивки: уходит хосту в INFO и запрещает откат на более старую.
 constexpr uint32_t kFirmwareVersion = 0x00010000u;
 
 embed::ota::InternalFlashStorage g_ota_flash;
 
 using OtaUart = board::Uart;
 
-/// Транспорт: интерфейс приёма. Порт берётся у драйвера, стратегия
-/// (Polling/Async/Dma) — его дело; для OTA это невидимо.
+/// Транспорт приёма: порт у драйвера, стратегия (Polling/Async/Dma) — его дело.
 [[maybe_unused]] embed::ota::StreamTransport<OtaUart> g_ota_transport{
     OtaUart::instance(), embed::ota::proto::Iface::Uart, 0u, "ota-uart"};
 
-/// Участник сторожевого таймера: задача приёма обязана отмечаться.
-/// Срок взят с запасом к периоду задачи (100 мс) — OTA не должна превращаться
-/// в источник ложных сбросов, когда обновлений нет.
+// Участник сторожа: задача приёма отмечается; срок с запасом к периоду 100 мс.
 embed::watchdog::Participant g_ota_wd;
 constexpr uint32_t kOtaWdTimeout = 5000u;
 
@@ -435,7 +354,7 @@ uint32_t g_ota_stack[kOtaStackWords];
 
 embed::atomic_t<uint32_t> g_ota_polls{0u};
 
-/// Настройка загрузчика со стороны приложения: носитель и раскладка.
+/// Настройка загрузчика: носитель и общая раскладка.
 embed::boot::Config& boot_cfg() noexcept {
     static embed::boot::Config cfg = [] {
         embed::boot::Config c{};
@@ -449,9 +368,7 @@ embed::boot::Config& boot_cfg() noexcept {
 void ota_task(void* /*ctx*/) noexcept {
     embed::scheduler& sched = embed::scheduler::instance();
     for (;;) {
-        // Бюджет 50 мс: за это время сервис принимает столько кадров, сколько
-        // успело прийти, и возвращает управление — задача не «съедает» цикл,
-        // когда обновления нет.
+        // Бюджет 50 мс: приём кадров и возврат, чтобы задача не «съедала» цикл.
         (void)embed::ota::Service::instance().poll(50u);
         (void)g_ota_polls.fetch_add(1u, embed::MemoryOrderRelaxed);
         (void)g_ota_wd.check_in();
@@ -460,11 +377,8 @@ void ota_task(void* /*ctx*/) noexcept {
 }
 
 #if MCFRAME_APP_SHELL
-// ─────────────────────────── Shell над UART ────────────────────────────────
-// Один UART1 используется shell'ом, а не приёмом OTA: два читателя одного
-// потока байт не могут корректно делить кадры. При MCFRAME_APP_SHELL=ON
-// OTA-транспорт отключается (см. user_app_ota_init), OTA остаётся для
-// проверки/активации уже лежащего образа.
+// UART1 отдан shell'у: два читателя одного потока не делят кадры, поэтому при
+// MCFRAME_APP_SHELL=ON OTA-транспорт отключён (образ можно только проверить).
 embed::shell::Console g_shell;
 embed::task           g_shell_tcb;
 constexpr uint32_t    kShellStackWords = 192u;
@@ -503,8 +417,7 @@ embed::Status user_app_shell_register(embed::scheduler& sched) noexcept {
 
     g_shell.init(&shell_write, nullptr);
 #if !MCFRAME_APP_MINIMAL
-    // В слоте 52 КБ команды wd/ota/board стоят дополнительного места; в
-    // «полной» сборке они есть. ps/free/stats/log/reboot остаются всегда.
+    // В слоте 52 КБ команды wd/ota/board отключены; ps/free/stats/log/reboot всегда.
     shell::add_watchdog_commands(g_shell);
     shell::add_ota_commands(g_shell);
     board_shell::add_board_commands(g_shell);
@@ -523,8 +436,6 @@ embed::Status user_app_shell_register(embed::scheduler& sched) noexcept {
 
 } // namespace
 
-// ─────────────────────────── Регистрация и инициализация ───────────────────
-
 embed::Status user_app_ota_register(embed::scheduler& sched) noexcept {
     using namespace embed;
 
@@ -540,18 +451,14 @@ embed::Status user_app_ota_register(embed::scheduler& sched) noexcept {
 embed::Status user_app_ota_init() noexcept {
     using namespace embed;
 
-    // Окно носителя — вся встроенная Flash: смещения в раскладке заданы как
-    // «адрес в пространстве Flash» (база прибавляется платформой).
+    // Окно носителя — вся встроенная Flash (смещения — адреса в пространстве Flash).
     g_ota_flash.set_window(0u, 0u);
 
     ota::Config cfg{};
-    // Адреса слотов, метаданных и АКТИВНЫЙ СЛОТ (по VTOR — тот, из которого мы
-    // действительно работаем) даёт общая обвязка с загрузчиком.
+    // Адреса слотов, метаданных и активный слот (по VTOR) даёт общая обвязка с загрузчиком.
     const Status fst = boot::fill_ota_config(cfg, boot_cfg());
     if (fst == Status::NotFound) {
-        // Прошивка лежит вне слотов (залита программатором с 0x08000000):
-        // обновляться из неё нечему и некуда. Это не ошибка — просто режим без
-        // загрузчика.
+        // Образ вне слотов (залит программатором): обновляться некуда — штатный режим.
         platform_log_line("MCFrame: OTA unavailable (image is not in a slot)");
         return Status::Ok;
     }
@@ -564,9 +471,7 @@ embed::Status user_app_ota_init() noexcept {
 #endif
     cfg.fw_version       = kFirmwareVersion;
 
-    // Приложение занято обменом и датчиками: обновление не должно мешать
-    // сторожу (стирание страницы идёт десятки миллисекунд) и не должно
-    // уходить в глубокий сон посреди передачи.
+    // Стирание идёт десятки мс: обновление не должно мешать сторожу и уходить в сон.
     cfg.erase_stall_ms     = 1000u;
     cfg.use_watchdog_stall = true;
     cfg.keep_awake         = true;
@@ -578,21 +483,11 @@ embed::Status user_app_ota_init() noexcept {
 
     if (g_ota_wd.init("ota", kOtaWdTimeout) != Status::Ok) return Status::Fault;
 
-    // ── Подтверждение собственной загрузки ──
-    //
-    // Загрузчик считает загрузку новой прошивки ПРОБНОЙ и разрешает её
-    // ограниченное число раз. Подтверждение снимает счётчик; без него
-    // устройство, у которого приложение поднимается, но не доходит до этой
-    // строки, будет откатываться на прежний слот.
-    //
-    // ВАЖНО: подтверждать нужно ПОСЛЕ того, как приложение доказало, что
-    // работает (самотест, поднятая периферия). Здесь подтверждение делается
-    // сразу после инициализации OTA: в примере нет ничего, что могло бы «упасть
-    // на старте»; в реальном приложении это место — ПОСЛЕ самотеста.
+    // Подтверждение снимает счётчик пробных загрузок: без него устройство откатится.
+    // В реальном приложении подтверждать ПОСЛЕ самотеста; здесь падать нечему.
     const Status cst = boot::confirm_self(boot_cfg());
     if (cst == Status::NotSupported) {
-        // Запись метки не прошла: загрузчик будет считать загрузку пробной и в
-        // конце концов откатится. Молчать об этом нельзя.
+        // Метка не записалась: загрузчик откатится — молчать нельзя.
         platform_log_line("MCFrame: OTA confirm failed (flash write?)");
     }
     return Status::Ok;
@@ -609,7 +504,6 @@ void user_app_report_ota() noexcept {
     platform_log_line("interface:");
     platform_log_line(ota::proto::iface_text(ota::Service::instance().iface()));
 
-    // Из какого слота работаем: по VTOR, а не по константе сборки.
     const uint8_t slot = boot::Loader::instance().current_slot();
     log_u32("running from slot:", (slot == boot::Layout::kNoSlot) ? 0xFFFFFFFFu : slot);
     log_u32("image base:", boot::Loader::instance().image_base());
@@ -643,13 +537,10 @@ void user_app_report_ota() noexcept {
         log_u32("  boot attempts:", rec.boot_attempts);
     }
 
-    // Задача приёма: если счётчик не растёт, значит задача не исполняется —
-    // это видно здесь, а не в «тихом» отказе обновления.
+    // Если счётчик не растёт, задача приёма не исполняется — видно здесь.
     log_u32("poll iterations:", g_ota_polls.load(embed::MemoryOrderRelaxed));
     platform_log_line("-----------");
 }
-
-// ─────────────────────────────── Отчёт о RAM ────────────────────────────────
 
 void user_app_report_ram() noexcept {
     using namespace embed;
@@ -674,9 +565,7 @@ void user_app_report_ram() noexcept {
             static_cast<uint32_t>(power::Supervisor::static_bytes()));
     log_u32("  watchdog::Service.static_bytes:",
             static_cast<uint32_t>(watchdog::Service::static_bytes()));
-    // OTA: буферы кадров (приём и ответ), буфер проверки чтением, записи
-    // состояния слотов и контекст SHA-256. Число статическое: сколько RAM
-    // съест приём прошивки, известно заранее и не зависит от размера образа.
+    // OTA: буферы кадров/проверки, записи слотов, контекст SHA-256 — размер статический.
     log_u32("  ota::Service::static_bytes:",
             static_cast<uint32_t>(ota::Service::static_bytes()));
 
@@ -684,7 +573,7 @@ void user_app_report_ram() noexcept {
     log_u32("heap free, bytes:",   static_cast<uint32_t>(g_memory_manager.heap_free_bytes()));
     log_u32("stack pool, words:",  static_cast<uint32_t>(g_memory_manager.stack_pool_total()));
 
-    // Водяные знаки: сколько слов стека РЕАЛЬНО осталось свободными на пике.
+    // Водяные знаки: сколько слов стека реально свободно на пике.
     log_u32("blink stack words: free at peak",
             static_cast<uint32_t>(g_memory_manager.task_stack_high_water(&g_blink_tcb)));
     log_u32("worker stack words: free at peak",
@@ -694,15 +583,12 @@ void user_app_report_ram() noexcept {
     log_u32("worker stack overflowed:",
             g_memory_manager.task_stack_overflow(&g_worker_tcb) ? 1u : 0u);
 
-    // Счётчики задач: читаются из контекста отчёта, пишутся задачами —
-    // поэтому только через atomic_t (load, не прямое чтение поля).
+    // Счётчики пишутся задачами, читаются отчётом — только atomic load.
     log_u32("blink iterations:",  g_blink_count.load(embed::MemoryOrderRelaxed));
     log_u32("worker iterations:", g_worker_count.load(embed::MemoryOrderRelaxed));
 
     platform_log_line("-----------");
 }
-
-// ──────────────────────────── Отчёт сторожа ────────────────────────────────
 
 void user_app_report_watchdog() noexcept {
     using namespace embed;
@@ -717,20 +603,18 @@ void user_app_report_watchdog() noexcept {
     log_u32("deadline checks:", st.checks);
     log_u32("hardware kicks:", st.kicks);
 
-    // Просрочки и предупреждения: в норме — нули. Ненулевое значение означает,
-    // что устройство УЖЕ перезагружалось по сторожу (или перезагрузится).
+    // Просрочки и предупреждения в норме нулевые: ненулевое — уже был/будет сброс.
     log_u32("misses:", st.misses);
     log_u32("warnings:", st.warnings);
     log_u32("max late, ms:", st.max_late_ms);
     log_u32("rearms (снятий защёлки):", st.rearms);
 
-    // Сон: сторож считает и в STOP, поэтому сон ограничен его сроком.
+    // Сторож считает и в STOP, поэтому сон ограничен его сроком.
     log_u32("deep sleeps under watchdog:", st.deep_sleeps);
     log_u32("slept under watchdog, ms:", st.slept_ms);
     log_u32("sleep limit, ms:", wd.sleep_limit_ms());
 
-    // Причина прошлой перезагрузки: ради этого отметка и пишется в резервные
-    // регистры (они переживают сброс).
+    // Причина прошлой перезагрузки — из резервных регистров, переживающих сброс.
     log_u32("reset cause bits:", wd.reset_cause());
     log_u32("last fault known:", f.valid ? 1u : 0u);
     log_u32("last fault participant:", (f.participant == watchdog::kNoParticipant)
@@ -738,14 +622,11 @@ void user_app_report_watchdog() noexcept {
     log_u32("last fault late, ms:", f.late_ms);
     log_u32("boot count:", f.boot_count);
 
-    // Предупреждения, пойманные колбэком ДО сброса: если они есть, а сброса не
-    // случилось, значит приложение успело снять защёлку (rearm).
+    // Предупреждения колбэка до сброса: если они есть, а сброса не было — сработал rearm.
     log_u32("warning callbacks:", g_watchdog_warnings.load(embed::MemoryOrderRelaxed));
     log_u32("warning flag set:", g_watchdog_warned.load(embed::MemoryOrderAcquire) ? 1u : 0u);
     platform_log_line("----------------");
 }
-
-// ──────────────────────────── Отчёт энергосбережения ───────────────────────
 
 void user_app_report_power() noexcept {
     using namespace embed;
@@ -764,12 +645,8 @@ void user_app_report_power() noexcept {
     log_u32("load peak, %:", st.peak_load_percent);
     log_u32("load average, %:", st.avg_load_percent);
 
-    // ГЛАВНАЯ ЦИФРА ДЛЯ ВЫБОРА ПРОФИЛЯ ЧАСТОТЫ.
-    //
-    // Нагрузка обратно пропорциональна частоте, поэтому «что будет на 8 МГц»
-    // — это арифметика, а не догадка. Значение больше 100 означает, что на
-    // пониженной частоте система не успеет за реальным временем: профиль
-    // LowPower брать нельзя, как бы он ни экономил ток.
+    // Нагрузка обратно пропорциональна частоте: >100 % на 8 МГц — LowPower брать
+    // нельзя, как бы он ни экономил ток.
     log_u32("load at 8 MHz, % (projected):",
             power::project_load_percent(st.peak_load_percent,
                                         sup.sysclk_hz(), 8000000u));
@@ -778,9 +655,7 @@ void user_app_report_power() noexcept {
     log_u32("deep sleep entries:", st.deep_sleep_entries);
     log_u32("deep sleep total, ms:", st.deep_sleep_ms);
 
-    // Причины отказов от глубокого сна: без них «мы не спим» выглядит как
-    // ошибка супервизора, хотя обычно это чей-то незакрытый обмен или
-    // слишком короткий простой.
+    // Причины отказов: «не спим» — чаще незакрытый обмен или короткий простой.
     log_u32("refused: no wake source:", st.refused_no_source);
     log_u32("refused: horizon too short:", st.refused_short);
     log_u32("refused: keep-awake held:", st.refused_keep_awake);

@@ -1,8 +1,4 @@
-// boards/g431_generic/board.hpp
-// ---------------------------------------------------------------------------
-// Generic-плата STM32G431: USART1/2, I2C1/2, SPI1/2, ADC1, PWM TIM2_CH1,
-// LED PC13. Пины — из boards/g431_generic/pins.hpp.
-// ---------------------------------------------------------------------------
+// Generic-плата STM32G431 (карта пинов — boards/g431_generic/pins.hpp).
 #pragma once
 
 #include "boards/g431_generic/pins.hpp"
@@ -72,8 +68,7 @@ inline auto& i2c() noexcept {
 }
 
 void init() noexcept;
-/// Инициализация только периферии (LED/CS/UART/ADC), без NVS.
-/// Нужна self-test-образам, которые не должны тянуть NVS в свой слот.
+/// Инициализация только периферии (LED/CS/UART/ADC), без NVS: для self-test-образов.
 void init_peripherals() noexcept;
 
 } // namespace board

@@ -1,4 +1,3 @@
-// boards/mock_generic/board.cpp
 #include "boards/mock_generic/board.hpp"
 
 namespace {

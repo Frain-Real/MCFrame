@@ -1,4 +1,3 @@
-// hal/IAdc.hpp
 #pragma once
 
 #include "os/common.hpp"

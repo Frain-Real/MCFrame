@@ -1,8 +1,5 @@
-//! Пример no_std-приложения MCFrame на Rust.
-//!
-//! Крейт собирается в staticlib и линкуется с C++-прошивкой. Никакого
-//! runtime Rust, alloc и libc здесь нет: только C ABI-мост из
-//! `src/os/rust/rust_bridge.cpp`.
+//! Пример no_std-приложения MCFrame на Rust: staticlib + C ABI-мост из
+//! `src/os/rust/rust_bridge.cpp`, без runtime/alloc/libc.
 #![no_std]
 #![allow(non_snake_case)]
 
@@ -17,14 +14,12 @@ extern "C" {
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
-    // На устройстве паника должна не молчать, а оставить след. Здесь нет
-    // форматирования/alloc, поэтому пишем фиксированную строку.
+    // Без форматирования/alloc: фиксированная строка, чтобы паника оставила след.
     unsafe { mc_log(b"RUST PANIC\0".as_ptr()); }
     loop { core::hint::spin_loop(); }
 }
 
 fn log(text: &[u8]) {
-    // Все строки в примере статические и NUL-terminated.
     unsafe { mc_log(text.as_ptr()); }
 }
 
@@ -35,7 +30,7 @@ pub extern "C" fn mcframe_rust_main() {
     loop {
         let uptime = unsafe { mc_uptime_ms() };
         let _ = uptime;
-        // 1 секунда; sleep_for_ms округляет вверх до тика ОС.
+        // 1 с; sleep_for_ms округляет вверх до тика ОС.
         let _ = unsafe { mc_sleep_ms(1000) };
     }
 }
@@ -45,13 +40,11 @@ pub extern "C" fn mcframe_rust_main() {
 pub extern "C" fn mcframe_rust_selfcheck() -> u32 {
     let t = unsafe { mc_uptime_ms() };
     let e = unsafe { mc_epoch_seconds() };
-    // Ненулевой результат — мост работает; конкретное значение не важно.
     (t as u32).wrapping_add(e as u32).wrapping_add(0x5A5A_0001)
 }
 
-// ── Расширенный C ABI: GPIO/SPI/I2C/NVS/net/USB ─────────────────────────────
-// Ресурсы регистрирует C++-сторона (hal::IGpioPin/ISpi/II2c/INvs,
-// net::Factory, usb::Hal), Rust работает с целочисленными handle.
+// Расширенный C ABI (GPIO/SPI/I2C/NVS/net/USB): C++ регистрирует ресурсы,
+// Rust работает с целочисленными handle.
 extern "C" {
     fn mc_gpio_register(pin: *mut core::ffi::c_void) -> i32;
     fn mc_gpio_configure(handle: i32, mode: u8, pull: u8, initial: bool) -> i32;
@@ -203,7 +196,6 @@ pub mod ffi {
                                           timeout_ms, &mut got) };
             (rc == 0).then_some(got as usize)
         }
-        /// Закрыть явно; Drop идемпотентен.
         pub fn close(mut self) {
             unsafe { mc_net_close(self.0) };
             self.0 = -1;

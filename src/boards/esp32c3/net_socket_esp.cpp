@@ -1,4 +1,3 @@
-// boards/esp32c3/net_socket_esp.cpp
 #include "net_socket_esp.hpp"
 
 #include "lwip/sockets.h"

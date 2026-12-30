@@ -1,4 +1,3 @@
-// hal/II2c.hpp
 #pragma once
 
 #include "os/common.hpp"

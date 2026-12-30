@@ -1,8 +1,4 @@
-// boards/f407_generic/board.hpp
-// ---------------------------------------------------------------------------
-// Generic-плата STM32F407: USART1/2, I2C1/2, SPI1/2, ADC1, PWM TIM2_CH1,
-// LED PC13. Все пины берутся из boards/f407_generic/pins.hpp.
-// ---------------------------------------------------------------------------
+// Generic-плата STM32F407 (карта пинов — boards/f407_generic/pins.hpp).
 #pragma once
 
 #include "boards/f407_generic/pins.hpp"
@@ -47,9 +43,8 @@ Pwm&  pwm1() noexcept;
 Nvs&  nvs() noexcept;
 Sd&   sd() noexcept;
 
-/// Инстанс-шаблоны: board::uart<2>(), board::spi<2>(), board::i2c<1>().
-/// Так приложение не зависит от конкретного имени функции и может
-/// параметризовать драйвер номером периферии.
+/// Инстанс-шаблоны (board::uart<2>(), board::spi<2>(), board::i2c<1>()):
+/// приложение параметризует драйвер номером периферии, а не именем функции.
 template <uint8_t I>
 inline auto& uart() noexcept {
     if constexpr (I == 1u) return uart1();
@@ -72,8 +67,7 @@ inline auto& i2c() noexcept {
 }
 
 void init() noexcept;
-/// Инициализация только периферии (LED/CS/UART/ADC), без NVS.
-/// Нужна self-test-образам, которые не должны тянуть NVS в свой слот.
+/// Инициализация только периферии (LED/CS/UART/ADC), без NVS: для self-test-образов.
 void init_peripherals() noexcept;
 
 } // namespace board

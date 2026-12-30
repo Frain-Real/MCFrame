@@ -1,10 +1,5 @@
-// arch/armv7m/context.cpp
-// ---------------------------------------------------------------------------
-// Контекст ARMv7-M. Для M4F (MCFRAME_ARCH_FPU=1) каждая задача имеет
-// ФИКСИРОВАННЫЙ FPU-фрейм: S0–S15/FPSCR сохраняет аппаратура, S16–S31 и
-// R4–R11 — программный код. Lazy stacking выключен, поэтому EXC_RETURN
-// одинаков у всех задач и `bx lr` в PendSV корректен.
-// ---------------------------------------------------------------------------
+// Контекст ARMv7-M. При MCFRAME_ARCH_FPU=1 у всех задач ФИКСИРОВАННЫЙ FPU-фрейм
+// (S0-S15/FPSCR — аппаратно, S16-S31/R4-R11 — кодом), lazy stacking выключен.
 #include "arch.hpp"
 #include "frame.hpp"
 
@@ -21,7 +16,6 @@
 
 namespace {
 
-// Регистры ядра, не требующие CMSIS-заголовков.
 constexpr uintptr_t kScbBase   = 0xE000ED00u;
 constexpr uintptr_t kScbIcsr   = kScbBase + 0x04u;
 constexpr uintptr_t kScbShcsr  = kScbBase + 0x24u;
@@ -48,7 +42,7 @@ uint32_t* embed_pendsv_switch(uint32_t* saved_sp) noexcept {
     return embed::scheduler::instance().prepare_context_switch(saved_sp);
 }
 
-// Сохранение R4-R11 (+ FPU-часть) и возврат нового SP. Naked: не трогает MSP.
+// Сохранение R4-R11 (+ FPU-часть), возврат нового SP. Naked: не трогает MSP.
 __attribute__((naked, used, externally_visible))
 uint32_t* arch_save_context() noexcept {
 #if MCFRAME_FPU_ASM
@@ -95,7 +89,6 @@ void arch_load_context(uint32_t* sp) noexcept {
 #endif
 }
 
-// PendSV: сохранить уходящую, выбрать следующую, загрузить её.
 __attribute__((naked)) void PendSV_Handler(void) {
     __asm volatile(
         "   bl   arch_save_context        \n"
@@ -185,7 +178,6 @@ void critical_exit(uint32_t state) noexcept {
 }
 
 void setup_kernel_priorities() noexcept {
-    // SHPR3: PendSV — 0xFF, SysTick — 0xFF.
     reg8(kShpr3 + 2u) = 0xFFu;
     reg8(kShpr3 + 3u) = 0xFFu;
 }
@@ -216,8 +208,7 @@ void fpu_enable() noexcept {
     reg32(kScbCpacr) |= (0xFu << 20);       // CP10/CP11 full access
     __asm volatile("dsb" ::: "memory");
     __asm volatile("isb" ::: "memory");
-    // ASPEN=1, LSPEN=0: аппаратный FPU-фрейм создаётся сразу, раскладка
-    // одинакова у всех задач.
+    // ASPEN=1, LSPEN=0: FPU-фрейм создаётся сразу, раскладка у всех задач одна.
     reg32(kFpuFpccr) = (reg32(kFpuFpccr) | (1u << 31)) & ~(1u << 30);
 #else
     (void)kScbCpacr;
