@@ -200,8 +200,8 @@ void test_deferred_timer() {
     }
 
     // Регресс B9: таймер сработал и поставил работу, затем таймер удалили
-    // и объект уничтожили. remove() обязан дренировать очередь; отложенный
-    // invoke не должен обращаться к удалённому объекту и звать callback.
+    // и объект уничтожили. remove() не должен дренировать общую очередь:
+    // запоздавший invoke обязан сам освободить ссылку и не звать callback.
     {
         embed::DeferredTimer<2> doomed;
         check("create doomed", doomed.create(wq, 10u, true, &timer_cb) == embed::Status::Ok);
@@ -211,10 +211,29 @@ void test_deferred_timer() {
         }
         check("doomed: работа в очереди", wq.size() == 1u);
         check("doomed: remove", doomed.remove() == embed::Status::Ok);
-        check("doomed: remove дренировал очередь", wq.empty());
+        check("doomed: remove не трогает чужую работу", wq.size() == 1u);
     }
-    check("doomed: запоздавший вызов не тронул callback",
-          wq.drain() == 0u && timer_calls == 1u);
+    check("doomed: запоздавший invoke исполнен",
+          wq.run_one() && timer_calls == 1u);
+
+    // Ссылка на State освобождается запоздавшим invoke, поэтому цикл
+    // create/fire/remove/run_one не должен исчерпать пул состояний
+    // (kMaxStates = MCFRAME_TIMER_COUNT + 4).
+    bool reused = true;
+    for (unsigned i = 0u; i < 10u; ++i) {
+        embed::DeferredTimer<2> tmp;
+        reused = reused && tmp.create(wq, 10u, false, &timer_cb) == embed::Status::Ok;
+        reused = reused && tmp.start() == embed::Status::Ok;
+        for (unsigned t = 0u; t < 20u && wq.empty(); ++t) {
+            embed::config::OsTimer::TickIsr();
+        }
+        reused = reused && wq.size() == 1u;
+        reused = reused && tmp.remove() == embed::Status::Ok;
+        reused = reused && wq.size() == 1u;
+        reused = reused && wq.run_one();
+    }
+    check("doomed: State переиспользуется после запоздавших invoke", reused);
+    check("doomed: callback не вызван", timer_calls == 1u);
 }
 
 // ─────────────────────────── IPC ───────────────────────────

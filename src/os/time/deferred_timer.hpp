@@ -28,8 +28,10 @@ class DeferredTimer {
     /// обращался бы к мёртвому объекту. Поэтому очередь ссылается на State,
     /// который живёт, пока у него есть ссылки: одна у созданного таймера и
     /// по одной у каждой поставленной работы. remove() помечает состояние
-    /// неактивным и дренирует очередь, а запоздавший invoke() просто вернёт
-    /// ссылку, не трогая пользовательский колбэк.
+    /// неактивным, а запоздавший invoke() при исполнении вернёт ссылку, не
+    /// трогая пользовательский колбэк. Очередь при этом не дренируется:
+    /// чужие работы на общем WorkQueue исполнять в remove()/деструкторе
+    /// нельзя.
     struct State {
         Callback_h    cb = nullptr;
         void*         arg = nullptr;
@@ -41,7 +43,9 @@ class DeferredTimer {
 
     // Активных таймеров не больше, чем слотов TimerModule; запас нужен для
     // состояний, которые ещё держит уже поставленная, но не исполненная
-    // работа (например, воркер на другом ядре).
+    // работа (например, воркер на другом ядре). Максимум таких «зависших»
+    // состояний — kMaxStates: каждое освобождается, когда воркер исполнит
+    // свой invoke (пусть и с active == false).
     static constexpr Size kMaxStates =
         static_cast<Size>(MCFRAME_TIMER_COUNT) + 4u;
 
@@ -168,7 +172,6 @@ public:
         // TickIsr, поэтому после RemoveTimer() новых on_timer уже не будет.
         const Status st = Timer::RemoveTimer(handle_);
 
-        WorkQueue<N>* wq = nullptr;
         {
             Lock l;
             State* s = state_;
@@ -176,7 +179,6 @@ public:
                 s->active = false;
                 s->cb = nullptr;
                 s->arg = nullptr;
-                wq = s->wq;
                 s->wq = nullptr;
                 last_dropped_ = s->dropped.load(MemoryOrderRelaxed);
                 release_locked(s);   // ссылка самого таймера
@@ -185,10 +187,6 @@ public:
         }
         created_ = false;
 
-        // Дренируем очередь: уже поставленные invoke увидят active == false
-        // и освободят свои ссылки, не вызывая пользовательский колбэк.
-        // Без этого работа могла бы остаться в очереди навсегда.
-        if (wq != nullptr) (void)wq->drain();
         return st;
     }
 
@@ -204,4 +202,3 @@ public:
 };
 
 }
-
