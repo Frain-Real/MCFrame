@@ -1000,6 +1000,73 @@ void test_ecies() {
                        static_cast<uint32_t>(E1::OverheadBytes));
 }
 
+// ────────────────────────────── ECDSA P-256 ──────────────────────────────
+void test_ecdsa() {
+    using namespace embed::crypto;
+    (void)std::puts("ecdsa p-256:");
+
+    // RFC 6979 A.2.5 (P-256, SHA-256, "sample"): d, Q, k, r и s.
+    uint8_t priv[EcdsaP256PrivateKeyBytes];
+    uint8_t pub[EcdsaP256PublicKeyBytes];
+    uint8_t nonce[32];
+    uint8_t expect_r[32];
+    uint8_t expect_s[32];
+    (void)parse_hex("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721",
+                    priv, sizeof priv);
+    (void)parse_hex("a6e3c57dd01abe90086538398355dd4c3b17aa873382b0f24d6129493d8aad60",
+                    nonce, sizeof nonce);
+    (void)parse_hex("efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716",
+                    expect_r, sizeof expect_r);
+    (void)parse_hex("f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8",
+                    expect_s, sizeof expect_s);
+    const uint8_t expect_pub[64] = {
+        0x60,0xfe,0xd4,0xba,0x25,0x5a,0x9d,0x31,0xc9,0x61,0xeb,0x74,0xc6,0x35,0x6d,0x68,
+        0xc0,0x49,0xb8,0x92,0x3b,0x61,0xfa,0x6c,0xe6,0x69,0x62,0x2e,0x60,0xf2,0x9f,0xb6,
+        0x79,0x03,0xfe,0x10,0x08,0xb8,0xbc,0x99,0xa4,0x1a,0xe9,0xe9,0x56,0x28,0xbc,0x64,
+        0xf2,0xf1,0xb2,0x0c,0x2d,0x7e,0x9f,0x51,0x77,0xa3,0xc2,0x94,0xd4,0x46,0x22,0x99,
+    };
+    const char msg[] = "sample";
+    check("ECDSA: публичный ключ из закрытого",
+          EcdsaP256::derive_public_key(priv, pub) &&
+          std::memcmp(pub, expect_pub, sizeof pub) == 0);
+    check("ECDSA: публичный ключ валиден", EcdsaP256::is_valid_public_key(pub));
+
+    uint8_t sig[EcdsaP256SignatureBytes];
+    check("ECDSA: подписание с заданным k",
+          EcdsaP256::sign(priv, reinterpret_cast<const uint8_t*>(msg),
+                          sizeof msg - 1u, sig, nonce));
+    check("ECDSA: r совпадает с вектором",
+          std::memcmp(sig, expect_r, 32) == 0);
+    check("ECDSA: s совпадает с вектором",
+          std::memcmp(sig + 32, expect_s, 32) == 0);
+    check("ECDSA: подпись проверяется",
+          EcdsaP256::verify(pub, reinterpret_cast<const uint8_t*>(msg),
+                            sizeof msg - 1u, sig));
+
+    uint8_t digest[32];
+    Sha256::hash(msg, sizeof msg - 1u, digest);
+    check("ECDSA: verify_digest", EcdsaP256::verify_digest(pub, digest, sig));
+
+    uint8_t tampered[EcdsaP256SignatureBytes];
+    std::memcpy(tampered, sig, sizeof tampered);
+    tampered[17] ^= 0x01u;
+    check("ECDSA: испорченная подпись отвергается",
+          !EcdsaP256::verify(pub, reinterpret_cast<const uint8_t*>(msg),
+                             sizeof msg - 1u, tampered));
+    check("ECDSA: другое сообщение отвергается",
+          !EcdsaP256::verify(pub, reinterpret_cast<const uint8_t*>("sampLe"),
+                             sizeof msg - 1u, sig));
+    uint8_t bad_pub[EcdsaP256PublicKeyBytes];
+    std::memcpy(bad_pub, pub, sizeof bad_pub);
+    bad_pub[63] ^= 0x01u;   // точка вне кривой
+    check("ECDSA: ключ не на кривой отвергается",
+          !EcdsaP256::is_valid_public_key(bad_pub));
+    uint8_t zero_sig[EcdsaP256SignatureBytes] = {};
+    check("ECDSA: r=s=0 отвергается",
+          !EcdsaP256::verify(pub, reinterpret_cast<const uint8_t*>(msg),
+                             sizeof msg - 1u, zero_sig));
+}
+
 // ────────────────────────────── CSPRNG ──────────────────────────────
 void test_rng() {
     using namespace embed::crypto;
@@ -1128,6 +1195,7 @@ int main() {
     test_rng();
     test_ecc();
     test_ecies();
+    test_ecdsa();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {
