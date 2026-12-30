@@ -431,6 +431,26 @@ void test_composite() {
     check("GET_DESCRIPTOR composite config",
           dev.setup(mk(0x80, 6, 0x0200, 0, 64)) == Status::Ok &&
           hal.ep0_len == 64u && hal.ep0[4] == 3u);   // 3 interfaces
+    check("GET_DESCRIPTOR composite device class EF/02/01",
+          dev.setup(mk(0x80, 6, 0x0100, 0, 18)) == Status::Ok &&
+          hal.ep0_len == 18u && hal.ep0[4] == 0xEFu && hal.ep0[5] == 0x02u &&
+          hal.ep0[6] == 0x01u);
+    {
+        Size n = 0u;
+        const uint8_t* d = comp.config_descriptor(n);
+        bool iad_ok = false;
+        for (Size pos = 9u; d != nullptr && pos + 2u <= n; ) {
+            const uint8_t bl = d[pos];
+            if (bl < 2u || pos + bl > n) break;
+            if (d[pos + 1u] == 0x0Bu && bl == 8u) {
+                iad_ok = d[pos + 2u] == 0u && d[pos + 3u] == 2u &&
+                         d[pos + 4u] == 2u && d[pos + 5u] == 2u && d[pos + 6u] == 0u;
+                break;
+            }
+            pos += bl;
+        }
+        check("composite emits CDC IAD", iad_ok);
+    }
     check("SET_CONFIGURATION composite",
           dev.setup(mk(0x00, 9, 1)) == Status::Ok && comp.is_configured());
     check("composite suspend/resume", dev.suspend() == Status::Ok &&
@@ -559,6 +579,24 @@ void test_composite_rndis() {
             }
         }
         pos += blen;
+    }
+    {
+        bool cdciad = false, rndisiad = false;
+        for (Size pos = 9u; d != nullptr && pos + 2u <= n; ) {
+            const uint8_t bl = d[pos];
+            if (bl < 2u || pos + bl > n) break;
+            if (d[pos + 1u] == 0x0Bu && bl == 8u) {
+                if (d[pos + 2u] == 0u && d[pos + 3u] == 2u && d[pos + 4u] == 2u &&
+                    d[pos + 5u] == 2u && d[pos + 6u] == 0u) cdciad = true;
+                if (d[pos + 2u] == 2u && d[pos + 3u] == 2u && d[pos + 4u] == 2u &&
+                    d[pos + 5u] == 2u && d[pos + 6u] == 0xFFu) rndisiad = true;
+            }
+            pos += bl;
+        }
+        check("composite emits CDC and RNDIS IADs", cdciad && rndisiad);
+        check("CDC+RNDIS device class EF/02/01",
+              dev.setup(mk(0x80, 6, 0x0100, 0, 18)) == Status::Ok &&
+              hal.ep0[4] == 0xEFu && hal.ep0[5] == 0x02u && hal.ep0[6] == 0x01u);
     }
     check("RNDIS control interface relocated", rctrl == 2);
     check("RNDIS data interface follows control", rdata == 3);

@@ -101,7 +101,28 @@ public:
         configured_ = false;
         address_ = 0u;
         for (Size i = 0u; i < kMaxInterfaces; ++i) alt_setting_[i] = 0u;
-        return cls_->init(this);
+        const Status st = cls_->init(this);
+        if (st != Status::Ok) return st;
+        // Composite с IAD (интерфейсы, сгруппированные в одну функцию) требует
+        // device class 0xEF/0x02/0x01 (Miscellaneous/Common Class/IAD).
+        if (dd_.bDeviceClass == 0u && dd_.bDeviceSubClass == 0u &&
+            dd_.bDeviceProtocol == 0u) {
+            Size n = 0u;
+            const uint8_t* d = cls_->config_descriptor(n);
+            bool iad = false;
+            for (Size pos = 9u; d != nullptr && pos + 2u <= n; ) {
+                const Size len = d[pos];
+                if (len < 2u || pos + len > n) break;
+                if (d[pos + 1u] == 0x0Bu) { iad = true; break; }
+                pos += len;
+            }
+            if (iad) {
+                dd_.bDeviceClass = 0xEFu;
+                dd_.bDeviceSubClass = 0x02u;
+                dd_.bDeviceProtocol = 0x01u;
+            }
+        }
+        return Status::Ok;
     }
 
     Hal& hal() noexcept { return *hal_; }

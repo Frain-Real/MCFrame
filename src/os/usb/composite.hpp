@@ -151,6 +151,32 @@ private:
             Size n = 0u;
             const uint8_t* d = children_[i]->config_descriptor(n);
             if (d == nullptr || n < 9u) return Status::InvalidArg;
+            // IAD (8 байт) нужен функции из нескольких интерфейсов (CDC/RNDIS):
+            // иначе хост не сгруппирует интерфейсы в одно устройство.
+            if (d[4] > 1u) {
+                uint8_t fn_class = 0u, fn_sub = 0u, fn_proto = 0u;
+                for (Size p = 9u; p + 2u <= n; ) {
+                    const uint8_t bl = d[p];
+                    if (bl < 2u || p + bl > n) break;
+                    if (d[p + 1u] == 4u && bl >= 9u) {
+                        fn_class = d[p + 5u];
+                        fn_sub = d[p + 6u];
+                        fn_proto = d[p + 7u];
+                        break;
+                    }
+                    p += bl;
+                }
+                if (out + 8u > sizeof(desc_)) return Status::NoMemory;
+                desc_[out + 0u] = 8u;
+                desc_[out + 1u] = 0x0Bu;
+                desc_[out + 2u] = base_[i];
+                desc_[out + 3u] = d[4];
+                desc_[out + 4u] = fn_class;
+                desc_[out + 5u] = fn_sub;
+                desc_[out + 6u] = fn_proto;
+                desc_[out + 7u] = 0u;
+                out += 8u;
+            }
             Size pos = 9u;
             while (pos + 2u <= n) {
                 const uint8_t blen = d[pos];
