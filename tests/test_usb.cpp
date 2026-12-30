@@ -248,10 +248,16 @@ void test_core_cdc() {
           dev.setup(mk(0x80, 6, 0x0301, 0x0407, 64)) == Status::InvalidArg);
     check("GET_DESCRIPTOR qualifier full-speed unsupported",
           dev.setup(mk(0x80, 6, 0x0600, 0, 64)) == Status::NotSupported);
+    check("GET_DESCRIPTOR other-speed full-speed unsupported",
+          dev.setup(mk(0x80, 6, 0x0700, 0, 64)) == Status::NotSupported);
     hal.speed_ = usb::Speed::High;
     check("GET_DESCRIPTOR qualifier high-speed",
           dev.setup(mk(0x80, 6, 0x0600, 0, 64)) == Status::Ok && hal.ep0_len == 10u &&
           hal.ep0[0] == 10u && hal.ep0[1] == 6u && hal.ep0[8] == 1u);
+    check("GET_DESCRIPTOR other-speed high-speed has type 7",
+          dev.setup(mk(0x80, 6, 0x0700, 0, 64)) == Status::Ok &&
+          hal.ep0_len == 64u && hal.ep0[1] == 7u &&
+          hal.ep0[2] == 67u && hal.ep0[3] == 0u);
     hal.speed_ = usb::Speed::Full;
     check("SET_CONFIGURATION 0 unconfigures",
           dev.setup(mk(0x00, 9, 0)) == Status::Ok && !dev.configured() &&

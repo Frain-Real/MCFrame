@@ -339,7 +339,13 @@ private:
             if (hal_->speed() != Speed::High) return Status::NotSupported;
             Size n = 0u;
             const uint8_t* d = cls_->config_descriptor(n);
-            return (d == nullptr) ? Status::Unavailable : ep0_reply(d, n);
+            if (d == nullptr) return Status::Unavailable;
+            if (n > sizeof(other_speed_)) return Status::NoMemory;
+            for (Size i = 0u; i < n; ++i) other_speed_[i] = d[i];
+            // Тот же configuration descriptor, но bDescriptorType = 7
+            // (OTHER_SPEED_CONFIGURATION), а не 2 (CONFIGURATION).
+            if (n >= 2u) other_speed_[1] = 7u;
+            return ep0_reply(other_speed_, n);
         }
         if (type == 3u) {
             static const uint8_t lang[4] = {4u, 3u, 0x09u, 0x04u};
@@ -387,6 +393,7 @@ private:
     bool halted_[32]{};
     bool remote_wakeup_ = false;
     uint8_t last_[256]{};
+    uint8_t other_speed_[256]{};
     Size    last_len_ = 0u;
     bool    last_valid_ = false;
 };
