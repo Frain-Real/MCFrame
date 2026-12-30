@@ -60,6 +60,7 @@ void copy_str(char* dst, Size cap, const char* src) noexcept {
 Status BleEsp::init(const BleConfig& cfg) noexcept {
     if (inited_) return Status::AlreadyExists;
     copy_str(name_, sizeof(name_), cfg.name != nullptr ? cfg.name : "MCFrame");
+    copy_str(prov_status_, sizeof(prov_status_), "ok");
     g_ble = this;
 
     queue_ = xQueueCreateStatic(8u, sizeof(BleEvent), reinterpret_cast<uint8_t*>(queue_buf_),
@@ -306,6 +307,14 @@ uint32_t BleEsp::caps() const noexcept {
            BleCapScan | BleCapBroadcast | BleCapCentral;
 }
 
+void BleEsp::set_provisioning_status(const char* text) noexcept {
+    copy_str(prov_status_, sizeof(prov_status_), text != nullptr ? text : "");
+}
+
+void ble_provisioning_status(const char* text) noexcept {
+    if (g_ble != nullptr) g_ble->set_provisioning_status(text);
+}
+
 void BleEsp::post(const BleEvent& e) noexcept {
     if (queue_ != nullptr) (void)xQueueSend(queue_, &e, 0u);
 }
@@ -326,9 +335,18 @@ int BleEsp::gatt_access(uint16_t conn, uint16_t, ::ble_gatt_access_ctxt* ctxt,
     if (self == nullptr || ctxt == nullptr) return BLE_ATT_ERR_UNLIKELY;
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         const uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-        if (len > 64u) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        if (id == 1 && (len == 0u || len > 32u)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        if (id == 2 && (len == 0u || len > 64u)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        if (len > 64u) {
+            self->set_provisioning_status("err: too long");
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        if (id == 1 && (len == 0u || len > 32u)) {
+            self->set_provisioning_status("err: ssid len");
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
+        if (id == 2 && (len == 0u || len > 64u)) {
+            self->set_provisioning_status("err: pass len");
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        }
         char tmp[65]{};
         if (os_mbuf_copydata(ctxt->om, 0, len, tmp) != 0) return BLE_ATT_ERR_UNLIKELY;
         tmp[len] = '\0';
@@ -338,8 +356,9 @@ int BleEsp::gatt_access(uint16_t conn, uint16_t, ::ble_gatt_access_ctxt* ctxt,
         return 0;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR && id == 4) {
-        const char* ok = "ok";
-        return os_mbuf_append(ctxt->om, ok, 2u) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        const char* status = self->prov_status_[0] != '\0' ? self->prov_status_ : "ok";
+        return os_mbuf_append(ctxt->om, status, static_cast<uint16_t>(std::strlen(status))) == 0
+            ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     (void)conn;
     return BLE_ATT_ERR_UNLIKELY;

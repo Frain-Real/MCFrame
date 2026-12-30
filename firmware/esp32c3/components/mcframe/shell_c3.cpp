@@ -1,9 +1,11 @@
 // ESP32-C3 builtins: help, reboot, WiFi provisioning, BLE control, HTTPS OTA.
 #include "os/shell/shell.hpp"
 #include "board.hpp"
+#include "shell_c3.hpp"
 #include "wifi_credentials_c3.hpp"
 #include "esp_system.h"
 #include "esp_pm.h"
+#include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <cstring>
@@ -15,10 +17,15 @@ namespace {
 using embed::hal::BleRole;
 using embed::hal::BleScanResult;
 using embed::hal::NetworkConfig;
+using embed::hal::ScanResult;
+using embed::c3::check_password;
+using embed::c3::check_ssid;
 using embed::c3::check_credentials;
 using embed::c3::CredError;
 using embed::c3::credential_error;
 using embed::c3::current_credentials;
+using embed::c3::kPasswordMax;
+using embed::c3::kSsidMax;
 using embed::c3::nvs_encryption_enabled;
 using embed::c3::SaveResult;
 using embed::c3::save_credentials;
@@ -54,17 +61,155 @@ const char* status_text(Status st) noexcept {
     return "unknown error";
 }
 
-void cmd_wifi(Console& c, const char* args) noexcept {
-    if (args == nullptr) { c.write("usage: wifi <ssid> <password>\n"); return; }
-    while (*args == ' ') ++args;
-    const char* sp = args;
-    while (*sp != '\0' && *sp != ' ') ++sp;
-    if (*sp != ' ') { c.write("usage: wifi <ssid> <password>\n"); return; }
-    const Size ssid_len = static_cast<Size>(sp - args);
-    const char* p = sp;
-    while (*p == ' ') ++p;
-    const Size pass_len = std::strlen(p);
-    const CredError err = check_credentials(args, ssid_len, p, pass_len);
+constexpr Size kScanMax = 16u;
+
+enum class ScanState : uint8_t { Idle, Running, Done, Failed };
+
+struct ScanShared {
+    ScanResult results[kScanMax]{};
+    Size count = 0u;
+    Status status = Status::Ok;
+    volatile ScanState state = ScanState::Idle;
+    TaskHandle_t task = nullptr;
+    StaticTask_t task_storage{};
+    StackType_t stack[4096]{};
+};
+
+ScanShared g_scan;
+bool g_drop_lf = false;
+
+void print_scan_result(Console& c, const ScanResult* results, Size count, Status status) noexcept {
+    if (status != Status::Ok) {
+        c.write("wifi: scan failed: ");
+        c.write(status_text(status));
+        c.write("\n");
+        return;
+    }
+    if (count == 0u) {
+        c.write("wifi: scan complete: no networks\n");
+        return;
+    }
+    c.write("wifi: ");
+    c.write_u32(count);
+    c.write(" networks\n");
+    for (Size i = 0u; i < count; ++i) {
+        c.write("  ");
+        c.write(results[i].ssid[0] != '\0' ? results[i].ssid : "(hidden)");
+        c.write(" rssi=");
+        const int32_t rssi = static_cast<int32_t>(results[i].rssi);
+        if (rssi < 0) {
+            c.write("-");
+            c.write_u32(static_cast<uint32_t>(-rssi));
+        } else {
+            c.write_u32(static_cast<uint32_t>(rssi));
+        }
+        c.write(" ch=");
+        c.write_u32(results[i].channel);
+        c.write("\n");
+    }
+}
+
+void scan_worker(void* /*arg*/) {
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        Size found = 0u;
+        const Status st = board::wifi().scan(g_scan.results, kScanMax, found);
+        g_scan.count = found > kScanMax ? kScanMax : found;
+        g_scan.status = st;
+        __sync_synchronize();
+        g_scan.state = (st == Status::Ok) ? ScanState::Done : ScanState::Failed;
+    }
+}
+
+bool ensure_scan_task() noexcept {
+    if (g_scan.task != nullptr) return true;
+    g_scan.task = xTaskCreateStatic(&scan_worker, "wifi-scan",
+        sizeof(g_scan.stack) / sizeof(g_scan.stack[0]), nullptr, 2u,
+        g_scan.stack, &g_scan.task_storage);
+    return g_scan.task != nullptr;
+}
+
+void start_scan(Console& c) noexcept {
+    if (g_scan.state == ScanState::Running) {
+        c.write("wifi: scan already running\n");
+        return;
+    }
+    if (!ensure_scan_task()) {
+        c.write("wifi: scan failed: out of memory\n");
+        return;
+    }
+    g_scan.count = 0u;
+    g_scan.status = Status::Ok;
+    g_scan.state = ScanState::Running;
+    xTaskNotifyGive(g_scan.task);
+    c.write("wifi: scanning...\n");
+}
+
+enum class LineResult : uint8_t { Ok, Cancelled, TooLong, IoError };
+
+LineResult read_line(Console& c, char* out, Size cap, bool secret, const char* prompt) noexcept {
+    Size len = 0u;
+    Size esc = 0u;
+    bool too_long = false;
+    bool skip_lf = g_drop_lf;
+    g_drop_lf = false;
+    c.write(prompt);
+    for (;;) {
+        char ch = '\0';
+        Size n = 0u;
+        const Status st = board::console().read(&ch, 1u, n, 50u);
+        (void)esp_task_wdt_reset();
+        if (st == Status::Timeout) continue;
+        if (st != Status::Ok || n != 1u) {
+            g_drop_lf = false;
+            c.write("\nwifi: console input failed\n");
+            out[0] = '\0';
+            return LineResult::IoError;
+        }
+        if (skip_lf) {
+            skip_lf = false;
+            if (ch == '\n') continue;
+        }
+        if (esc > 0u) { --esc; continue; }
+        if (ch == 0x1B) { esc = 2u; continue; }
+        if (ch == '\r' || ch == '\n') {
+            if (ch == '\r') g_drop_lf = true;
+            c.write("\n");
+            out[len] = '\0';
+            return too_long ? LineResult::TooLong : LineResult::Ok;
+        }
+        if (ch == 0x03) {
+            g_drop_lf = false;
+            c.write("^C\n");
+            out[0] = '\0';
+            return LineResult::Cancelled;
+        }
+        if (ch == '\b' || ch == 0x7F) {
+            if (len > 0u) {
+                --len;
+                c.write("\b \b");
+            }
+            continue;
+        }
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (u < 0x20u || u == 0x7Fu) continue;
+        if (len >= cap) {
+            too_long = true;
+            continue;
+        }
+        out[len++] = ch;
+        if (secret) {
+            c.write("*");
+        } else {
+            const char echo[2] = {ch, '\0'};
+            c.write(echo);
+        }
+    }
+}
+
+void apply_credentials(Console& c, const char* ssid, Size ssid_len,
+                       const char* pass, Size pass_len) noexcept {
+    const CredError err = check_credentials(ssid, ssid_len, pass, pass_len);
     if (err != CredError::Ok) {
         c.write("wifi: ");
         c.write(credential_error(err));
@@ -73,9 +218,9 @@ void cmd_wifi(Console& c, const char* args) noexcept {
     }
 
     WifiCredentials next = current_credentials();
-    std::memcpy(next.ssid, args, ssid_len);
+    std::memcpy(next.ssid, ssid, ssid_len);
     next.ssid[ssid_len] = '\0';
-    std::memcpy(next.password, p, pass_len);
+    std::memcpy(next.password, pass, pass_len);
     next.password[pass_len] = '\0';
     NetworkConfig cfg{};
     cfg.ssid = next.ssid;
@@ -99,6 +244,72 @@ void cmd_wifi(Console& c, const char* args) noexcept {
     } else {
         c.write("wifi: credentials applied but NVS save failed\n");
     }
+}
+
+bool prompt_password_and_apply(Console& c, const char* ssid, Size ssid_len) noexcept {
+    char pass[kPasswordMax + 1u]{};
+    const LineResult pr = read_line(c, pass, kPasswordMax, true, "password: ");
+    if (pr == LineResult::Cancelled) { c.write("wifi: cancelled\n"); return false; }
+    if (pr == LineResult::TooLong) { c.write("wifi: password too long (max 64 bytes)\n"); return false; }
+    if (pr != LineResult::Ok) return false;
+    const Size pass_len = std::strlen(pass);
+    const CredError pe = check_password(pass, pass_len);
+    if (pe != CredError::Ok) {
+        c.write("wifi: ");
+        c.write(credential_error(pe));
+        c.write("\n");
+        std::memset(pass, 0, sizeof(pass));
+        return false;
+    }
+    apply_credentials(c, ssid, ssid_len, pass, pass_len);
+    std::memset(pass, 0, sizeof(pass));
+    return true;
+}
+
+void prompt_wifi(Console& c) noexcept {
+    char ssid[kSsidMax + 1u]{};
+    const LineResult sr = read_line(c, ssid, kSsidMax, false, "ssid: ");
+    if (sr == LineResult::Cancelled) { c.write("wifi: cancelled\n"); return; }
+    if (sr == LineResult::TooLong) { c.write("wifi: SSID too long (max 32 bytes)\n"); return; }
+    if (sr != LineResult::Ok) return;
+    const Size ssid_len = std::strlen(ssid);
+    const CredError se = check_ssid(ssid, ssid_len);
+    if (se != CredError::Ok) {
+        c.write("wifi: ");
+        c.write(credential_error(se));
+        c.write("\n");
+        return;
+    }
+    (void)prompt_password_and_apply(c, ssid, ssid_len);
+    std::memset(ssid, 0, sizeof(ssid));
+}
+
+void cmd_wifi(Console& c, const char* args) noexcept {
+    while (args != nullptr && *args == ' ') ++args;
+    if (args == nullptr || *args == '\0') {
+        prompt_wifi(c);
+        return;
+    }
+    if (starts_with(args, "scan") && (args[4] == '\0' || args[4] == ' ')) {
+        start_scan(c);
+        return;
+    }
+    for (const char* p = args; *p != '\0'; ++p) {
+        if (*p == ' ') {
+            c.write("wifi: password is not accepted on the command line\n"
+                    "usage: wifi | wifi <ssid> | wifi scan\n");
+            return;
+        }
+    }
+    const Size ssid_len = std::strlen(args);
+    const CredError se = check_ssid(args, ssid_len);
+    if (se != CredError::Ok) {
+        c.write("wifi: ");
+        c.write(credential_error(se));
+        c.write("\n");
+        return;
+    }
+    (void)prompt_password_and_apply(c, args, ssid_len);
 }
 
 void scan_cb(void* ctx, const BleScanResult& r) noexcept {
@@ -192,7 +403,7 @@ void cmd_ota(Console& c, const char* args) noexcept {
 const Command kBuiltins[] = {
     {"help",   "list commands", &cmd_help},
     {"reboot", "restart ESP32-C3", &cmd_reboot},
-    {"wifi",   "wifi <ssid> <password>", &cmd_wifi},
+    {"wifi",   "wifi | wifi <ssid> | wifi scan (prompts)", &cmd_wifi},
     {"ble",    "ble scan|adv|stop", &cmd_ble},
     {"ota",    "ota <https-url>", &cmd_ota},
     {"heap",   "free heap", &cmd_heap},
@@ -202,6 +413,23 @@ const Command kBuiltins[] = {
 };
 
 } // namespace
+
+bool drop_lf_after_cr(char c) noexcept {
+    if (!g_drop_lf) return false;
+    g_drop_lf = false;
+    return c == '\n';
+}
+
+void wifi_scan_poll(Console& c) noexcept {
+    const ScanState state = g_scan.state;
+    if (state != ScanState::Done && state != ScanState::Failed) return;
+    __sync_synchronize();
+    g_scan.state = ScanState::Idle;
+    c.write("\n");
+    print_scan_result(c, g_scan.results, g_scan.count,
+                      state == ScanState::Done ? Status::Ok : g_scan.status);
+    c.prompt();
+}
 
 const Command* builtins(Size& count) noexcept {
     count = sizeof(kBuiltins) / sizeof(kBuiltins[0]);

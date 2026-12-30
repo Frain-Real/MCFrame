@@ -1,7 +1,9 @@
 // ESP32-C3 application: NVS, WiFi AP+STA, BLE peripheral GATT, UART shell.
 #include "board.hpp"
 #include "boards/common/shell_board.hpp"
+#include "boards/esp32c3/ble_esp.hpp"
 #include "wifi_credentials_c3.hpp"
+#include "shell_c3.hpp"
 #include "os/kernel/kernel_api.hpp"
 #include "os/shell/shell.hpp"
 
@@ -41,6 +43,7 @@ void ble_write(void* /*ctx*/, uint16_t attr, const void* data, embed::Size len) 
             embed::c3::check_credentials(creds.ssid, ssid_len, creds.password, pass_len);
         if (err != embed::c3::CredError::Ok) {
             ESP_LOGE(kTag, "BLE provisioning rejected: %s", embed::c3::credential_error(err));
+            embed::esp32c3::ble_provisioning_status("err: credentials");
             return;
         }
         embed::hal::NetworkConfig cfg{};
@@ -48,17 +51,24 @@ void ble_write(void* /*ctx*/, uint16_t attr, const void* data, embed::Size len) 
         cfg.password = creds.password;
         if (board::wifi().reconfigure(cfg) != embed::Status::Ok) {
             ESP_LOGE(kTag, "BLE provisioning: WiFi reconfigure failed");
+            embed::esp32c3::ble_provisioning_status("err: wifi apply");
             return;
         }
         const embed::c3::SaveResult saved = embed::c3::save_credentials(creds);
         if (saved == embed::c3::SaveResult::HardwareError) {
             ESP_LOGE(kTag, "BLE provisioning: NVS save failed");
+            embed::esp32c3::ble_provisioning_status("err: nvs save");
+            return;
         } else if (saved == embed::c3::SaveResult::PasswordNotPersisted) {
             ESP_LOGE(kTag, "BLE provisioning: password kept in RAM only (NVS encryption disabled)");
+            embed::esp32c3::ble_provisioning_status("warn: ram only");
+            return;
         } else if (saved == embed::c3::SaveResult::Invalid) {
             ESP_LOGE(kTag, "BLE provisioning: invalid credentials");
+            embed::esp32c3::ble_provisioning_status("err: credentials");
             return;
         }
+        embed::esp32c3::ble_provisioning_status("applied");
         ESP_LOGI(kTag, "provisioning applied via BLE");
         return;
     }
@@ -67,19 +77,23 @@ void ble_write(void* /*ctx*/, uint16_t attr, const void* data, embed::Size len) 
     if (attr == 1u) {
         if (embed::c3::check_ssid(s, len) != embed::c3::CredError::Ok) {
             ESP_LOGE(kTag, "BLE provisioning: invalid SSID");
+            embed::esp32c3::ble_provisioning_status("err: ssid");
             return;
         }
         for (embed::Size i = 0u; i < len; ++i) creds.ssid[i] = s[i];
         creds.ssid[len] = '\0';
         for (embed::Size i = len + 1u; i < sizeof(creds.ssid); ++i) creds.ssid[i] = '\0';
+        embed::esp32c3::ble_provisioning_status("ssid ok");
     } else if (attr == 2u) {
         if (embed::c3::check_password(s, len) != embed::c3::CredError::Ok) {
             ESP_LOGE(kTag, "BLE provisioning: invalid password");
+            embed::esp32c3::ble_provisioning_status("err: password");
             return;
         }
         for (embed::Size i = 0u; i < len; ++i) creds.password[i] = s[i];
         creds.password[len] = '\0';
         for (embed::Size i = len + 1u; i < sizeof(creds.password); ++i) creds.password[i] = '\0';
+        embed::esp32c3::ble_provisioning_status("pass ok");
     }
 }
 
@@ -93,8 +107,9 @@ void shell_task(void* /*ctx*/) noexcept {
         char c = '\0';
         embed::Size n = 0u;
         if (board::console().read(&c, 1u, n, 20u) == embed::Status::Ok && n == 1u) {
-            g_shell.feed(c);
+            if (!embed::shell::drop_lf_after_cr(c)) g_shell.feed(c);
         }
+        embed::shell::wifi_scan_poll(g_shell);
         (void)esp_task_wdt_reset();
     }
 }
