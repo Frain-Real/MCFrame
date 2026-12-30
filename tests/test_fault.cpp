@@ -160,6 +160,53 @@ void test_pendsv_exc_return() {
           bx != std::string::npos && pop != std::string::npos && pop < bx);
 }
 
+// Статическая проверка: F4/G4 должны подключать ту же запись аварии, что и F1:
+// разрешать отдельные исключения в SHCSR, иметь сильные обёртки с разбором
+// фрейма и перекрывать слабые алиасы startup-файлов.
+void test_f4g4_fault_capture_wired() {
+    (void)std::puts("f4/g4 fault capture:");
+    const std::string self = __FILE__;
+    const std::size_t slash = self.find_last_of('/');
+    const std::string root =
+        (slash == std::string::npos) ? std::string("..") : self.substr(0, slash) + "/..";
+    std::ifstream in(root + "/src/platforms/stm32f4g4/platform_ops.cpp");
+    check("platform_ops.cpp F4/G4 открыт", in.good());
+    if (!in.good()) return;
+    const std::string src((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+    check("F4/G4 включает обработку Fault", src.find("os/fault/fault.hpp") != std::string::npos);
+    check("F4/G4 разрешает MemManage/BusFault/UsageFault",
+          src.find("SCB_SHCSR_MEMFAULTENA_Msk") != std::string::npos &&
+          src.find("SCB_SHCSR_BUSFAULTENA_Msk") != std::string::npos &&
+          src.find("SCB_SHCSR_USGFAULTENA_Msk") != std::string::npos);
+    check("F4/G4 разбирает фрейм исключения",
+          src.find("decode_exception_frame") != std::string::npos &&
+          src.find("embed::fault::capture") != std::string::npos &&
+          src.find("embed::fault::report") != std::string::npos);
+    check("F4/G4 имеет сильные HardFault/MemManage/BusFault/UsageFault",
+          src.find("MCFRAME_FAULT_WRAPPER(HardFault_Handler, 0)") != std::string::npos &&
+          src.find("MCFRAME_FAULT_WRAPPER(MemManage_Handler, 1)") != std::string::npos &&
+          src.find("MCFRAME_FAULT_WRAPPER(BusFault_Handler, 2)") != std::string::npos &&
+          src.find("MCFRAME_FAULT_WRAPPER(UsageFault_Handler, 3)") != std::string::npos);
+
+    const char* const startups[] = {
+        "/src/platforms/stm32f4/startup_stm32f4.s",
+        "/src/platforms/stm32g4/startup_stm32g4.s",
+    };
+    for (const char* path : startups) {
+        std::ifstream s(root + path);
+        check(path, s.good());
+        if (!s.good()) continue;
+        const std::string text((std::istreambuf_iterator<char>(s)),
+                               std::istreambuf_iterator<char>());
+        check("startup содержит слабые алиасы Fault-обработчиков",
+              text.find(".weak HardFault_Handler") != std::string::npos &&
+              text.find(".weak MemManage_Handler") != std::string::npos &&
+              text.find(".weak BusFault_Handler") != std::string::npos &&
+              text.find(".weak UsageFault_Handler") != std::string::npos);
+    }
+}
+
 void test_fault_frame_decode() {
     (void)std::puts("fault frame decode:");
 
@@ -474,6 +521,7 @@ int main() {
     (void)std::puts("=== MCFrame P0 tests (fault/wait) ===");
     test_fault_record();
     test_pendsv_exc_return();
+    test_f4g4_fault_capture_wired();
     test_fault_frame_decode();
     test_wait_queue();
     test_scheduler_objects();

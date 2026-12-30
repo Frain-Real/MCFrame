@@ -37,11 +37,24 @@ typedef struct {
     volatile uint32_t AIRCR;
     volatile uint32_t SCR;
     volatile uint32_t CCR;
+    volatile uint32_t SHPR1;
+    volatile uint32_t SHPR2;
+    volatile uint32_t SHPR3;
+    volatile uint32_t SHCSR;
+    volatile uint32_t CFSR;
+    volatile uint32_t HFSR;
+    volatile uint32_t DFSR;
+    volatile uint32_t MMFAR;
+    volatile uint32_t BFAR;
+    volatile uint32_t AFSR;
 } SCB_Type;
 
 #define SCB ((SCB_Type*)0xE000ED00UL)
 
 constexpr uint32_t SCB_SCR_SLEEPDEEP_Msk = 1u << 2;
+constexpr uint32_t SCB_SHCSR_MEMFAULTENA_Msk = 1u << 16;
+constexpr uint32_t SCB_SHCSR_BUSFAULTENA_Msk = 1u << 17;
+constexpr uint32_t SCB_SHCSR_USGFAULTENA_Msk = 1u << 18;
 
 extern "C" uint32_t SystemCoreClock;
 extern "C" void SystemInit(void);
