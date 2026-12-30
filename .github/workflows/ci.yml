@@ -53,7 +53,9 @@ jobs:
           - name: meta-backup-off
             cmake_args: -DMCFRAME_META_BACKUP=OFF
           - name: signed-boot
-            cmake_args: -DMCFRAME_BOOT_SECURITY=signed
+            cmake_args: >-
+              -DMCFRAME_BOOT_SECURITY=signed
+              -DMCFRAME_OTA_PUBLIC_KEY=60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299
           - name: global-allocator
             # ASan перехватывает malloc до main() и конфликтует с override.
             cmake_args: >-
