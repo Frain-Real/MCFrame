@@ -784,19 +784,59 @@ void Service::on_end(const proto::Frame& f) noexcept {
 }
 
 void Service::on_sign(const proto::Frame& f) noexcept {
-    // Подпись относится к КОНКРЕТНОМУ слоту, образ в котором только что прошёл
-    // проверку целостности. Вне этой ситуации (нет ожидающего слота) кадр SIGN
-    // отвергается: иначе он переписал бы запись чужого слота — например после
-    // перезагрузки, когда state_ восстановлен из записи активного слота, или
-    // после VERIFY, который никакой подписи не нёс.
-    if (verified_slot_ == kSlotNone || state_ != proto::State::Complete) {
-        reply_nak(proto::Code::BadState, static_cast<uint16_t>(state_));
-        return;
+    // Подпись относится к КОНКРЕТНОМУ слоту, образ в котором прошёл проверку
+    // целостности (END оставил запись Complete + kRecFlagCrcOk) и ждёт
+    // подписи. В обычном потоке слот известен из RAM (verified_slot_). После
+    // перезагрузки RAM потеряна, поэтому слот восстанавливается из носителя:
+    // подходит РОВНО ОДНА запись Complete с сошедшейся CRC. Verified-слоты и
+    // записи без проверки END сюда не попадают — SIGN по-прежнему не может
+    // переписать запись чужого/уже готового слота.
+    uint8_t slot = kSlotNone;
+    bool restored = false;
+    if (verified_slot_ != kSlotNone && state_ == proto::State::Complete) {
+        slot = verified_slot_;
+    } else {
+        for (uint8_t s = 0u; s < 2u; ++s) {
+            if (cfg_.slot_capacity[s] == 0u) continue;
+            SlotRecord cand{};
+            if (read_slot_record(s, cand) != Status::Ok) continue;
+            if (cand.state != static_cast<uint8_t>(proto::State::Complete) ||
+                (cand.flags & kRecFlagCrcOk) == 0u) {
+                continue;
+            }
+            if (slot != kSlotNone) { slot = kSlotNone; break; }   // неоднозначно
+            slot = s;
+        }
+        if (slot == kSlotNone) {
+            reply_nak(proto::Code::BadState, static_cast<uint16_t>(state_));
+            return;
+        }
+        restored = true;
     }
-    const uint8_t slot = verified_slot_;
     if (cfg_.verify_signature == nullptr) {
         reply_nak(proto::Code::Unsupported, 0u);
         return;
+    }
+    if (restored) {
+        // Поднять сессионные поля из записи, чтобы ответ и возможная
+        // fail_session() описывали именно этот образ, а не нули.
+        SlotRecord rec{};
+        if (read_slot_record(slot, rec) != Status::Ok) {
+            reply_nak(proto::Code::BadState, 0u);
+            return;
+        }
+        slot_            = slot;
+        image_size_      = rec.image_size;
+        expect_crc_      = rec.image_crc32;
+        fw_version_      = rec.fw_version;
+        hash_kind_       = static_cast<proto::HashKind>(rec.hash_kind);
+        next_offset_     = rec.image_size;
+        written_         = rec.stored_bytes;
+        crc_             = proto::image_crc_resume_state(rec.image_crc32);
+        crc_written_     = proto::image_crc_resume_state(rec.crc_at_stored);
+        for (Size i = 0u; i < 32u; ++i) sha_expected_[i] = rec.sha256[i];
+        state_ = proto::State::Complete;
+        session_open_ = false;
     }
 
     proto::Sign hdr{};
@@ -840,8 +880,19 @@ void Service::on_sign(const proto::Frame& f) noexcept {
     }
 
     // Подпись собрана: проверяем её на том самом сообщении, которое подписал
-    // хост (см. ota.hpp, SignatureVerifier).
-    SlotRecord rec = build_record(slot, proto::State::Complete);
+    // хост (см. ota.hpp, SignatureVerifier). Поля сообщения берём из ЗАПИСИ
+    // слота, а не из RAM-переменных: так одинаково работает и обычный поток,
+    // и SIGN после перезагрузки.
+    SlotRecord rec{};
+    if (read_slot_record(slot, rec) != Status::Ok ||
+        rec.state != static_cast<uint8_t>(proto::State::Complete) ||
+        (rec.flags & kRecFlagCrcOk) == 0u) {
+        reply_nak(proto::Code::BadState,
+                  (rec.state == static_cast<uint8_t>(proto::State::Complete))
+                      ? static_cast<uint16_t>(Status::Corruption)
+                      : static_cast<uint16_t>(rec.state));
+        return;
+    }
     uint8_t message[kSignMessageSize];
     const Size message_len = build_sign_message(rec, message);
 
@@ -856,15 +907,8 @@ void Service::on_sign(const proto::Frame& f) noexcept {
 
     ++stats_.signature_ok;
     state_ = proto::State::Verified;
-    // Флаги проверок берём из записи, которую оставил END (CRC/хеш/чтение):
-    // перезапись «с нуля» стёрла бы то, что уже подтверждено, и слот остался
-    // бы с подписью, но без признака сошедшейся CRC.
-    SlotRecord saved{};
-    if (read_slot_record(slot, saved) == Status::Ok) {
-        rec.flags = saved.flags;
-        rec.crc_at_stored = saved.crc_at_stored;
-        rec.stored_bytes = saved.stored_bytes;
-    }
+    // Флаги проверок (CRC/хеш/чтение) и stored_bytes/crc_at_stored уже взяты
+    // из записи END — перезапись «с нуля» их бы потеряла.
     rec.state = static_cast<uint8_t>(proto::State::Verified);
     rec.flags |= kRecFlagSignOk;
     // Подпись и её вид сохраняются в метке: загрузчик обязан проверить её

@@ -1137,6 +1137,40 @@ void test_hash_signature_policy() {
           host5.last_is_ack() &&
           host5.response().state == static_cast<uint8_t>(proto::State::Verified));
 
+    // ── SIGN после перезагрузки: готовый (END) образ не требует повторного END ──
+    reset_world(wire);
+    check("init перед END+SIGN через перезагрузку", S().init(cfg) == Status::Ok);
+    {
+        Host h6(wire);
+        (void)h6.info();
+        check("START перед перезагрузкой", h6.start(s));
+        (void)h6.send_image(kSize, 124u);
+        check("END перед перезагрузкой", h6.end(kSize, crc, sha));
+        check("END -> ACK Complete", h6.last_is_ack() &&
+              h6.response().state == static_cast<uint8_t>(proto::State::Complete));
+    }
+    power_cycle();
+    check("init после перезагрузки", S().init(cfg) == Status::Ok);
+    {
+        Host h7(wire);
+        (void)h7.info();
+        check("SIGN после перезагрузки", h7.sign(32u, 0u, 1u, sig, 32u, false));
+        check("SIGN после перезагрузки -> ACK", h7.last_is_ack());
+        check_eq<uint32_t>("состояние VERIFIED после перезагрузки",
+                           h7.response().state,
+                           static_cast<uint8_t>(proto::State::Verified));
+        const uint8_t sl = static_cast<uint8_t>(h7.response().slot);
+        SlotRecord rec_after{};
+        check("запись подписанного слота",
+              S().slot_record(sl, rec_after) == Status::Ok);
+        check("подпись сохранена после перезагрузки",
+              (rec_after.flags & kRecFlagSignOk) != 0u &&
+              rec_after.flags & kRecFlagCrcOk &&
+              rec_after.signature_len == 32u &&
+              rec_after.signature_kind == kSignKindEcdsaP256 &&
+              std::memcmp(rec_after.signature, sig, 32u) == 0);
+    }
+
     // ── Неверный SHA-256 ──
     reset_world(wire);
     check("init", S().init(cfg) == Status::Ok);
