@@ -284,6 +284,12 @@ Status scheduler::sleep() noexcept {
     TaskHandler cur = cores_[core].current;
     if (!cur) return Status::NotFound;
 
+    cur->timed_out_ = false;
+    if (cur->consume_wake_pending()) {
+        unlock_early(lock);
+        return Status::Ok;
+    }
+
     // Задача блокируется БЕЗ таймаута: она не попадает ни в ready, ни в
     // sleep_list, её разбудит только wakeup()/unblock_one().
     cur->block_on(nullptr, 0u);
@@ -300,7 +306,12 @@ Status scheduler::sleep_for(uint32_t ticks) noexcept {
     TaskHandler cur = cores_[core].current;
     if (!cur) return Status::NotFound;
 
+    cur->timed_out_ = false;
     if (ticks == 0u) { unlock_early(lock); yield(); return Status::Ok; }
+    if (cur->consume_wake_pending()) {
+        unlock_early(lock);
+        return Status::Ok;
+    }
     if (!cur->sleep_for(ticks)) return Status::Fault;
 
     if (!sleep_list_.push_back(cur)) {
@@ -325,8 +336,7 @@ Status scheduler::block_on(void* obj, uint32_t ticks) noexcept {
 
     // Пробуждение пришло, пока задача ещё running (см. wake_pending_):
     // засыпать нельзя, иначе оно потеряется.
-    if (cur->wake_pending()) {
-        cur->clear_wake_pending();
+    if (cur->consume_wake_pending()) {
         unlock_early(lock);
         return Status::Ok;
     }
@@ -366,8 +376,7 @@ Status scheduler::block_on_locked(Lock& lock, wait_queue& q, void* obj,
 
     // Проверка и постановка в очередь — под ТЕМ ЖЕ Lock, который держит
     // вызывающий. Именно это закрывает окно потерянного пробуждения.
-    if (cur->wake_pending()) {
-        cur->clear_wake_pending();
+    if (cur->consume_wake_pending()) {
         unlock_early(lock);
         return Status::Ok;
     }

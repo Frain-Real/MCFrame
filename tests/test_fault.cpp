@@ -381,6 +381,26 @@ void test_scheduler_objects() {
     check("после понижения other снова первый", wq.front() == &other);
     while (!wq.empty()) (void)wq.pop_highest();
 
+    // ── Тот же контракт для sleep()/sleep_for() ──
+    check("wakeup(running) -> pending для sleep", s.wakeup(&low) == Status::Ok);
+    check("sleep() видит pending и не засыпает",
+          s.sleep() == Status::Ok && low.is_running());
+    check("... wake_pending сброшен", !low.wake_pending());
+
+    check("wakeup(running) -> pending для sleep_for", s.wakeup(&low) == Status::Ok);
+    check("sleep_for() видит pending и не засыпает",
+          s.sleep_for(5u) == Status::Ok && low.is_running());
+    check("... wake_pending сброшен после sleep_for", !low.wake_pending());
+    check("... задача не попала в sleep_list", s.sleep_count() == 0u);
+
+    // Таймаут сна — обычное пробуждение, а не Timeout-событие block_on().
+    check("sleep_for(2) усыпляет", s.sleep_for(2u) == Status::Ok && low.is_sleeping());
+    s.advance_ticks(2u);
+    check("после 2 тиков задача проснулась", low.is_ready());
+    check("сон не выставил timed_out", !low.timed_out());
+    s.context_switch();
+    check("low снова running после сна", low.is_running());
+
     // ── Семафор: очередь ожидания и сигнал ──
     embed::semaphore<embed::sem_type::binary> sem;
     sem.signal();
