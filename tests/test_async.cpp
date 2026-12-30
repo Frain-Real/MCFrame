@@ -1,6 +1,7 @@
 // Асинхронный ввод-вывод: одинаковый результат для Polling/Async/Dma.
 #include "os/async/async_port.hpp"
 #include "os/config/time_config.hpp"
+#include "os/time/deferred_timer.hpp"
 #include "os/core/memory/memory_manager.hpp"
 #include "os/core/primitives/semaphore.hpp"
 #include "os/core/task/sheduler.hpp"
@@ -239,6 +240,14 @@ void timer_worker(void*) noexcept {
 
 bool timer_notify(void* ctx) noexcept {
     return static_cast<WorkQueue<2>*>(ctx)->post_from_isr(&timer_worker, nullptr);
+}
+
+int                 g_dt_calls = 0;
+
+void dt_self_remove_cb(void* arg) noexcept {
+    ++g_dt_calls;
+    auto* self = static_cast<DeferredTimer<2>*>(arg);
+    (void)self->remove();
 }
 
 task* g_timeout_task = nullptr;
@@ -682,6 +691,29 @@ int main() {
         check("все 20 байт дошли", g_bus.tx_len >= 20u);
         check("содержимое не потеряно",
               std::memcmp(g_bus.tx, big, 20u) == 0);
+    }
+
+    (void)std::puts("deferred timer remove from own callback:");
+    {
+        static WorkQueue<2> dt_wq;
+        static DeferredTimer<2> dt;
+        g_dt_calls = 0;
+
+        check("DeferredTimer create",
+              dt.create(dt_wq, 10u, true, &dt_self_remove_cb, &dt) == Status::Ok);
+        check("DeferredTimer start", dt.start() == Status::Ok);
+        config::OsTimer::TickIsr();
+        config::OsTimer::TickIsr();
+        check("два отложенных invoke в очереди", dt_wq.size() == 2u);
+        check("callback ещё не вызван", g_dt_calls == 0);
+
+        check("первый invoke исполнил callback", dt_wq.run_one());
+        check("callback удалил сам себя", g_dt_calls == 1 && !dt.created());
+        check("второй invoke после remove не зовёт callback",
+              dt_wq.run_one() && g_dt_calls == 1);
+        config::OsTimer::TickIsr();
+        check("удалённый таймер больше не постит invoke",
+              dt_wq.empty() && g_dt_calls == 1);
     }
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);

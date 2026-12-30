@@ -21,6 +21,8 @@ class DeferredTimer {
         WorkQueue<N>* wq = nullptr;
         uint32_t      refs = 0u;
         bool          active = false;
+        // Задача, исполняющая колбэк прямо сейчас (nullptr — не исполняется).
+        TaskHandler   running_on = nullptr;
         atomic_t<uint32_t> dropped{0u};
     };
 
@@ -66,16 +68,19 @@ class DeferredTimer {
         auto* s = static_cast<State*>(ctx);
         Callback_h cb = nullptr;
         void* arg = nullptr;
+        TaskHandler self = scheduler::instance().current_task();
         {
             Lock l;
             if (s->active) {
                 cb = s->cb;
                 arg = s->arg;
+                if (cb != nullptr) s->running_on = self;
             }
         }
         if (cb != nullptr) cb(arg);
         {
             Lock l;
+            s->running_on = nullptr;
             release_locked(s);
         }
     }
@@ -142,26 +147,52 @@ public:
         return Timer::StopTimer(handle_);
     }
 
+    /// Удалить таймер и отменить ещё не исполненные колбэки.
+    /// Контракт: если remove() вызван из обычной задачи, пока колбэк уже
+    /// исполняется в другой задаче, remove() дожидается его возврата.
+    /// Вызов из самого колбэка безопасен (не ждёт сам себя): после этого
+    /// новых вызовов cb не будет, а State живёт до возврата invoke по ссылкам.
     Status remove() noexcept {
         if (!created_) return Status::Unavailable;
 
         // После RemoveTimer() новых on_timer уже не будет.
         const Status st = Timer::RemoveTimer(handle_);
 
+        State* s = nullptr;
         {
             Lock l;
-            State* s = state_;
+            s = state_;
             if (s != nullptr) {
                 s->active = false;
                 s->cb = nullptr;
                 s->arg = nullptr;
                 s->wq = nullptr;
                 last_dropped_ = s->dropped.load(MemoryOrderRelaxed);
-                release_locked(s);   // ссылка самого таймера
+                // Ссылку таймера держим до конца ожидания, чтобы State
+                // не был переиспользован, пока колбэк ещё исполняется.
             }
             state_ = nullptr;
         }
         created_ = false;
+
+        if (s != nullptr) {
+            scheduler& sched = scheduler::instance();
+            const TaskHandler self = sched.current_task();
+            // Ждём только из контекста задачи и не из самого колбэка.
+            if (self != nullptr && sched.started()) {
+                for (;;) {
+                    TaskHandler runner = nullptr;
+                    {
+                        Lock l;
+                        runner = s->running_on;
+                    }
+                    if (runner == nullptr || runner == self) break;
+                    (void)sched.sleep_for(1u);
+                }
+            }
+            Lock l;
+            release_locked(s);   // ссылка самого таймера
+        }
 
         return st;
     }
