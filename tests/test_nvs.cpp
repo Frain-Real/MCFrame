@@ -248,6 +248,58 @@ int main() {
         bad.deinit();
     }
 
+    // ── Шифрование: компакция сохраняет шифрование записей ──
+    {
+        static uint8_t enc_compact_data[2u * kBank]{};
+        ota::MemoryStorage mem6;
+        mem6.attach(enc_compact_data, sizeof(enc_compact_data), false);
+        uint8_t ckey[32]{};
+        for (uint32_t i = 0u; i < sizeof(ckey); ++i) ckey[i] = static_cast<uint8_t>(0x30u + i);
+        nvs::AesCtrHmac compact_cipher(ckey);
+        nvs::Config ccfg{&mem6, kBank};
+        ccfg.cipher = &compact_cipher;
+        nvs::Store compact_enc;
+        check("enc compact init", compact_enc.init(ccfg) == Status::Ok);
+        const char* compact_secret = "COMPACT-SECRET-42";
+        bool compact_written = true;
+        for (uint32_t i = 0u; i < 200u && compact_enc.bank_seq() == 1u; ++i) {
+            if (compact_enc.set("secret", compact_secret,
+                                std::strlen(compact_secret)) != Status::Ok) {
+                compact_written = false;
+                break;
+            }
+        }
+        check("enc compact written", compact_written);
+        check("enc compact happened", compact_enc.bank_seq() > 1u);
+        char cb[32]{};
+        Size clen = 0u;
+        check("enc compact value",
+              compact_enc.get("secret", cb, sizeof(cb), clen) == Status::Ok &&
+              clen == std::strlen(compact_secret) &&
+              std::memcmp(cb, compact_secret, clen) == 0);
+        check("enc compact plaintext absent",
+              !contains_bytes(enc_compact_data, sizeof(enc_compact_data), compact_secret));
+        compact_enc.deinit();
+        nvs::Store compact_again;
+        check("enc compact reinit", compact_again.init(ccfg) == Status::Ok);
+        check("enc compact persists",
+              compact_again.get("secret", cb, sizeof(cb), clen) == Status::Ok &&
+              clen == std::strlen(compact_secret));
+        compact_again.deinit();
+        uint8_t cwrong_key[32]{};
+        for (uint32_t i = 0u; i < sizeof(cwrong_key); ++i) {
+            cwrong_key[i] = static_cast<uint8_t>(0xA0u + i);
+        }
+        nvs::AesCtrHmac compact_wrong(cwrong_key);
+        nvs::Config cwcfg{&mem6, kBank};
+        cwcfg.cipher = &compact_wrong;
+        nvs::Store compact_bad;
+        check("enc compact wrong key init", compact_bad.init(cwcfg) == Status::Ok);
+        check("enc compact wrong key rejected",
+              compact_bad.get("secret", cb, sizeof(cb), clen) == Status::Corruption);
+        compact_bad.deinit();
+    }
+
     // ── InternalFlashStorage: тот же путь, что у board::nvs() ──
     {
         ota::InternalFlashStorage intflash(120u * 1024u, 8u * 1024u);
