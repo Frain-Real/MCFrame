@@ -16,7 +16,23 @@
 #include "os/shell/shell_watchdog.hpp"
 
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
+
+// Под ASan/UBSan кадры стека раздуваются красными зонами, поэтому замер
+// глубины стека через адреса локальных переменных там недостоверен.
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define MCFRAME_TEST_STACK_PROBE 0
+#  endif
+#endif
+#ifndef MCFRAME_TEST_STACK_PROBE
+#  if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#    define MCFRAME_TEST_STACK_PROBE 0
+#  else
+#    define MCFRAME_TEST_STACK_PROBE 1
+#  endif
+#endif
 
 namespace {
 
@@ -565,6 +581,29 @@ struct OutCtx {
     embed::Size len = 0u;
 };
 
+// Стенд для проверки, что ps/log не держат большие массивы на стеке:
+// колбэк writer снимает адрес локальной переменной на каждом выводе.
+struct StackProbe {
+    char  buf[2048] = {};
+    embed::Size len = 0u;
+    uintptr_t base = 0u;
+    uintptr_t deepest = 0u;
+};
+
+void stack_probe_writer(void* ctx, const char* text) noexcept {
+    auto* p = static_cast<StackProbe*>(ctx);
+    if (p == nullptr || text == nullptr) return;
+    volatile char marker = 0;
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(&marker);
+    const uintptr_t used = p->base > addr ? p->base - addr : addr - p->base;
+    if (used > p->deepest) p->deepest = used;
+    const embed::Size n = std::strlen(text);
+    if ((p->len + n) >= sizeof(p->buf)) return;
+    for (embed::Size i = 0u; i < n; ++i) p->buf[p->len + i] = text[i];
+    p->len += n;
+    p->buf[p->len] = '\0';
+}
+
 void out_writer(void* ctx, const char* text) noexcept {
     auto* o = static_cast<OutCtx*>(ctx);
     if (o == nullptr || text == nullptr) return;
@@ -658,6 +697,43 @@ void test_log_shell() {
     sh.feed('p');
     sh.feed('\n');
     check("feed исполняет строку", contains(out.buf, "commands:"));
+}
+
+void test_shell_ps_log_stack() {
+    (void)std::puts("shell stack usage:");
+
+    embed::log::set_level(embed::log::Level::Debug);
+    embed::log::write(embed::log::Level::Info, "STK", "probe");
+
+    StackProbe probe;
+    embed::shell::Console sh;
+    sh.init(&stack_probe_writer, &probe);
+
+    volatile char base_marker = 0;
+    probe.base = reinterpret_cast<uintptr_t>(&base_marker);
+    sh.execute("ps");
+    check("ps: вывод на месте", contains(probe.buf, "prio/base"));
+    const uintptr_t ps_stack = probe.deepest;
+
+    probe.len = 0u;
+    probe.buf[0] = '\0';
+    probe.deepest = 0u;
+    volatile char base_marker_log = 0;
+    probe.base = reinterpret_cast<uintptr_t>(&base_marker_log);
+    sh.execute("log");
+    check("log: вывод на месте", contains(probe.buf, "STK: probe"));
+    const uintptr_t log_stack = probe.deepest;
+
+    // До исправления ps держал на стеке Row[33] (на 64-битном хосте ~1.8 КБ)
+    // и TaskHandler[33], а log — Entry[8] (~0.5 КБ). После выноса буферов в
+    // статические на стеке остаются только кадры вызовов Console/write.
+#if MCFRAME_TEST_STACK_PROBE
+    check("ps: не держит снимок задач на стеке", ps_stack < 1400u);
+    check("log: не держит копию кольца на стеке", log_stack < 1400u);
+#else
+    (void)ps_stack;
+    (void)log_stack;
+#endif
 }
 
 void test_optional_shell_commands() {
@@ -1452,6 +1528,7 @@ int main() {
     test_work_queue_task_table_exhausted();
     test_deferred_timer();
     test_log_shell();
+    test_shell_ps_log_stack();
     test_optional_shell_commands();
     test_shell_line_endings();
     test_shell_command_tables();

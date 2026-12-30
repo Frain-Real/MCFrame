@@ -392,7 +392,10 @@ bool example_net_status(void* /*ctx*/,
 // MCFRAME_APP_SHELL=ON OTA-транспорт отключён (образ можно только проверить).
 embed::shell::Console g_shell;
 embed::task           g_shell_tcb;
-constexpr uint32_t    kShellStackWords = 512u;
+// Shell-задаче нужен запас сверх редактора и Console::write (буфер 128 Б):
+// ps/log уже не держат массивы на стеке, но 2 КБ (512 слов) не хватало.
+// Минимальный рекомендуемый стек shell — 768 слов (3 КБ).
+constexpr uint32_t    kShellStackWords = 768u;
 uint32_t              g_shell_stack[kShellStackWords];
 
 void shell_write(void* /*ctx*/, const char* text) noexcept {

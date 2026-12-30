@@ -90,11 +90,15 @@ void cmd_ps(embed::shell::Console& c, const char* /*args*/) noexcept {
         uint32_t   switches;
         uint32_t   stack_free;
     };
-    Row rows[embed::kMaxTasks + 1u]{};
+    // Команды shell исполняются из задачи shell по одной, поэтому снимок
+    // можно держать в статическом буфере: 33 строки + снимок указателей не
+    // помещаются в стек задачи (аудит 2.5.1). Под Lock копируются поля, а не
+    // только указатели: после снятия блокировки задача может быть удалена.
+    static Row rows[embed::kMaxTasks + 1u];
     Size n = 0u;
     uint64_t total_ticks = 0u;
     {
-        TaskHandler tasks[embed::kMaxTasks + 1u]{};
+        static TaskHandler tasks[embed::kMaxTasks + 1u];
         embed::Lock l;
         const Size count = s.task_snapshot(tasks, embed::kMaxTasks + 1u);
         total_ticks = s.tick_count();
@@ -226,7 +230,9 @@ void cmd_log(embed::shell::Console& c, const char* args) noexcept {
         }
         want = static_cast<Size>(n);
     }
-    embed::log::Entry entries[embed::log::kEntries]{};
+    // Кольцо копируется в статический буфер: при 64 записях массив на стеке
+    // занимал 4 КБ и не помещался в стек shell-задачи (аудит 2.5.1).
+    static embed::log::Entry entries[embed::log::kEntries];
     const Size got = embed::log::peek(entries, embed::log::kEntries);
     if (got == 0u) {
         c.write("log: empty\n");
