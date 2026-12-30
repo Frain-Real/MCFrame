@@ -53,11 +53,13 @@ Status start_clock() noexcept {
             if (!wait_bits(MCFRAME_RCC_CSR, kCsLsiRdy, kCsLsiRdy, 4000000u)) {
                 return Status::HardwareError;
             }
-            bdcr = (MCFRAME_RCC_BDCR & ~kBdRtcSel) | (2u << 8);
+            sel = 2u << 8;
         } else {
-            bdcr = (MCFRAME_RCC_BDCR & ~kBdRtcSel) | (1u << 8);
+            sel = 1u << 8;
         }
+        bdcr = (MCFRAME_RCC_BDCR & ~kBdRtcSel) | sel;
     }
+    if (sel == (3u << 8)) return Status::HardwareError;
     bdcr |= kBdRtcEn;
     MCFRAME_RCC_BDCR = bdcr;
 
@@ -67,8 +69,9 @@ Status start_clock() noexcept {
         lock_rtc();
         return Status::HardwareError;
     }
-    // LSE 32768 Гц: async=128, sync=256 (PREDIV_A=127, PREDIV_S=255).
-    RTC->PRER = (127u << 16) | 255u;
+    // LSE 32768 Гц = 128*256, LSI 32000 Гц = 125*256.
+    RTC->PRER = (sel == (1u << 8)) ? ((127u << 16) | 255u)
+                                   : ((124u << 16) | 255u);
     RTC->ISR &= ~kIsrInit;
     if (!wait_bits(RTC->ISR, kIsrInitf, 0u, 100000u)) {
         lock_rtc();
