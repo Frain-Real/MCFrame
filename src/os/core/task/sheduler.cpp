@@ -666,6 +666,7 @@ void scheduler::advance_ticks(uint32_t ticks) noexcept {
 }
 
 uint32_t scheduler::next_sleep_ticks() const noexcept {
+    Lock lock;
     uint32_t best = kNoDeadline;
     for (auto it = sleep_list_.safe_begin(); !it.done(); it.advance()) {
         const uint32_t d = it.get()->delay_ticks();

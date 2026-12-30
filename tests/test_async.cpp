@@ -11,6 +11,7 @@
 #include "os/core/memory/memory_manager.hpp"
 #include "os/core/primitives/semaphore.hpp"
 #include "os/core/task/sheduler.hpp"
+#include "os/core/work/work_queue.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -251,6 +252,21 @@ using PortPoll = AsyncPort<HalPolling>;
 using PortAsync = AsyncPort<HalAsync>;
 using PortDma  = AsyncPort<HalDma>;
 
+WorkQueue<2>   g_timer_wq;
+int            g_timer_calls = 0;
+
+void timer_cb(void*) noexcept {
+    ++g_timer_calls;
+}
+
+void timer_worker(void*) noexcept {
+    (void)config::OsTimer::RunPendingCallbacks();
+}
+
+bool timer_notify(void* ctx) noexcept {
+    return static_cast<WorkQueue<2>*>(ctx)->post_from_isr(&timer_worker, nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -258,6 +274,103 @@ int main() {
 
     check("старт ядра (память, время, планировщик)",
           start_kernel());
+
+    // ───────────── Таймеры: callback исполняет задача, а не TickIsr ────────
+    (void)std::puts("deferred timer callbacks:");
+    {
+        config::OsTimer::SetCallbackNotifier(&timer_notify, &g_timer_wq);
+        config::OsTimer::TimerHandle th{};
+        check("create timer", config::OsTimer::CreateTimer(
+              5u, false, &timer_cb, nullptr, th) == Status::Ok);
+        check("start timer", config::OsTimer::StartTimer(th) == Status::Ok);
+        for (unsigned i = 0u; i < 20u && g_timer_wq.empty(); ++i) {
+            config::OsTimer::TickIsr();
+        }
+        check("callback не вызван в TickIsr", g_timer_calls == 0);
+        check("уведомление попало в WorkQueue", g_timer_wq.size() == 1u);
+        check("воркер исполнил callback",
+              g_timer_wq.run_one() && g_timer_calls == 1);
+        check("remove timer", config::OsTimer::RemoveTimer(th) == Status::Ok);
+
+        config::OsTimer::TimerHandle th2{};
+        check("create timer 2", config::OsTimer::CreateTimer(
+              5u, false, &timer_cb, nullptr, th2) == Status::Ok);
+        check("start timer 2", config::OsTimer::StartTimer(th2) == Status::Ok);
+        for (unsigned i = 0u; i < 20u && g_timer_wq.empty(); ++i) {
+            config::OsTimer::TickIsr();
+        }
+        check("повторное уведомление тоже доставлено",
+              g_timer_wq.size() == 1u && g_timer_calls == 1);
+        check("второй callback исполнен воркером",
+              g_timer_wq.run_one() && g_timer_calls == 2);
+        check("remove timer 2", config::OsTimer::RemoveTimer(th2) == Status::Ok);
+
+        // Остановка периодического таймера отменяет отложенный callback.
+        config::OsTimer::TimerHandle th3{};
+        check("create periodic timer", config::OsTimer::CreateTimer(
+              5u, true, &timer_cb, nullptr, th3) == Status::Ok);
+        check("start periodic timer", config::OsTimer::StartTimer(th3) == Status::Ok);
+        for (unsigned i = 0u; i < 20u && g_timer_wq.empty(); ++i) {
+            config::OsTimer::TickIsr();
+        }
+        check("periodic callback отложен", g_timer_wq.size() == 1u);
+        const int calls_before_stop = g_timer_calls;
+        check("stop periodic timer", config::OsTimer::StopTimer(th3) == Status::Ok);
+        check("stop отменил отложенный callback",
+              config::OsTimer::RunPendingCallbacks() == 0u &&
+              g_timer_calls == calls_before_stop);
+        check("remove periodic timer", config::OsTimer::RemoveTimer(th3) == Status::Ok);
+        check("drain stop notification", g_timer_wq.run_one());
+
+        // Удаление таймера также отменяет отложенный callback.
+        config::OsTimer::TimerHandle th4{};
+        check("create timer for remove", config::OsTimer::CreateTimer(
+              5u, false, &timer_cb, nullptr, th4) == Status::Ok);
+        check("start timer for remove", config::OsTimer::StartTimer(th4) == Status::Ok);
+        for (unsigned i = 0u; i < 20u && g_timer_wq.empty(); ++i) {
+            config::OsTimer::TickIsr();
+        }
+        check("callback for remove отложен", g_timer_wq.size() == 1u);
+        const int calls_before_remove = g_timer_calls;
+        check("remove fired timer", config::OsTimer::RemoveTimer(th4) == Status::Ok);
+        check("remove отменил отложенный callback",
+              config::OsTimer::RunPendingCallbacks() == 0u &&
+              g_timer_calls == calls_before_remove);
+        check("drain remove notification", g_timer_wq.run_one());
+
+        // Переполнение очереди отложенных callback'ов не теряет срабатывания.
+        const embed::Size cap = config::OsTimer::PendingCapacity();
+        check("ёмкость отложенной очереди больше нуля", cap > 0u);
+        const int calls_before_full = g_timer_calls;
+        config::OsTimer::TimerHandle full[4]{};
+        unsigned created = 0u;
+        for (unsigned i = 0u; i < 4u; ++i) {
+            if (config::OsTimer::CreateTimer(1u, true, &timer_cb, nullptr, full[i]) == Status::Ok &&
+                config::OsTimer::StartTimer(full[i]) == Status::Ok) {
+                ++created;
+            }
+        }
+        check("созданы 4 периодических таймера", created == 4u);
+        for (unsigned i = 0u; i < 20u && config::OsTimer::PendingCount() < cap; ++i) {
+            config::OsTimer::TickIsr();
+        }
+        check("очередь отложенных заполнена",
+              config::OsTimer::PendingCount() == cap);
+        const embed::Size drained = config::OsTimer::RunPendingCallbacks();
+        check("переполнение не теряет callback'и",
+              drained == cap &&
+              g_timer_calls == calls_before_full + static_cast<int>(cap));
+        config::OsTimer::TickIsr();
+        check("после дренажа тик снова принимает callback'и",
+              config::OsTimer::PendingCount() > 0u);
+        for (unsigned i = 0u; i < created; ++i) {
+            (void)config::OsTimer::RemoveTimer(full[i]);
+        }
+        check("remove отменяет оставшиеся отложенные callback'и",
+              config::OsTimer::RunPendingCallbacks() == 0u);
+        while (g_timer_wq.run_one()) {}
+        config::OsTimer::SetCallbackNotifier(nullptr, nullptr);
+    }
 
     // ────────────────────────── Стратегия Polling ──────────────────────────
     (void)std::puts("polling:");

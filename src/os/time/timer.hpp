@@ -186,6 +186,23 @@ template <
 >
 class TimerModule
 {
+    struct PendingCallback
+    {
+        Callback_h cb = nullptr;
+        void* arg = nullptr;
+        uint16_t gen = 0;
+        uint16_t seq = 0;
+        uint8_t index = 0;
+        bool alarm = false;
+    };
+
+    // Сколько срабатываний одного таймера можно отложить за тик (не меньше
+    // значения по умолчанию для max_catchup).
+    static constexpr Size kPendingCatchup = 4u;
+    static constexpr Size kPendingStorage =
+        ((MaxTimers > 0) ? static_cast<Size>(MaxTimers) : 1u) * kPendingCatchup
+        + ((MaxAlarms > 0) ? static_cast<Size>(MaxAlarms) : 1u);
+
 public:
     struct TimerHandle
     {
@@ -269,6 +286,11 @@ public:
         for (Size i = 0; i < kHookStorage; ++i) {
             hooks_[i] = HookSlot{};
         }
+        pending_head_ = 0u;
+        pending_count_ = 0u;
+        notify_armed_ = false;
+        notifier_ = nullptr;
+        notifier_ctx_ = nullptr;
         platform_timer_init();
 
         return Status::Ok;
@@ -330,6 +352,7 @@ public:
         // Системный тик: сюда подключаются периодические системные функции,
         // например scheduler::tick().
         SystemTick();
+        NotifyPendingLocked();
     }
 
     // Функция системного тика.
@@ -337,7 +360,89 @@ public:
     // RegisterSystemHook(), либо вручную добавьте вызов сюда.
     static void SystemTick() noexcept
     {
+        Lock lock;
         RunSystemHooks();
+    }
+
+    /// Тип уведомления о готовых отложенных callback'ах. Вызывается из
+    /// TickIsr()/AdvanceMs() под Lock; должен быть безопасен в прерывании
+    /// (например, WorkQueue::post_from_isr). false — повторить на следующем
+    /// тике.
+    ///
+    /// Пример подключения:
+    ///   static WorkQueue<2> wq;
+    ///   static bool notify(void* ctx) noexcept {
+    ///       return static_cast<WorkQueue<2>*>(ctx)->post_from_isr(&worker, nullptr);
+    ///   }
+    ///   static void worker(void*) noexcept { OsTimer::RunPendingCallbacks(); }
+    ///   OsTimer::SetCallbackNotifier(&notify, &wq);
+    using CallbackNotifier = bool (*)(void* ctx) noexcept;
+
+    /// Перевести пользовательские callback'и таймеров и будильников из
+    /// TickIsr/Lock в задачу. Notifier только будит задачу; сама задача
+    /// вызывает RunPendingCallbacks(). nullptr (по умолчанию) сохраняет
+    /// немедленный вызов callback'ов в тике. Настройка сбрасывается Init().
+    static void SetCallbackNotifier(CallbackNotifier notifier,
+                                    void* ctx = nullptr) noexcept
+    {
+        Lock lock;
+        if (notifier_ != notifier || notifier_ctx_ != ctx) {
+            notify_armed_ = false;
+        }
+        notifier_ = notifier;
+        notifier_ctx_ = ctx;
+    }
+
+    /// Исполнить callback'и таймеров/будильников, отложенные тиком.
+    /// Вызывать из задачи (например, из воркера WorkQueue): callback'и
+    /// исполняются вне Lock и не блокируют обработку тика.
+    static Size RunPendingCallbacks() noexcept
+    {
+        Size ran = 0u;
+        for (;;) {
+            Callback_h cb = nullptr;
+            void* arg = nullptr;
+            bool valid = false;
+            {
+                Lock lock;
+                if (pending_count_ == 0u) {
+                    notify_armed_ = false;
+                    break;
+                }
+                const PendingCallback p = pending_[pending_head_];
+                pending_head_ = (pending_head_ + 1u) % kPendingStorage;
+                --pending_count_;
+                cb = p.cb;
+                arg = p.arg;
+                if (p.alarm) {
+                    if (p.index < MaxAlarms) {
+                        const AlarmSlot& a = alarms_[p.index];
+                        valid = a.used && a.gen == p.gen && a.seq == p.seq;
+                    }
+                } else if (p.index < MaxTimers) {
+                    const TimerSlot& s = timers_[p.index];
+                    valid = s.used && s.gen == p.gen && s.seq == p.seq;
+                }
+            }
+            if (valid && cb != nullptr) {
+                cb(arg);
+                ++ran;
+            }
+        }
+        return ran;
+    }
+
+    /// Число callback'ов, ожидающих исполнения в задаче.
+    static Size PendingCount() noexcept
+    {
+        Lock lock;
+        return pending_count_;
+    }
+
+    /// Ёмкость очереди отложенных callback'ов.
+    static Size PendingCapacity() noexcept
+    {
+        return kPendingStorage;
     }
 
     // System hooks
@@ -601,6 +706,7 @@ public:
     /// резервный механизм ограниченного ожидания.
     static bool TimeAvailable() noexcept
     {
+        Lock lock;
         return running_;
     }
 
@@ -657,7 +763,9 @@ public:
     static constexpr Size static_bytes() noexcept {
         return sizeof(cfg_) + sizeof(now_ms_) + sizeof(wall_offset_ms_)
              + sizeof(tick_ms_) + sizeof(running_) + sizeof(time_valid_)
-             + sizeof(timers_) + sizeof(alarms_) + sizeof(hooks_);
+             + sizeof(timers_) + sizeof(alarms_) + sizeof(hooks_)
+             + sizeof(pending_) + sizeof(pending_head_) + sizeof(pending_count_)
+             + sizeof(notify_armed_) + sizeof(notifier_) + sizeof(notifier_ctx_);
     }
 
     // Принудительно пересчитать и применить тик аппаратного таймера.
@@ -673,7 +781,11 @@ public:
 
     /// Период системного тика, мс. Нужен тем, кто переводит тики во время
     /// (супервизор энергосбережения, отчёты).
-    static uint32_t TickMs() noexcept { return tick_ms_; }
+    static uint32_t TickMs() noexcept
+    {
+        Lock lock;
+        return tick_ms_;
+    }
 
     /// Через сколько миллисекунд сработает ближайший программный таймер или
     /// будильник. kNoDeadline — активных нет.
@@ -722,10 +834,12 @@ public:
     ///
     /// Нужно после глубокого сна: SysTick в STOP не считает, а время ОС
     /// обязано идти — иначе таймауты и будильники «зависают» навсегда.
-    /// Обработчики сработавших таймеров/будильников вызываются ЗДЕСЬ, то есть
-    /// в контексте вызывающего (у супервизора — idle-задача), а не в
-    /// прерывании. Системные хуки (RegisterSystemHook) НЕ вызываются:
-    /// перепланирование — дело вызывающего (см. scheduler::advance_ticks).
+    /// Без notifier'а обработчики сработавших таймеров/будильников вызываются
+    /// ЗДЕСЬ, то есть в контексте вызывающего (у супервизора — idle-задача),
+    /// а не в прерывании; с SetCallbackNotifier() они откладываются до
+    /// RunPendingCallbacks(). Системные хуки (RegisterSystemHook) НЕ
+    /// вызываются: перепланирование — дело вызывающего
+    /// (см. scheduler::advance_ticks).
     static Status AdvanceMs(uint32_t delta_ms) noexcept
     {
         if (delta_ms == 0u) return Status::Ok;
@@ -737,6 +851,7 @@ public:
         now_ms_ += delta_ms;
         ProcessTimers(now_ms_);
         ProcessAlarms(now_ms_);
+        NotifyPendingLocked();
         return Status::Ok;
     }
 
@@ -798,6 +913,12 @@ private:
     static inline TimerSlot timers_[kTimerStorage]{};
     static inline AlarmSlot alarms_[kAlarmStorage]{};
     static inline HookSlot hooks_[kHookStorage]{};
+    static inline PendingCallback pending_[kPendingStorage]{};
+    static inline Size pending_head_ = 0u;
+    static inline Size pending_count_ = 0u;
+    static inline bool notify_armed_ = false;
+    static inline CallbackNotifier notifier_ = nullptr;
+    static inline void* notifier_ctx_ = nullptr;
 
     // Small helpers
     static bool TimerValidLocked(const TimerHandle& h) noexcept
@@ -829,6 +950,30 @@ private:
             if (hooks_[i].used && hooks_[i].cb != nullptr) {
                 hooks_[i].cb(hooks_[i].arg);
             }
+        }
+    }
+
+    static bool PendingHasSpaceLocked() noexcept
+    {
+        return pending_count_ < kPendingStorage;
+    }
+
+    static void QueuePendingCallbackLocked(uint8_t index, bool alarm,
+                                           Callback_h cb, void* arg,
+                                           uint16_t gen, uint16_t seq) noexcept
+    {
+        const Size tail = (pending_head_ + pending_count_) % kPendingStorage;
+        pending_[tail] = PendingCallback{cb, arg, gen, seq, index, alarm};
+        ++pending_count_;
+    }
+
+    static void NotifyPendingLocked() noexcept
+    {
+        if (pending_count_ == 0u || notifier_ == nullptr || notify_armed_) {
+            return;
+        }
+        if (notifier_(notifier_ctx_)) {
+            notify_armed_ = true;
         }
     }
 
@@ -925,6 +1070,7 @@ private:
     // Processing
     static void ProcessTimers(uint64_t now) noexcept
     {
+        const bool deferred = (notifier_ != nullptr);
         for (uint8_t i = 0; i < MaxTimers; ++i) {
             if (!timers_[i].used || !timers_[i].active) {
                 continue;
@@ -937,13 +1083,33 @@ private:
                    timers_[i].active &&
                    timers_[i].due_ms <= now &&
                    fired < cfg_.max_catchup) {
-                
-                    Callback_h cb = timers_[i].cb;
+                Callback_h cb = timers_[i].cb;
                 void* arg = timers_[i].arg;
 
                 bool periodic = timers_[i].periodic;
                 uint32_t period = timers_[i].period_ms;
                 uint16_t seq = timers_[i].seq;
+                if (deferred) {
+                    if (cb != nullptr && !PendingHasSpaceLocked()) {
+                        return;   // очередь отложенных заполнена
+                    }
+                    fired++;
+                    if (!periodic) {
+                        timers_[i].active = false;
+                        timers_[i].seq++;
+                    } else {
+                        timers_[i].due_ms += period;
+                    }
+                    if (cb != nullptr) {
+                        QueuePendingCallbackLocked(i, false, cb, arg,
+                                                   timers_[i].gen,
+                                                   timers_[i].seq);
+                    }
+                    if (!periodic) {
+                        break;
+                    }
+                    continue;
+                }
                 if (cb != nullptr) {
                     cb(arg);
                 }
@@ -968,7 +1134,6 @@ private:
                 timers_[i].active &&
                 timers_[i].due_ms <= now) {
                 timers_[i].due_ms = now + timers_[i].period_ms;
-                timers_[i].seq++;
             }
         }
     }
@@ -978,6 +1143,7 @@ private:
         if (!time_valid_) {
             return;
         }
+        const bool deferred = (notifier_ != nullptr);
         int64_t wall_ms = WallNowMsLocked(now);
         if (wall_ms < 0) {
             return;
@@ -995,6 +1161,44 @@ private:
 
             Repeat repeat = alarms_[i].repeat;
             uint16_t seq = alarms_[i].seq;
+            if (deferred) {
+                if (cb != nullptr && !PendingHasSpaceLocked()) {
+                    return;
+                }
+                if (repeat == Repeat::Once) {
+                    alarms_[i].active = false;
+                    alarms_[i].seq++;
+                } else {
+                    uint64_t interval_sec = 0;
+                    if (repeat == Repeat::Daily) {
+                        interval_sec = 24 * 3600;
+                    } else if (repeat == Repeat::Weekly) {
+                        interval_sec = 7 * 24 * 3600;
+                    }
+                    if (interval_sec == 0) {
+                        alarms_[i].active = false;
+                        alarms_[i].seq++;
+                    } else {
+                        uint64_t due = alarms_[i].due_sec;
+                        if (wall_sec >= due) {
+                            uint64_t delta = wall_sec - due + 1;
+                            uint64_t n = delta / interval_sec;
+                            due += n * interval_sec;
+                            if (due <= wall_sec) {
+                                due += interval_sec;
+                            }
+                        }
+                        alarms_[i].due_sec = due;
+                        alarms_[i].seq++;
+                    }
+                }
+                if (cb != nullptr) {
+                    QueuePendingCallbackLocked(i, true, cb, arg,
+                                               alarms_[i].gen,
+                                               alarms_[i].seq);
+                }
+                continue;
+            }
             if (cb != nullptr) {
                 cb(arg);
             }

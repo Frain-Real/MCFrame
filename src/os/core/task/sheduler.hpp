@@ -131,7 +131,11 @@ public:
     /// Сколько тиков прошло с запуска планировщика (монотонно).
     /// База для АБСОЛЮТНЫХ таймаутов: примитивы считают deadline один раз,
     /// а не перезапускают ожидание после каждого ложного пробуждения.
-    uint64_t now_ticks() const noexcept { return tick_count_; }
+    uint64_t now_ticks() const noexcept
+    {
+        Lock lock;
+        return tick_count_;
+    }
 
     /// Заблокировать текущую задачу БЕЗ очереди ожидания (совместимость).
     /// ticks == 0 — без таймаута. Используется async-модулем, который будит
@@ -270,7 +274,11 @@ public:
         return cores_[core_id].ready_count;
     }
     Size sleep_count() const noexcept { return sleep_list_.size(); }
-    uint64_t tick_count() const noexcept { return tick_count_; }
+    uint64_t tick_count() const noexcept
+    {
+        Lock lock;
+        return tick_count_;
+    }
 
     /// Сколько раз ядро просили переключить контекст (диагностика).
     ///
