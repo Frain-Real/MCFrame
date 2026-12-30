@@ -437,6 +437,25 @@ void test_log_shell() {
 
     sh.execute("log");
     check("log command: сообщение", contains(out.buf, "boom"));
+    check("log command: не разрушает кольцо",
+          static_cast<unsigned>(embed::log::pending()) == 2u);
+    check("log command: уровень и метка", contains(out.buf, "][ERR] TST: boom"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("log 1");
+    check("log 1: только новое сообщение",
+          contains(out.buf, "boom") && !contains(out.buf, "tick"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("log 0");
+    check("log: ошибка аргумента", contains(out.buf, "usage: log"));
+    check("log: кольцо всё ещё цело",
+          static_cast<unsigned>(embed::log::pending()) == 2u);
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("version");
+    check("version", contains(out.buf, "MCFrame"));
 
     sh.execute("nope");
     check("unknown command", contains(out.buf, "unknown command"));
@@ -642,6 +661,13 @@ void test_dangerous_confirmation() {
     sh.execute("reboot");
     check("reboot без --yes отказ", contains(out.buf, "requires --yes") &&
           !contains(out.buf, "rebooting"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("reboot --yes");
+    check("reboot возвращается, если reset() не сбросил",
+          contains(out.buf, "rebooting") &&
+          contains(out.buf, "reset returned"));
 
     out.len = 0u;
     out.buf[0] = '\0';
