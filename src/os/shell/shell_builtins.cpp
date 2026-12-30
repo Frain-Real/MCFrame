@@ -162,7 +162,7 @@ const Command kBuiltins[] = {
     {"free",   "heap/stack pool usage",         &cmd_free},
     {"stats",  "scheduler and power statistics", &cmd_stats},
     {"log",    "dump recent log ring",          &cmd_log},
-    {"reboot", "reset the MCU",                 &cmd_reboot},
+    {"reboot", "reset the MCU",                 &cmd_reboot, kCommandDangerous},
 };
 } // namespace
 

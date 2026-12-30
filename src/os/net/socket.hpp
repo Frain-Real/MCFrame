@@ -51,9 +51,21 @@ public:
 
     /// TCP-сервер: перевести сокет в LISTEN. По умолчанию не поддержано.
     virtual Status listen(uint16_t) noexcept { return Status::NotSupported; }
+    /// То же, но слушать только заданный локальный IPv4-адрес (например,
+    /// адрес интерфейса AP/STA). Реализация по умолчанию отказывает:
+    /// молча слушать все интерфейсы вместо запрошенного нельзя.
+    virtual Status listen_on(uint16_t, const uint8_t[4]) noexcept {
+        return Status::NotSupported;
+    }
     /// Принять соединение. out — сокет из пула фабрики.
     virtual Status accept(Socket*& out) noexcept {
         (void)out;
+        return Status::NotSupported;
+    }
+    /// Адрес удалённой стороны (для TCP — peer установленного соединения).
+    /// Нужен серверам для фильтрации клиентов. По умолчанию не поддержано.
+    virtual Status peer(Endpoint& out) const noexcept {
+        out = Endpoint{};
         return Status::NotSupported;
     }
 
@@ -81,16 +93,33 @@ public:
     ~Listener() noexcept { close(); }
 
     Status open(Factory& factory, uint16_t port) noexcept {
+        return open(factory, port, nullptr);
+    }
+
+    /// Открыть listener на конкретном локальном адресе. Если сокет не умеет
+    /// bind, open() вернёт NotSupported — привязка не подменяется на INADDR_ANY.
+    Status open(Factory& factory, uint16_t port, const uint8_t bind_addr[4]) noexcept {
         close();
         factory_ = &factory;
         port_ = port;
+        has_bind_ = (bind_addr != nullptr);
+        if (has_bind_) {
+            for (uint8_t i = 0u; i < 4u; ++i) bind_addr_[i] = bind_addr[i];
+        } else {
+            for (uint8_t i = 0u; i < 4u; ++i) bind_addr_[i] = 0u;
+        }
         Status st = factory.create(Protocol::Tcp, socket_);
         if (st != Status::Ok || socket_ == nullptr) {
             socket_ = nullptr;
             return (st == Status::Ok) ? Status::NoMemory : st;
         }
-        st = socket_->listen(port);
-        if (st != Status::Ok) { socket_->close(); socket_ = nullptr; return st; }
+        st = has_bind_ ? socket_->listen_on(port, bind_addr_) : socket_->listen(port);
+        if (st != Status::Ok) {
+            socket_->close();
+            socket_ = nullptr;
+            has_bind_ = false;
+            return st;
+        }
         return Status::Ok;
     }
 
@@ -107,8 +136,11 @@ public:
     Status rearm() noexcept {
         if (factory_ == nullptr || port_ == 0u) return Status::Unavailable;
         const uint16_t p = port_;
+        uint8_t bind[4]{};
+        const bool bound = has_bind_;
+        for (uint8_t i = 0u; i < 4u; ++i) bind[i] = bind_addr_[i];
         close();
-        return open(*factory_, p);
+        return open(*factory_, p, bound ? bind : nullptr);
     }
 
     void close() noexcept {
@@ -124,6 +156,8 @@ private:
     Factory* factory_ = nullptr;
     Socket* socket_ = nullptr;
     uint16_t port_ = 0u;
+    uint8_t bind_addr_[4] = {};
+    bool has_bind_ = false;
     bool same_socket_ = false;
 };
 

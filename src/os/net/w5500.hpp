@@ -270,6 +270,22 @@ public:
         return Status::Ok;
     }
 
+    Status peer(Endpoint& remote) const noexcept override {
+        remote = Endpoint{};
+        if (!open_ || core_ == nullptr || proto_ != Protocol::Tcp) {
+            return Status::Unavailable;
+        }
+        uint8_t ip[4]{};
+        uint16_t port = 0u;
+        Status st = core_->read(W5500Core::kSock(idx_), 0x000Cu, ip, 4u);
+        if (st != Status::Ok) return st;
+        st = core_->read16(W5500Core::kSock(idx_), 0x0010u, port);
+        if (st != Status::Ok) return st;
+        for (uint8_t i = 0u; i < 4u; ++i) remote.addr[i] = ip[i];
+        remote.port = port;
+        return Status::Ok;
+    }
+
     Status send(const void* data, Size len, Size& sent) noexcept override {
         sent = 0u;
         if (!open_ || core_ == nullptr) return Status::Unavailable;
