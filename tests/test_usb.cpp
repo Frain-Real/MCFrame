@@ -740,6 +740,33 @@ void pack_setup(uint8_t* b, uint8_t type, uint8_t req, uint16_t value,
     b[7] = static_cast<uint8_t>(len >> 8);
 }
 
+void test_f4_set_address() {
+    std::puts("F4 OTG SET_ADDRESS:");
+    usb::fake::otg_reset_fake();
+    embed::stm32f4g4::usb::OtgFsHal hal;
+    usb::cdc::Acm acm;
+    usb::Port port(hal, acm);
+    check("F4 init", hal.init(usb::Port::on_setup, nullptr, &port) == Status::Ok);
+    check("F4 DCFG DSPD = full speed", (usb::fake::otg_reg_value(0x800u) & 0x3u) == 0x3u);
+    uint8_t setup[8]{};
+    pack_setup(setup, 0x00u, 0x05u, 7u, 0u, 0u);
+    usb::fake::otg_push_rx(0u, 6u, setup, sizeof(setup));
+    hal.poll();
+    check("F4 SET_ADDRESS: status IN armed", (usb::fake::otg_reg_value(0x900u) & (1u << 31)) != 0u);
+    check("F4 SET_ADDRESS: address not applied before status",
+          (usb::fake::otg_reg_value(0x800u) & (0x7Fu << 4)) == 0u);
+    usb::fake::otg_complete_tx(0u);
+    hal.poll();
+    const uint32_t dcfg = usb::fake::otg_reg_value(0x800u);
+    check("F4 SET_ADDRESS: DAD[10:4] = 7", ((dcfg >> 4) & 0x7Fu) == 7u);
+    check("F4 SET_ADDRESS: DSPD preserved", (dcfg & 0x3u) == 0x3u);
+    usb::fake::otg_set_gintsts(usb::fake::kOtgGintUsbRst);
+    hal.poll();
+    const uint32_t dcfg_rst = usb::fake::otg_reg_value(0x800u);
+    check("F4 bus reset clears DAD only",
+          (dcfg_rst & (0x7Fu << 4)) == 0u && (dcfg_rst & 0x3u) == 0x3u);
+}
+
 void test_f4_rx_grxstsp() {
     std::puts("F4 OTG RX/GRXSTSP:");
     usb::fake::otg_reset_fake();
@@ -779,6 +806,7 @@ int main() {
     test_rndis();
     test_usb_hal_fake_smoke();
     test_f4_rx_grxstsp();
+    test_f4_set_address();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return g_failed == 0 ? 0 : 1;

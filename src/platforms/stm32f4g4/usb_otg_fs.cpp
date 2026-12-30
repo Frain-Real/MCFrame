@@ -55,6 +55,11 @@ constexpr uint32_t kEptypeBulk = 2u << 18;
 constexpr uint32_t kMpsiz64    = 64u;
 constexpr uint32_t kEp0Packet  = 64u;
 constexpr uint32_t kDiepintXfrc = 1u << 0;
+// DCFG: DSPD[1:0], DAD[10:4]. Адрес устройства — только поле DAD; маска 0x7F
+// задевала DSPD и не попадала в DAD.
+constexpr uint32_t kDcfgDspdMask = 0x3u;
+constexpr uint32_t kDcfgDadShift = 4u;
+constexpr uint32_t kDcfgDadMask = 0x7Fu << kDcfgDadShift;
 
 bool wait_ahb_idle() noexcept {
     uint32_t guard = 100000u;
@@ -127,7 +132,7 @@ Status OtgFsHal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) noe
     OTG_REG(kGusbcfg) = (OTG_REG(kGusbcfg) & ~(0xFu << 10)) | (9u << 10);
     OTG_REG(kGccfg) &= ~(1u << 16);           // PWRDWN = 0
     OTG_REG(kGahbcfg) |= 1u;                  // GINTMSK
-    OTG_REG(kDcfg) = 3u;                      // full speed
+    OTG_REG(kDcfg) = (OTG_REG(kDcfg) & ~kDcfgDspdMask) | 3u;   // full speed
     OTG_REG(kDctl) |= kDctlSdis;              // soft disconnect
     OTG_REG(kDiepctl0) = kMpsiz64 | kEptypeCtl;
     OTG_REG(kDoepctl0) = kMpsiz64 | kEptypeCtl;
@@ -165,7 +170,7 @@ void OtgFsHal::poll() noexcept {
 }
 
 void OtgFsHal::handle_reset() noexcept {
-    OTG_REG(kDcfg) &= ~0x7Fu;                 // address 0
+    OTG_REG(kDcfg) &= ~kDcfgDadMask;          // address 0, DSPD не трогаем
     OTG_REG(kDiepctl0) = kMpsiz64 | kEptypeCtl;
     OTG_REG(kDoepctl0) = kMpsiz64 | kEptypeCtl;
     ctrl_in_data_ = nullptr;
@@ -276,7 +281,8 @@ void OtgFsHal::handle_ep0_in_done() noexcept {
     // SET_ADDRESS применяется после завершения status stage, иначе хост
     // отправит status на старый адрес и enumeration сорвётся.
     if (address_pending_ && !ctrl_in_active_) {
-        OTG_REG(kDcfg) = (OTG_REG(kDcfg) & ~0x7Fu) | (pending_address_ & 0x7Fu);
+        OTG_REG(kDcfg) = (OTG_REG(kDcfg) & ~kDcfgDadMask) |
+                         (static_cast<uint32_t>(pending_address_ & 0x7Fu) << kDcfgDadShift);
         address_pending_ = false;
     }
 }
