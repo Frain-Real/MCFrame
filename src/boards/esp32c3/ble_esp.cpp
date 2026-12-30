@@ -81,13 +81,19 @@ Status BleEsp::init(const BleConfig& cfg) noexcept {
     ble_svc_gap_init();
     ble_svc_gatt_init();
 
-    const ble_gatt_chr_flags write_flags = (cfg.security == hal::BleSecurity::Mitm)
-        ? (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN)
-        : (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC);
-    const ble_gatt_chr_flags status_flags = (cfg.security == hal::BleSecurity::Mitm)
-        ? (BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
-           BLE_GATT_CHR_F_READ_AUTHEN | BLE_GATT_CHR_F_NOTIFY)
-        : (BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY);
+    // Флаги характеристик должны соответствовать запрошенному уровню
+    // безопасности: при BleSecurity::None требование ENC/AUTHEN сделало бы
+    // запись невозможной (pairing не запускается), а при Mitm — пропустило бы
+    // неаутентифицированного клиента.
+    ble_gatt_chr_flags write_flags = BLE_GATT_CHR_F_WRITE;
+    ble_gatt_chr_flags status_flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY;
+    if (cfg.security == hal::BleSecurity::JustWorks) {
+        write_flags |= BLE_GATT_CHR_F_WRITE_ENC;
+        status_flags |= BLE_GATT_CHR_F_READ_ENC;
+    } else if (cfg.security == hal::BleSecurity::Mitm) {
+        write_flags |= BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN;
+        status_flags |= BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_READ_AUTHEN;
+    }
     static struct ble_gatt_chr_def chars[5]{};
     chars[0].uuid = &kSsidUuid.u;   chars[0].access_cb = &BleEsp::gatt_access;
     chars[0].arg = reinterpret_cast<void*>(1); chars[0].flags = write_flags;

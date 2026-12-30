@@ -52,10 +52,12 @@ def check_sdkconfig(label: str, values: dict):
         "CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP": "n",
         "CONFIG_NVS_ENCRYPTION": "y",
         "CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC": "y",
-        # Документированная политика: BLE-пейринг/безопасность отключены.
-        "CONFIG_BT_NIMBLE_SECURITY_ENABLE": "n",
-        "CONFIG_BT_NIMBLE_SM_SC": "n",
-        "CONFIG_BT_NIMBLE_SM_LEGACY": "n",
+        # Политика BLE: приложение требует Mitm-pairing, поэтому Security
+        # Manager и оба способа pairing включены. Debug-ключи SC запрещены.
+        "CONFIG_BT_NIMBLE_SECURITY_ENABLE": "y",
+        "CONFIG_BT_NIMBLE_SM_SC": "y",
+        "CONFIG_BT_NIMBLE_SM_LEGACY": "y",
+        "CONFIG_BT_NIMBLE_SM_SC_DEBUG_KEYS": "n",
         # Политика assertions: утверждения отключены, SILENT не включён.
         "CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE": "y",
     }
@@ -125,14 +127,44 @@ def main() -> int:
     # сборку, поэтому проверяем и его (значения из defaults могут быть
     # переопределены Kconfig-зависимостями). В статическом CI-джобе файла нет.
     generated = ROOT / "sdkconfig"
+    generated_values = None
     if generated.is_file():
         values, duplicates = parse_sdkconfig(generated.read_text())
+        generated_values = values
         if duplicates:
             for key, lines in sorted(duplicates.items()):
                 print(f"sdkconfig: duplicate {key} at lines "
                       f"{', '.join(map(str, lines))}", file=sys.stderr)
             return 1
         if not check_sdkconfig("sdkconfig", values):
+            return 1
+
+    # Политика BLE должна совпадать на трёх уровнях: приложение требует Mitm,
+    # sdkconfig включает Security Manager, а характеристики GATT закрыты
+    # ENC/AUTHEN. Иначе pairing либо не запустится, либо запись окажется
+    # доступной без аутентификации.
+    app_text = (ROOT / "main" / "app_main.cpp").read_text()
+    ble_text = (REPO / "src" / "boards" / "esp32c3" / "ble_esp.cpp").read_text()
+    app_mitm = "BleSecurity::Mitm" in app_text
+    if app_mitm:
+        for label, values in (("sdkconfig.defaults", defaults),
+                              ("sdkconfig", generated_values)):
+            if values is None:
+                continue
+            if values.get("CONFIG_BT_NIMBLE_SECURITY_ENABLE") != "y":
+                print(f"{label}: BLE app requires Mitm but "
+                      "CONFIG_BT_NIMBLE_SECURITY_ENABLE is not y",
+                      file=sys.stderr)
+                return 1
+        for flag in ["BLE_GATT_CHR_F_WRITE_ENC", "BLE_GATT_CHR_F_WRITE_AUTHEN",
+                     "BLE_GATT_CHR_F_READ_ENC", "BLE_GATT_CHR_F_READ_AUTHEN"]:
+            if flag not in ble_text:
+                print(f"ble_esp.cpp: Mitm policy missing {flag}",
+                      file=sys.stderr)
+                return 1
+        if "sm_mitm = (cfg.security == hal::BleSecurity::Mitm) ? 1 : 0" not in ble_text:
+            print("ble_esp.cpp: Mitm policy does not configure sm_mitm",
+                  file=sys.stderr)
             return 1
 
     print("ESP32-C3 project: static checks OK")
