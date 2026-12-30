@@ -49,6 +49,8 @@ public:
     virtual Status start_ap(const NetworkConfig& cfg) noexcept = 0;
     virtual Status scan(ScanResult* out, Size max, Size& found) noexcept = 0;
     virtual NetState state() const noexcept = 0;
+    /// Запущена ли точка доступа (start_ap()).
+    virtual bool ap_running() const noexcept { return false; }
     virtual Status subscribe(NetEventCallback cb, void* ctx) noexcept = 0;
     virtual uint32_t caps() const noexcept = 0;
 };

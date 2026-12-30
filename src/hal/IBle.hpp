@@ -104,6 +104,10 @@ public:
         (void)enabled; return Status::NotSupported;
     }
     virtual bool provisioning_enabled() const noexcept { return false; }
+    /// Идёт ли сейчас реклама BLE (для диагностики провижининга).
+    virtual bool advertising() const noexcept { return false; }
+    /// Человекочитаемый статус последней попытки провижининга.
+    virtual const char* provisioning_status() const noexcept { return ""; }
     virtual Status add_service(const BleUuid& uuid) noexcept = 0;
     virtual Status add_gatt_service(const BleGattService& svc) noexcept {
         (void)svc; return Status::NotSupported;

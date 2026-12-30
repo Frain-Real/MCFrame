@@ -48,43 +48,89 @@ Status WifiEsp::init(const NetworkConfig& cfg) noexcept {
     ap_netif_created_ = false;
     ap_ssid_[0] = '\0';
     ap_pass_[0] = '\0';
+    state_ = NetState::Off;
 
-    queue_ = xQueueCreateStatic(8u, sizeof(NetEvent), reinterpret_cast<uint8_t*>(queue_buf_),
-                                &queue_storage_);
-    if (queue_ == nullptr) return Status::NoMemory;
-    task_ = xTaskCreateStatic(&WifiEsp::dispatch_task, "wifi-ev", 2048u, this, 9u,
-                              task_stack_, &task_storage_);
-    if (task_ == nullptr) return Status::NoMemory;
-
-    if (esp_netif_init() != ESP_OK) return Status::HardwareError;
-    esp_err_t st = esp_event_loop_create_default();
-    if (st != ESP_OK && st != ESP_ERR_INVALID_STATE) return Status::HardwareError;
-    (void)esp_netif_create_default_wifi_sta();
+    // Сетевой интерфейс и event loop создаются один раз и переживают
+    // неудачную попытку, чтобы init() можно было безопасно повторить.
+    if (!netif_created_) {
+        if (esp_netif_init() != ESP_OK) return Status::HardwareError;
+        const esp_err_t ev = esp_event_loop_create_default();
+        if (ev != ESP_OK && ev != ESP_ERR_INVALID_STATE) return Status::HardwareError;
+        if (esp_netif_create_default_wifi_sta() == nullptr) return Status::HardwareError;
+        netif_created_ = true;
+    }
 
     wifi_init_config_t icfg = WIFI_INIT_CONFIG_DEFAULT();
     if (esp_wifi_init(&icfg) != ESP_OK) return Status::HardwareError;
+
+    bool wifi_handler = false;
+    bool ip_handler = false;
+    bool started = false;
+    auto cleanup = [&]() noexcept {
+        if (started) (void)esp_wifi_stop();
+        if (wifi_handler) {
+            (void)esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                               &WifiEsp::event_handler);
+        }
+        if (ip_handler) {
+            (void)esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                               &WifiEsp::event_handler);
+        }
+        (void)esp_wifi_deinit();
+        state_ = NetState::Off;
+    };
+
     if (esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                    &WifiEsp::event_handler, this) != ESP_OK) {
+        cleanup();
         return Status::HardwareError;
     }
+    wifi_handler = true;
     if (esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                    &WifiEsp::event_handler, this) != ESP_OK) {
+        cleanup();
         return Status::HardwareError;
     }
+    ip_handler = true;
 
     // По умолчанию только STA: AP не поднимается и не транслирует домашние
     // SSID/пароль, пока приложение явно не вызовет start_ap().
-    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) return Status::HardwareError;
+    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) {
+        cleanup();
+        return Status::HardwareError;
+    }
     if (ssid_[0] != '\0') {
         wifi_config_t sta{};
         copy_fixed(sta.sta.ssid, sizeof(sta.sta.ssid), ssid_, std::strlen(ssid_));
         copy_fixed(sta.sta.password, sizeof(sta.sta.password), pass_, std::strlen(pass_));
         sta.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-        if (esp_wifi_set_config(WIFI_IF_STA, &sta) != ESP_OK) return Status::HardwareError;
+        if (esp_wifi_set_config(WIFI_IF_STA, &sta) != ESP_OK) {
+            cleanup();
+            return Status::HardwareError;
+        }
     }
 
-    if (esp_wifi_start() != ESP_OK) return Status::HardwareError;
+    if (esp_wifi_start() != ESP_OK) {
+        cleanup();
+        return Status::HardwareError;
+    }
+    started = true;
     esp_wifi_set_ps(WIFI_PS_NONE);
+
+    queue_ = xQueueCreateStatic(8u, sizeof(NetEvent), reinterpret_cast<uint8_t*>(queue_buf_),
+                                &queue_storage_);
+    if (queue_ == nullptr) {
+        cleanup();
+        return Status::NoMemory;
+    }
+    task_ = xTaskCreateStatic(&WifiEsp::dispatch_task, "wifi-ev", 2048u, this, 9u,
+                              task_stack_, &task_storage_);
+    if (task_ == nullptr) {
+        queue_ = nullptr;
+        cleanup();
+        return Status::NoMemory;
+    }
+
     state_ = NetState::Idle;
     inited_ = true;
     return Status::Ok;

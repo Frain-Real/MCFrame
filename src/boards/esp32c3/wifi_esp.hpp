@@ -27,7 +27,7 @@ public:
     /// вызывающий передал пустые ssid/password).
     const char* ap_ssid() const noexcept { return ap_ssid_; }
     const char* ap_password() const noexcept { return ap_pass_; }
-    bool ap_running() const noexcept { return ap_started_; }
+    bool ap_running() const noexcept override { return ap_started_; }
 
 private:
     static void event_handler(void* arg, const char* base, int32_t id, void* data) noexcept;
@@ -38,6 +38,7 @@ private:
     bool inited_ = false;
     bool ap_started_ = false;
     bool ap_netif_created_ = false;
+    bool netif_created_ = false;
     volatile NetState state_ = NetState::Off;
     char ssid_[33]{};
     char pass_[65]{};

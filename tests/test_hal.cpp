@@ -267,9 +267,12 @@ void test_provisioning_window() {
           w.open(0u, Window::kMaxWindowMs + 1u) == Status::InvalidArg);
 
     check("open 5s", w.open(1000u, 5000u) == Status::Ok && w.is_open());
+    check("remaining counts down", w.remaining_ms(3000u) == 3000u);
+    check("remaining at deadline is zero", w.remaining_ms(6000u) == 0u);
     check("active before deadline", w.active(5999u) && w.is_open());
     check("expires at deadline", w.expire(6000u));
     check("expired state", !w.is_open() && w.last_close() == Reason::Expired);
+    check("closed window has no remaining time", w.remaining_ms(4000u) == 0u);
     check("expire is idempotent", !w.expire(7000u) && !w.active(7000u));
 
     check("reopen", w.open(10000u, 1000u) == Status::Ok);

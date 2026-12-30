@@ -25,6 +25,8 @@ extern "C" bool mcframe_c3_power_init(void);
 
 namespace {
 
+using embed::Status;
+
 constexpr char kTag[] = "mcframe";
 
 embed::shell::Console g_shell;
@@ -45,6 +47,14 @@ BleWriteRequest g_ble_queue_buf[kBleQueueDepth]{};
 TaskHandle_t g_ble_task = nullptr;
 StaticTask_t g_ble_task_storage{};
 StackType_t g_ble_task_stack[6144]{};
+
+embed::hal::NetworkConfig g_net_cfg{};
+embed::hal::BleConfig g_ble_cfg{};
+Status g_wifi_status = Status::Unavailable;
+Status g_ble_status = Status::Unavailable;
+uint32_t g_next_retry_ms = 0u;
+bool g_wifi_subscribed = false;
+bool g_onboarding_shown = false;
 
 void shell_write(void* /*ctx*/, const char* text) noexcept {
     if (text == nullptr) return;
@@ -187,6 +197,72 @@ void wifi_event(void* /*ctx*/, const embed::hal::NetEvent& e) noexcept {
     if (e.kind == embed::hal::NetEvent::Kind::Disconnected) ESP_LOGW(kTag, "WiFi disconnected");
 }
 
+Status normalize_init(Status st) noexcept {
+    // Повторный init уже поднятой подсистемы — не ошибка для ретрая.
+    return st == Status::AlreadyExists ? Status::Ok : st;
+}
+
+bool try_wifi_init() noexcept {
+    const Status raw = board::wifi().init(g_net_cfg);
+    const Status st = normalize_init(raw);
+    g_wifi_status = st;
+    embed::shell::set_init_status(g_wifi_status, g_ble_status);
+    if (st != Status::Ok) {
+        ESP_LOGE(kTag, "WiFi init failed: %s", embed::shell::status_name(st));
+        return false;
+    }
+    if (!g_wifi_subscribed) {
+        if (board::wifi().subscribe(&wifi_event, nullptr) == Status::Ok) {
+            g_wifi_subscribed = true;
+        } else {
+            ESP_LOGW(kTag, "WiFi event subscribe failed");
+        }
+    }
+    ESP_LOGI(kTag, "WiFi initialized");
+    if (g_net_cfg.ssid != nullptr && g_net_cfg.ssid[0] != '\0') {
+        const Status cs = board::wifi().connect();
+        if (cs != Status::Ok) {
+            ESP_LOGW(kTag, "WiFi connect failed: %s", embed::shell::status_name(cs));
+        }
+    }
+    return true;
+}
+
+bool try_ble_init() noexcept {
+    const Status raw = board::ble().init(g_ble_cfg);
+    const Status st = normalize_init(raw);
+    g_ble_status = st;
+    embed::shell::set_init_status(g_wifi_status, g_ble_status);
+    if (st != Status::Ok) {
+        ESP_LOGE(kTag, "BLE init failed: %s", embed::shell::status_name(st));
+        return false;
+    }
+    ESP_LOGI(kTag, "BLE initialized");
+    return true;
+}
+
+void print_onboarding_if_needed() noexcept {
+    if (g_onboarding_shown) return;
+    if (g_net_cfg.ssid == nullptr || g_net_cfg.ssid[0] != '\0') return;
+    g_onboarding_shown = true;
+    console_write_line("onboarding: no WiFi credentials\n");
+    console_write_line("  serial: run 'wifi' and enter SSID/password\n");
+    console_write_line("  BLE: run 'ble prov 120', then write SSID/password\n");
+    console_write_line("  check 'status' for init errors and provisioning state\n");
+}
+
+void retry_subsystems(uint32_t now_ms) noexcept {
+    if (g_next_retry_ms == 0u) {
+        g_next_retry_ms = now_ms + 5000u;
+        return;
+    }
+    if (static_cast<int32_t>(now_ms - g_next_retry_ms) < 0) return;
+    g_next_retry_ms = now_ms + 5000u;
+    if (g_wifi_status != Status::Ok) (void)try_wifi_init();
+    if (g_ble_status != Status::Ok) (void)try_ble_init();
+    print_onboarding_if_needed();
+}
+
 void shell_task(void* /*ctx*/) noexcept {
     for (;;) {
         char c = '\0';
@@ -195,10 +271,11 @@ void shell_task(void* /*ctx*/) noexcept {
             if (!embed::shell::drop_lf_after_cr(c)) g_shell.feed(c);
         }
         embed::shell::wifi_scan_poll(g_shell);
-        if (embed::shell::provisioning_expire(
-                static_cast<uint32_t>(esp_timer_get_time() / 1000))) {
+        const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+        if (embed::shell::provisioning_expire(now_ms)) {
             ESP_LOGW(kTag, "BLE provisioning window expired");
         }
+        retry_subsystems(now_ms);
         (void)esp_task_wdt_reset();
     }
 }
@@ -270,19 +347,12 @@ extern "C" void app_main(void) {
     embed::c3::load_credentials();
 
     const auto& creds = embed::c3::current_credentials();
-    embed::hal::NetworkConfig net{};
-    net.ssid = creds.ssid;
-    net.password = creds.password;
-    (void)board::wifi().init(net);
-    (void)board::wifi().subscribe(&wifi_event, nullptr);
-    if (creds.ssid[0] != '\0') (void)board::wifi().connect();
+    g_net_cfg.ssid = creds.ssid;
+    g_net_cfg.password = creds.password;
+    g_ble_cfg.name = "MCFrame-C3";
+    g_ble_cfg.auto_advertise = false;
+    embed::shell::set_init_status(Status::Unavailable, Status::Unavailable);
 
-    embed::hal::BleConfig bcfg{};
-    bcfg.name = "MCFrame-C3";
-    bcfg.auto_advertise = false;
-    (void)board::ble().init(bcfg);
-    (void)board::ble().on_write(&ble_write, nullptr);
-    (void)board::ble().subscribe(&ble_event, nullptr);
     g_ble_queue = xQueueCreateStatic(
         kBleQueueDepth, sizeof(BleWriteRequest),
         reinterpret_cast<uint8_t*>(g_ble_queue_buf), &g_ble_queue_storage);
@@ -296,6 +366,26 @@ extern "C" void app_main(void) {
     if (g_ble_task == nullptr) {
         ESP_LOGE(kTag, "BLE provisioning worker init failed");
     }
+    (void)board::ble().on_write(&ble_write, nullptr);
+    (void)board::ble().subscribe(&ble_event, nullptr);
+
+    const bool wifi_ok = try_wifi_init();
+    const bool ble_ok = try_ble_init();
+    if (!wifi_ok) {
+        char line[128]{};
+        (void)std::snprintf(line, sizeof(line),
+                            "wifi: init failed: %s (retrying; see 'status')\n",
+                            embed::shell::status_name(g_wifi_status));
+        console_write_line(line);
+    }
+    if (!ble_ok) {
+        char line[128]{};
+        (void)std::snprintf(line, sizeof(line),
+                            "ble: init failed: %s (retrying; see 'status')\n",
+                            embed::shell::status_name(g_ble_status));
+        console_write_line(line);
+    }
+    print_onboarding_if_needed();
 
     g_shell.init(&shell_write, nullptr);
     board_shell::add_board_commands(g_shell);

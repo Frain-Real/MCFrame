@@ -63,6 +63,8 @@ public:
     Status set_value(uint16_t handle, const void* data, Size len) noexcept override;
     uint32_t caps() const noexcept override;
     void set_provisioning_status(const char* text) noexcept;
+    const char* provisioning_status() const noexcept override { return prov_status_; }
+    bool advertising() const noexcept override { return advertising_; }
 
 private:
     static void host_task(void* arg);

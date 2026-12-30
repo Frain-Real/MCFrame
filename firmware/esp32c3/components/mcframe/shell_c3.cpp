@@ -17,6 +17,7 @@ namespace embed::shell {
 namespace {
 using embed::hal::BleRole;
 using embed::hal::BleScanResult;
+using embed::hal::NetState;
 using embed::hal::NetworkConfig;
 using embed::hal::ScanResult;
 using embed::c3::check_password;
@@ -40,28 +41,6 @@ bool starts_with(const char* s, const char* p) noexcept {
     return true;
 }
 
-const char* status_text(Status st) noexcept {
-    switch (st) {
-        case Status::Ok: return "ok";
-        case Status::InvalidArg: return "invalid argument";
-        case Status::NoMemory: return "out of memory";
-        case Status::Busy: return "busy";
-        case Status::Timeout: return "timeout";
-        case Status::NotFound: return "not found";
-        case Status::AlreadyExists: return "already exists";
-        case Status::PermissionDenied: return "permission denied";
-        case Status::NotSupported: return "not supported";
-        case Status::HardwareError: return "hardware error";
-        case Status::Unavailable: return "unavailable";
-        case Status::Fault: return "fault";
-        case Status::Aborted: return "aborted";
-        case Status::TimeNotSynced: return "time not synced";
-        case Status::Overflow: return "overflow";
-        case Status::Corruption: return "corruption";
-    }
-    return "unknown error";
-}
-
 constexpr Size kScanMax = 16u;
 
 enum class ScanState : uint8_t { Idle, Running, Done, Failed };
@@ -82,6 +61,31 @@ bool g_drop_lf = false;
 constexpr uint32_t kProvisionDefaultSeconds = 120u;
 constexpr uint32_t kProvisionMaxSeconds = 600u;
 embed::esp32c3::ProvisionWindow g_provision;
+Status g_wifi_init = Status::Unavailable;
+Status g_ble_init = Status::Unavailable;
+
+const char* net_state_name(NetState st) noexcept {
+    switch (st) {
+        case NetState::Off: return "off";
+        case NetState::Idle: return "idle";
+        case NetState::Connecting: return "connecting";
+        case NetState::Connected: return "connected";
+        case NetState::Ap: return "ap";
+        case NetState::Error: return "error";
+    }
+    return "unknown";
+}
+
+const char* window_close_name(embed::esp32c3::ProvisionWindow::CloseReason r) noexcept {
+    using Reason = embed::esp32c3::ProvisionWindow::CloseReason;
+    switch (r) {
+        case Reason::None: return "never opened";
+        case Reason::Applied: return "applied";
+        case Reason::Expired: return "expired";
+        case Reason::Closed: return "closed";
+    }
+    return "unknown";
+}
 
 uint32_t now_ms() noexcept {
     return static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
@@ -90,7 +94,7 @@ uint32_t now_ms() noexcept {
 void print_scan_result(Console& c, const ScanResult* results, Size count, Status status) noexcept {
     if (status != Status::Ok) {
         c.write("wifi: scan failed: ");
-        c.write(status_text(status));
+        c.write(status_name(status));
         c.write("\n");
         return;
     }
@@ -237,7 +241,7 @@ void apply_credentials(Console& c, const char* ssid, Size ssid_len,
     const Status st = board::wifi().reconfigure(cfg);
     if (st != Status::Ok) {
         c.write("wifi: apply failed: ");
-        c.write(status_text(st));
+        c.write(status_name(st));
         c.write("\n");
         return;
     }
@@ -333,20 +337,50 @@ void scan_cb(void* ctx, const BleScanResult& r) noexcept {
 
 void cmd_ble(Console& c, const char* args) noexcept {
     if (args == nullptr || *args == '\0') {
-        c.write("ble: caps=");
+        c.write("ble: init=");
+        c.write(status_name(g_ble_init));
+        c.write(" caps=");
         c.write_hex(board::ble().caps());
         c.write("\nble: provisioning=");
-        c.write(board::ble().provisioning_enabled() ? "open\n" : "closed\n");
+        if (provisioning_window_open()) {
+            const uint32_t rem = g_provision.remaining_ms(now_ms());
+            c.write("open");
+            if (rem > 0u) {
+                c.write(" ");
+                c.write_u32((rem + 999u) / 1000u);
+                c.write("s left");
+            }
+            c.write("\n");
+        } else {
+            c.write("closed (");
+            c.write(window_close_name(g_provision.last_close()));
+            c.write(")\n");
+        }
+        c.write("ble: status=");
+        c.write(board::ble().provisioning_status());
+        c.write("\n");
         c.write("usage: ble scan | ble adv | ble stop | ble prov [seconds]\n");
         return;
     }
     if (starts_with(args, "scan")) {
         (void)board::ble().set_role(BleRole::Observer);
         const Status st = board::ble().scan_start(&scan_cb, &c);
-        c.write(st == Status::Ok ? "ble: scanning\n" : "ble: scan failed\n");
+        if (st == Status::Ok) {
+            c.write("ble: scanning\n");
+        } else {
+            c.write("ble: scan failed: ");
+            c.write(status_name(st));
+            c.write("\n");
+        }
     } else if (starts_with(args, "adv")) {
-        (void)board::ble().set_role(BleRole::Peripheral);
-        c.write("ble: advertising\n");
+        const Status st = board::ble().set_role(BleRole::Peripheral);
+        if (st == Status::Ok) {
+            c.write("ble: advertising\n");
+        } else {
+            c.write("ble: advertising failed: ");
+            c.write(status_name(st));
+            c.write("\n");
+        }
     } else if (starts_with(args, "stop")) {
         (void)board::ble().scan_stop();
         if (g_provision.close()) (void)board::ble().set_provisioning(false);
@@ -378,15 +412,47 @@ void cmd_ble(Console& c, const char* args) noexcept {
         }
         const uint32_t window = seconds == 0u ? kProvisionDefaultSeconds : seconds;
         if (!provisioning_open(window)) {
-            c.write("ble: provisioning unavailable\n");
+            c.write("ble: provisioning unavailable: ");
+            c.write(g_ble_init != Status::Ok ? status_name(g_ble_init) : "window error");
+            c.write("\n");
             return;
         }
         c.write("ble: provisioning open for ");
         c.write_u32(window);
-        c.write(" s\n");
+        c.write(" s; write SSID/password via BLE, window closes after apply\n");
     } else {
         c.write("usage: ble scan | ble adv | ble stop | ble prov [seconds]\n");
     }
+}
+
+void cmd_status(Console& c, const char*) noexcept {
+    c.write("wifi: init=");
+    c.write(status_name(g_wifi_init));
+    c.write(" state=");
+    c.write(net_state_name(board::wifi().state()));
+    c.write(" ap=");
+    c.write(board::wifi().ap_running() ? "running\n" : "stopped\n");
+    c.write("ble: init=");
+    c.write(status_name(g_ble_init));
+    c.write(" adv=");
+    c.write(board::ble().advertising() ? "on" : "off");
+    c.write(" provisioning=");
+    if (provisioning_window_open()) {
+        const uint32_t rem = g_provision.remaining_ms(now_ms());
+        c.write("open");
+        if (rem > 0u) {
+            c.write(" ");
+            c.write_u32((rem + 999u) / 1000u);
+            c.write("s left");
+        }
+    } else {
+        c.write("closed (");
+        c.write(window_close_name(g_provision.last_close()));
+        c.write(")");
+    }
+    c.write("\nble: status=");
+    c.write(board::ble().provisioning_status());
+    c.write("\nonboarding: run 'wifi' (serial) or 'ble prov 120' (BLE), then write SSID/password\n");
 }
 
 void cmd_heap(Console& c, const char*) noexcept {
@@ -447,6 +513,7 @@ void cmd_ota(Console& c, const char* args) noexcept {
 const Command kBuiltins[] = {
     {"help",   "list commands", &cmd_help},
     {"reboot", "restart ESP32-C3", &cmd_reboot},
+    {"status", "wifi/ble/provisioning status", &cmd_status},
     {"wifi",   "wifi | wifi <ssid> | wifi scan (prompts)", &cmd_wifi},
     {"ble",    "ble scan|adv|stop|prov [sec]", &cmd_ble},
     {"ota",    "ota <https-url>", &cmd_ota},
@@ -457,6 +524,36 @@ const Command kBuiltins[] = {
 };
 
 } // namespace
+
+const char* status_name(Status st) noexcept {
+    switch (st) {
+        case Status::Ok: return "ok";
+        case Status::InvalidArg: return "invalid argument";
+        case Status::NoMemory: return "out of memory";
+        case Status::Busy: return "busy";
+        case Status::Timeout: return "timeout";
+        case Status::NotFound: return "not found";
+        case Status::AlreadyExists: return "already exists";
+        case Status::PermissionDenied: return "permission denied";
+        case Status::NotSupported: return "not supported";
+        case Status::HardwareError: return "hardware error";
+        case Status::Unavailable: return "unavailable";
+        case Status::Fault: return "fault";
+        case Status::Aborted: return "aborted";
+        case Status::TimeNotSynced: return "time not synced";
+        case Status::Overflow: return "overflow";
+        case Status::Corruption: return "corruption";
+    }
+    return "unknown error";
+}
+
+void set_init_status(Status wifi, Status ble) noexcept {
+    g_wifi_init = wifi;
+    g_ble_init = ble;
+}
+
+Status wifi_init_status() noexcept { return g_wifi_init; }
+Status ble_init_status() noexcept { return g_ble_init; }
 
 bool drop_lf_after_cr(char c) noexcept {
     if (!g_drop_lf) return false;

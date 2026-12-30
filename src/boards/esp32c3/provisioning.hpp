@@ -65,6 +65,11 @@ public:
 
     bool is_open() const noexcept { return open_; }
     CloseReason last_close() const noexcept { return last_close_; }
+    /// Остаток окна в миллисекундах (0, если окно закрыто или уже истекло).
+    uint32_t remaining_ms(uint32_t now_ms) noexcept {
+        if (!open_ || reached(now_ms, deadline_ms_)) return 0u;
+        return deadline_ms_ - now_ms;
+    }
 
     static constexpr uint32_t kMaxWindowMs = 600000u; // 10 минут
 

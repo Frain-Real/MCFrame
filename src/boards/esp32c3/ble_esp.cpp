@@ -65,13 +65,6 @@ Status BleEsp::init(const BleConfig& cfg) noexcept {
     copy_str(prov_status_, sizeof(prov_status_), "ok");
     g_ble = this;
 
-    queue_ = xQueueCreateStatic(8u, sizeof(BleEvent), reinterpret_cast<uint8_t*>(queue_buf_),
-                                &queue_storage_);
-    if (queue_ == nullptr) return Status::NoMemory;
-    task_ = xTaskCreateStatic(&BleEsp::dispatch_task, "ble-ev", 4096u, this, 9u,
-                              task_stack_, &task_storage_);
-    if (task_ == nullptr) return Status::NoMemory;
-
     if (nimble_port_init() != ESP_OK) return Status::HardwareError;
     security_ = cfg.security;
     auto_advertise_ = cfg.auto_advertise;
@@ -113,11 +106,33 @@ Status BleEsp::init(const BleConfig& cfg) noexcept {
     svcs[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
     svcs[0].uuid = &kSvcUuid.u;
     svcs[0].characteristics = chars;
-    if (ble_gatts_count_cfg(svcs) != 0) return Status::HardwareError;
-    if (ble_gatts_add_svcs(svcs) != 0) return Status::HardwareError;
+    if (ble_gatts_count_cfg(svcs) != 0) {
+        (void)nimble_port_deinit();
+        return Status::HardwareError;
+    }
+    if (ble_gatts_add_svcs(svcs) != 0) {
+        (void)nimble_port_deinit();
+        return Status::HardwareError;
+    }
 
-    nimble_port_freertos_init(&BleEsp::host_task);
+    queue_ = xQueueCreateStatic(8u, sizeof(BleEvent), reinterpret_cast<uint8_t*>(queue_buf_),
+                                &queue_storage_);
+    if (queue_ == nullptr) {
+        (void)nimble_port_deinit();
+        return Status::NoMemory;
+    }
+    task_ = xTaskCreateStatic(&BleEsp::dispatch_task, "ble-ev", 4096u, this, 9u,
+                              task_stack_, &task_storage_);
+    if (task_ == nullptr) {
+        queue_ = nullptr;
+        (void)nimble_port_deinit();
+        return Status::NoMemory;
+    }
+
+    // Хост-задача может сразу вызвать on_sync(), поэтому inited_ должен быть
+    // выставлен до её запуска.
     inited_ = true;
+    nimble_port_freertos_init(&BleEsp::host_task);
     return Status::Ok;
 }
 
