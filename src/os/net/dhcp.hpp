@@ -39,8 +39,10 @@ public:
                               const uint8_t mac[6], const DhcpLease& lease) noexcept;
     static Size build_renew(uint8_t* out, Size cap, uint32_t xid,
                             const uint8_t mac[6], const DhcpLease& lease) noexcept;
+    /// Разобрать OFFER/ACK/NAK: XID, chaddr (MAC), magic и опции.
     static bool parse_reply(const uint8_t* pkt, Size len, uint32_t xid,
-                            uint8_t& type, DhcpLease& lease) noexcept;
+                            const uint8_t mac[6], uint8_t& type,
+                            DhcpLease& lease) noexcept;
 
     /// Сколько миллисекунд осталось до истечения lease (0 — истёк).
     static uint32_t remaining_ms(const DhcpLease& lease, uint64_t now_ms) noexcept {
@@ -56,8 +58,8 @@ private:
     static void put32(uint8_t* p, uint32_t v) noexcept;
     static Size build(uint8_t* out, Size cap, uint32_t xid, const uint8_t mac[6],
                       uint8_t type, const DhcpLease* lease, bool renew) noexcept;
-    static bool receive(Socket& sock, uint32_t xid, uint8_t wanted,
-                        DhcpLease& lease, uint32_t timeout_ms) noexcept;
+    static bool same_ip(const uint8_t a[4], const uint8_t b[4]) noexcept;
+    static bool ip_zero(const uint8_t ip[4]) noexcept;
 };
 
 } // namespace embed::net

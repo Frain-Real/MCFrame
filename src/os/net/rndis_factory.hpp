@@ -128,54 +128,11 @@ public:
         if (st != Status::Ok || raw == nullptr) return st;
         auto* s = static_cast<RndisSocket*>(raw);
         s->local_port_ = 68u;
-        const uint32_t xid = 0x4D434632u ^ static_cast<uint32_t>(config::OsTimer::NowMs());
-        uint8_t pkt[300]{};
-        Size n = DhcpClient::build_discover(pkt, sizeof(pkt), xid, cfg_.mac);
-        Endpoint bcast{255,255,255,255,67u};
-        Size sent = 0u;
-        st = s->send_to(bcast, pkt, n, sent);
-        if (st != Status::Ok) { s->close(); return st; }
+        DhcpClient client;
         DhcpLease lease{};
-        bool offered = false;
-        const uint64_t start = config::OsTimer::TimeAvailable() ? config::OsTimer::NowMs() : 0u;
-        while (!offered) {
-            uint8_t rx[512]{};
-            Size got = 0u;
-            Endpoint from{};
-            st = s->recv_from(from, rx, sizeof(rx), got, 500u);
-            if (st == Status::Timeout) {
-                if (config::OsTimer::TimeAvailable() &&
-                    config::OsTimer::NowMs() - start >= timeout_ms) break;
-                continue;
-            }
-            if (st != Status::Ok) break;
-            uint8_t type = 0u;
-            if (!DhcpClient::parse_reply(rx, got, xid, type, lease)) continue;
-            if (type == 2u || type == 5u) offered = true;
-        }
-        if (!offered) { s->close(); return Status::Timeout; }
-        n = DhcpClient::build_request(pkt, sizeof(pkt), xid, cfg_.mac, lease);
-        st = s->send_to(bcast, pkt, n, sent);
-        if (st != Status::Ok) { s->close(); return st; }
-        bool acked = false;
-        while (!acked) {
-            uint8_t rx[512]{};
-            Size got = 0u;
-            Endpoint from{};
-            st = s->recv_from(from, rx, sizeof(rx), got, 500u);
-            if (st == Status::Timeout) {
-                if (config::OsTimer::TimeAvailable() &&
-                    config::OsTimer::NowMs() - start >= timeout_ms) break;
-                continue;
-            }
-            if (st != Status::Ok) break;
-            uint8_t type = 0u;
-            DhcpLease a{};
-            if (!DhcpClient::parse_reply(rx, got, xid, type, a)) continue;
-            if (type == 5u) { lease = a; acked = true; }
-        }
+        const Status dhcp_st = client.acquire(*s, cfg_.mac, lease, timeout_ms);
         s->close();
-        if (!acked) return Status::Timeout;
+        if (dhcp_st != Status::Ok) return dhcp_st;
         for (uint8_t i = 0u; i < 4u; ++i) {
             cfg_.ip[i] = lease.ip[i];
             cfg_.gw[i] = lease.gw[i];

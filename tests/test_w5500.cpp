@@ -154,6 +154,7 @@ int main() {
     reply[0] = 2u; reply[1] = 1u; reply[2] = 6u;
     reply[4] = 0x44; reply[5] = 0x33; reply[6] = 0x22; reply[7] = 0x11;
     reply[16] = 10u; reply[17] = 0u; reply[18] = 0u; reply[19] = 7u;
+    for (uint8_t i = 0u; i < 6u; ++i) reply[28u + i] = mac[i];
     reply[236] = 0x63; reply[237] = 0x82; reply[238] = 0x53; reply[239] = 0x63;
     Size rp = 240u;
     const uint8_t opts[] = {53,1,2, 1,4,255,255,255,0, 3,4,10,0,0,1,
@@ -161,7 +162,7 @@ int main() {
     for (Size i = 0u; i < sizeof(opts); ++i) reply[rp++] = opts[i];
     net::DhcpLease lease{};
     uint8_t dtype = 0u;
-    const bool dh = net::DhcpClient::parse_reply(reply, rp, 0x11223344u, dtype, lease);
+    const bool dh = net::DhcpClient::parse_reply(reply, rp, 0x11223344u, mac, dtype, lease);
     uint8_t renewpkt[300]{};
     const Size rn = net::DhcpClient::build_renew(renewpkt, sizeof(renewpkt),
                                                  0x11223344u, mac, lease);
