@@ -76,7 +76,8 @@ public:
         a.sin_port = htons(remote.port);
         std::memcpy(&a.sin_addr.s_addr, remote.addr, 4);
         const int n = ::sendto(fd_, data, len, 0, reinterpret_cast<sockaddr*>(&a), sizeof(a));
-        if (n < 0) return Status::Unavailable;
+        if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? Status::Busy
+                                                                   : Status::Unavailable;
         sent = static_cast<Size>(n);
         return Status::Ok;
     }
@@ -90,7 +91,8 @@ public:
         sockaddr_in a{};
         socklen_t alen = sizeof(a);
         const int n = ::recvfrom(fd_, data, cap, 0, reinterpret_cast<sockaddr*>(&a), &alen);
-        if (n < 0) return Status::Unavailable;
+        if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? Status::Busy
+                                                                   : Status::Unavailable;
         if (alen >= sizeof(sockaddr_in)) {
             std::memcpy(remote.addr, &a.sin_addr.s_addr, 4);
             remote.port = ntohs(a.sin_port);
