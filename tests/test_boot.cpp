@@ -595,6 +595,13 @@ void test_single_trial_count() {
     check("сервис: попытка не начислена повторно",
           bi.valid && bi.trial && !bi.rollback_needed);
     check_eq<uint32_t>("сервис: та же попытка №1", bi.boot_attempts, 1u);
+    // Повторный boot_check в той же загрузке (его же делает confirm_self)
+    // тоже не должен начислять попытку снова.
+    ota::BootInfo bi_again{};
+    check("сервис: повторный boot_check",
+          ota::Service::instance().boot_check(bi_again) == Status::Ok);
+    check_eq<uint32_t>("сервис: повторный boot_check — та же попытка №1",
+                       bi_again.boot_attempts, 1u);
     ota::Service::instance().shutdown();
 
     // Вторая загрузка без подтверждения: загрузчик начисляет попытку №2 —

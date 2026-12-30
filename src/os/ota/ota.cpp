@@ -247,12 +247,17 @@ void Service::emit(Event ev) noexcept {
     if (cfg_.on_event != nullptr) cfg_.on_event(cfg_.event_arg);
 }
 
-void Service::note_reset(uint8_t slot, uint32_t attempts, uint32_t state) noexcept {
+void Service::note_reset(uint8_t slot, uint32_t attempts, uint32_t state,
+                         bool keep_loader_counted) noexcept {
     const platform::WatchdogOps* wd = platform::ops().watchdog;
     if (wd == nullptr || wd->note_write == nullptr) return;
+    uint16_t note_state = static_cast<uint16_t>(state & 0xFFFFu);
+    // Бит «попытку уже учёл загрузчик» сохраняется, пока сервис разбирает ту
+    // же загрузку: иначе повторный boot_check() (например, confirm_self после
+    // явного boot_check) начислил бы попытку ещё раз.
+    if (keep_loader_counted) note_state |= kNoteFlagLoaderCounted;
     (void)wd->note_write(cfg_.note_base + kNoteIdxMagic, kNoteMagic);
-    (void)wd->note_write(cfg_.note_base + kNoteIdxState,
-                         static_cast<uint16_t>(state & 0xFFFFu));
+    (void)wd->note_write(cfg_.note_base + kNoteIdxState, note_state);
     (void)wd->note_write(cfg_.note_base + kNoteIdxAttempts,
                          static_cast<uint16_t>(attempts & 0xFFFFu));
     (void)wd->note_write(cfg_.note_base + kNoteIdxSlot,
@@ -1702,8 +1707,11 @@ Status Service::boot_check(BootInfo& out) noexcept {
         // Счётчик попыток пишется В НОСИТЕЛЬ, и его отказ нельзя игнорировать:
         // без этого прошивка, падающая на старте, перезагружалась бы вечно.
         const Status wst = write_slot_record(rec);
-        // Отметка в резервных регистрах — второй источник счётчика.
-        note_reset(slot, rec.boot_attempts, rec.state);
+        // Отметка в резервных регистрах — второй источник счётчика. Бит
+        // «учтено загрузчиком» сохраняем до подтверждения/нового решения:
+        // повторный boot_check() в рамках той же загрузки не должен считать
+        // попытку второй раз.
+        note_reset(slot, rec.boot_attempts, rec.state, loader_counted);
         if (wst != Status::Ok) {
             ++stats_.storage_errors;
         }

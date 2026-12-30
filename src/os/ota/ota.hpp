@@ -458,7 +458,8 @@ private:
     /// Сбросить состояние сессии (слот, размеры, CRC, хеш, подпись).
     void   reset_session_state() noexcept;
     void   emit(Event ev) noexcept;
-    void   note_reset(uint8_t slot, uint32_t attempts, uint32_t state) noexcept;
+    void   note_reset(uint8_t slot, uint32_t attempts, uint32_t state,
+                      bool keep_loader_counted = false) noexcept;
 
     // ── Время и интеграция ──
     uint64_t now_ms() const noexcept;
