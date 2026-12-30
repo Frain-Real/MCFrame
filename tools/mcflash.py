@@ -3,8 +3,9 @@
 
 Команды:
   pack     образ + метаданные -> .mcfp
-  flash    залить .bin/.mcfp по UART или TCP/TLS
-  verify   проверить образ в слоте (VERIFY)
+  sign     подписать образ (ECDSA P-256) и упаковать в .mcfp
+  flash    залить .bin/.mcfp по UART или TCP/TLS (подпись отправляется SIGN)
+  verify   проверить подпись (--public-key) или образ в слоте (VERIFY)
   monitor  периодически печатать STATE
 
 MOLP: SOF 'O','T', version 1, little-endian, CRC-8/SMBUS заголовка и
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import os
 import socket
 import ssl
@@ -33,6 +35,126 @@ ACK, NAK = 0x80, 0x81
 AUTO_SLOT = 0xFFFF
 START_RESUME = 1 << 0
 HASH_SHA256 = 1
+SIGN_KIND_ECDSA_P256 = 1
+
+# ─────────────────────── ECDSA P-256 (чистый Python) ───────────────────────
+#
+# Нужен для подписи OTA-образа без внешних зависимостей: тот же алгоритм и то же
+# сообщение, что проверяют загрузчик и приложение (MCFRAMEO||size||crc||fw||sha).
+_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+_A = _P - 3
+_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+_G = (0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
+      0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5)
+
+
+def _ec_add(p, q):
+    if p is None:
+        return q
+    if q is None:
+        return p
+    x1, y1 = p
+    x2, y2 = q
+    if x1 == x2 and (y1 + y2) % _P == 0:
+        return None
+    if p == q:
+        lam = (3 * x1 * x1 + _A) * pow(2 * y1, -1, _P) % _P
+    else:
+        lam = (y2 - y1) * pow(x2 - x1, -1, _P) % _P
+    x3 = (lam * lam - x1 - x2) % _P
+    y3 = (lam * (x1 - x3) - y1) % _P
+    return (x3, y3)
+
+
+def _ec_mul(k, p):
+    r = None
+    while k:
+        if k & 1:
+            r = _ec_add(r, p)
+        p = _ec_add(p, p)
+        k >>= 1
+    return r
+
+
+def _on_curve(p):
+    x, y = p
+    return (y * y - (x * x * x + _A * x + _B)) % _P == 0
+
+
+def _rfc6979_k(priv: int, digest: bytes) -> int:
+    x = priv.to_bytes(32, "big")
+    v = b"\x01" * 32
+    k = b"\x00" * 32
+    k = hmac.new(k, v + b"\x00" + x + digest, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    k = hmac.new(k, v + b"\x01" + x + digest, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    while True:
+        v = hmac.new(k, v, hashlib.sha256).digest()
+        cand = int.from_bytes(v, "big")
+        if 1 <= cand < _N:
+            return cand
+        k = hmac.new(k, v + b"\x00", hashlib.sha256).digest()
+        v = hmac.new(k, v, hashlib.sha256).digest()
+
+
+def ecdsa_sign(private_key: int, message: bytes) -> bytes:
+    digest = hashlib.sha256(message).digest()
+    z = int.from_bytes(digest, "big")
+    while True:
+        k = _rfc6979_k(private_key, digest)
+        r = _ec_mul(k, _G)[0] % _N
+        if r == 0:
+            continue
+        s = (pow(k, -1, _N) * (z + r * private_key)) % _N
+        if s == 0:
+            continue
+        return r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
+
+def derive_public_key(private_key: int) -> bytes:
+    p = _ec_mul(private_key, _G)
+    return p[0].to_bytes(32, "big") + p[1].to_bytes(32, "big")
+
+
+def ecdsa_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
+    if len(public_key) != 64 or len(signature) != 64:
+        return False
+    q = (int.from_bytes(public_key[:32], "big"), int.from_bytes(public_key[32:], "big"))
+    if not (0 <= q[0] < _P and 0 <= q[1] < _P) or not _on_curve(q):
+        return False
+    r = int.from_bytes(signature[:32], "big")
+    s = int.from_bytes(signature[32:], "big")
+    if not (1 <= r < _N and 1 <= s < _N):
+        return False
+    z = int.from_bytes(hashlib.sha256(message).digest(), "big")
+    w = pow(s, -1, _N)
+    u1 = (z * w) % _N
+    u2 = (r * w) % _N
+    pt = _ec_add(_ec_mul(u1, _G), _ec_mul(u2, q))
+    return pt is not None and pt[0] % _N == r
+
+
+def sign_message(image: bytes, fw_version: int) -> bytes:
+    return (b"MCFRAMEO" + struct.pack("<III", len(image),
+            zlib.crc32(image) & 0xFFFFFFFF, fw_version) +
+            hashlib.sha256(image).digest())
+
+
+def read_hex_key(text: str, nbytes: int) -> bytes:
+    """Ключ из файла или строки: hex (2*nbytes символов) либо сырые байты."""
+    p = Path(text)
+    data = p.read_bytes() if p.exists() else text.encode()
+    if len(data) == nbytes:
+        return data
+    try:
+        raw = bytes.fromhex(data.decode().strip())
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("ключ должен быть hex или ровно %d байт" % nbytes) from exc
+    if len(raw) != nbytes:
+        raise ValueError("ключ должен быть %d байт" % nbytes)
+    return raw
 
 
 def crc8(data: bytes) -> int:
@@ -199,6 +321,20 @@ class MolpClient:
                                                 zlib.crc32(image) & 0xFFFFFFFF,
                                                 hashlib.sha256(image).digest()))
 
+    def sign(self, signature: bytes, kind: int = SIGN_KIND_ECDSA_P256) -> Response:
+        """Отправить подпись фрагментами: заголовок total_len/offset/kind."""
+        total = len(signature)
+        off = 0
+        last = Response(ACK, 0, 0, 0, self.max_payload, 0, 0, 0, 0, 0, 0)
+        while off < total:
+            chunk = signature[off:off + max(1, self.max_payload - 6)]
+            payload = struct.pack("<HHBB", total, off, kind, 0) + chunk
+            last = self.request(OP_SIGN, payload)
+            if not last.ok:
+                return last
+            off += len(chunk)
+        return last
+
     def activate(self) -> Response:
         return self.request(OP_ACTIVATE, struct.pack("<H", AUTO_SLOT))
 
@@ -220,13 +356,22 @@ class PackImage:
     fw_version: int
     sha256: bytes
     crc32: int
+    signature: bytes = b""
+    signature_kind: int = 0
 
 
 PACK_MAGIC = b"MCFP"
 
 
-def pack(image: bytes, fw_version: int) -> bytes:
+def pack(image: bytes, fw_version: int, signature: bytes = b"",
+         signature_kind: int = SIGN_KIND_ECDSA_P256) -> bytes:
     sha = hashlib.sha256(image).digest()
+    if signature:
+        if len(signature) != 64:
+            raise ValueError("подпись P-256 должна быть 64 байта")
+        return (PACK_MAGIC + struct.pack("<HIII32sBBH", 2, fw_version, len(image),
+                                         zlib.crc32(image) & 0xFFFFFFFF, sha,
+                                         signature_kind, 64, 0) + signature + image)
     return (PACK_MAGIC + struct.pack("<HIII32s", 1, fw_version, len(image),
                                      zlib.crc32(image) & 0xFFFFFFFF, sha) + image)
 
@@ -234,13 +379,28 @@ def pack(image: bytes, fw_version: int) -> bytes:
 def unpack(data: bytes) -> PackImage:
     if len(data) < 50 or data[:4] != PACK_MAGIC:
         raise ValueError("не .mcfp")
-    version, fw, size, crc, sha = struct.unpack("<HIII32s", data[4:50])
-    if version != 1 or len(data) - 50 != size:
+    version = struct.unpack("<H", data[4:6])[0]
+    if version == 1:
+        fw, size, crc, sha = struct.unpack("<III32s", data[6:50])
+        header = 50
+        signature, signature_kind = b"", 0
+    elif version == 2:
+        if len(data) < 118:
+            raise ValueError("повреждённый .mcfp")
+        fw, size, crc, sha, kind, siglen, _ = struct.unpack("<III32sBBH", data[6:54])
+        if siglen != 64:
+            raise ValueError("повреждённый .mcfp")
+        signature = data[54:118]
+        signature_kind = kind
+        header = 118
+    else:
+        raise ValueError("неизвестная версия .mcfp")
+    if len(data) - header != size:
         raise ValueError("повреждённый .mcfp")
-    image = data[50:]
+    image = data[header:]
     if (zlib.crc32(image) & 0xFFFFFFFF) != crc or hashlib.sha256(image).digest() != sha:
         raise ValueError("CRC/SHA .mcfp не сошлись")
-    return PackImage(image, fw, sha, crc)
+    return PackImage(image, fw, sha, crc, signature, signature_kind)
 
 
 def load_image(path: str) -> PackImage:
@@ -338,12 +498,31 @@ def readback_image(client: MolpClient, image: bytes) -> bytes:
         parts.append(data)
         offset += len(data)
     return b"".join(parts)
+def cmd_sign(args: argparse.Namespace) -> int:
+    img = load_image(args.image)
+    fw = args.fw_version if args.fw_version is not None else img.fw_version
+    priv = int.from_bytes(read_hex_key(args.key, 32), "big")
+    if not (1 <= priv < _N):
+        raise ValueError("непригодный приватный ключ")
+    sig = ecdsa_sign(priv, sign_message(img.image, fw))
+    out = Path(args.output)
+    out.write_bytes(pack(img.image, fw, sig))
+    print(f"sign: {out} image={len(img.image)} fw={fw} pub={derive_public_key(priv).hex()}")
+    return 0
 
 
 def cmd_flash(args: argparse.Namespace) -> int:
     img = load_image(args.image)
     fw = args.fw_version if args.fw_version is not None else img.fw_version
     confirm_destructive(args, "Прошивка")
+    sig = img.signature
+    if args.private_key:
+        priv = int.from_bytes(read_hex_key(args.private_key, 32), "big")
+        if not (1 <= priv < _N):
+            raise ValueError("непригодный приватный ключ")
+        sig = ecdsa_sign(priv, sign_message(img.image, fw))
+    if args.require_signature and not sig:
+        raise RuntimeError("нужна подпись: укажите --private-key или подписанный .mcfp")
     client = open_client(args)
     try:
         client.info()
@@ -386,6 +565,10 @@ def cmd_flash(args: argparse.Namespace) -> int:
         r = client.end(img.image)
         if not r.ok:
             raise RuntimeError(f"END: {r.text}")
+        if sig:
+            r = client.sign(sig)
+            if not r.ok:
+                raise RuntimeError(f"SIGN: {r.text}")
         if args.verify:
             r = client.verify(img.image)
             if not r.ok:
@@ -410,6 +593,17 @@ def cmd_flash(args: argparse.Namespace) -> int:
 
 def cmd_verify(args: argparse.Namespace) -> int:
     img = load_image(args.image)
+    if args.public_key:
+        pub = read_hex_key(args.public_key, 64)
+        if not img.signature:
+            print("verify: образ не подписан")
+            return 1
+        if img.signature_kind != SIGN_KIND_ECDSA_P256:
+            print("verify: неизвестный вид подписи")
+            return 1
+        ok = ecdsa_verify(pub, sign_message(img.image, img.fw_version), img.signature)
+        print("verify: подпись верна" if ok else "verify: подпись не сошлась")
+        return 0 if ok else 1
     client = open_client(args)
     try:
         client.info()
@@ -457,6 +651,13 @@ def main() -> int:
         sp.add_argument("--cafile")
         sp.add_argument("--timeout", type=float, default=5.0)
 
+    p = sub.add_parser("sign")
+    p.add_argument("image")
+    p.add_argument("-o", "--output", required=True)
+    p.add_argument("--key", required=True, help="приватный ключ P-256 (hex или 32 байта)")
+    p.add_argument("--fw-version", type=int, default=None)
+    p.set_defaults(func=cmd_sign)
+
     p = sub.add_parser("flash")
     io_args(p)
     p.add_argument("--fw-version", type=int)
@@ -467,10 +668,13 @@ def main() -> int:
     p.add_argument("--yes", action="store_true", help="не спрашивать подтверждение")
     p.add_argument("--retries", type=int, default=3, help="повторов DATA при таймауте")
     p.add_argument("--flash-timeout", type=float, default=120.0, help="общий лимит времени прошивки, с")
+    p.add_argument("--private-key")
+    p.add_argument("--require-signature", action="store_true")
     p.set_defaults(func=cmd_flash)
 
     p = sub.add_parser("verify")
     io_args(p)
+    p.add_argument("--public-key", help="проверить подпись локально этим ключом")
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("monitor")

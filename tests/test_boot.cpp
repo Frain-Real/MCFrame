@@ -26,6 +26,7 @@
 #include "os/boot/boot_app.hpp"
 #include "os/config/time_config.hpp"
 #include "os/crypto/sha2.hpp"
+#include "os/crypto/ecdsa.hpp"
 #include "os/ota/ota.hpp"
 #include "os/power/power.hpp"
 
@@ -728,18 +729,77 @@ void test_layout_guard() {
 }
 
 
+// Ключи для проверки подписи в загрузчике. Первый — тестовый ключ сборки
+// mock (совпадает с MCFRAME_OTA_PUBLIC_KEY_HEX по умолчанию в boot.cpp),
+// второй — заведомо чужой.
+const uint8_t kBootPriv[32] = {
+    0xc9u, 0xafu, 0xa9u, 0xd8u, 0x45u, 0xbau, 0x75u, 0x16u, 0x6bu, 0x5cu, 0x21u, 0x57u, 0x67u, 0xb1u, 0xd6u, 0x93u,
+    0x4eu, 0x50u, 0xc3u, 0xdbu, 0x36u, 0xe8u, 0x9bu, 0x12u, 0x7bu, 0x8au, 0x62u, 0x2bu, 0x12u, 0x0fu, 0x67u, 0x21u,
+};
+const uint8_t kOtherPriv[32] = {
+    0x51u, 0x9bu, 0x42u, 0x3du, 0x71u, 0x5fu, 0x8bu, 0x58u, 0x1fu, 0x4fu, 0xa8u, 0xeeu, 0x59u, 0xf4u, 0x77u, 0x1au,
+    0x5bu, 0x44u, 0xc8u, 0x13u, 0x0bu, 0x4eu, 0x3eu, 0xacu, 0xcau, 0x54u, 0xa5u, 0x6du, 0xdau, 0x72u, 0xb4u, 0x64u,
+};
+
+// Метка с настоящей подписью ECDSA P-256 поверх сообщения OTA.
+bool put_signed_record(uint8_t slot, uint32_t crc, uint32_t fw_version,
+                       const uint8_t priv[32], bool corrupt_sig = false) {
+    uint8_t digest[32]{};
+    crypto::Sha2<crypto::Sha2Variant::Sha256> sha{};
+    sha.update(F().buffer() + kLayout.slot_offset[slot], kImageSize);
+    sha.finalize(digest);
+
+    uint8_t message[52]{};
+    const uint8_t tag[8] = {'M','C','F','R','A','M','E','O'};
+    std::memcpy(message, tag, 8u);
+    ota::proto::put_u32(message + 8u, kImageSize);
+    ota::proto::put_u32(message + 12u, crc);
+    ota::proto::put_u32(message + 16u, fw_version);
+    std::memcpy(message + 20u, digest, 32u);
+
+    uint8_t sig[64]{};
+    if (!crypto::EcdsaP256::sign(priv, message, sizeof message, sig)) return false;
+    if (corrupt_sig) sig[0] ^= 0x01u;
+
+    ota::SlotRecord rec{};
+    rec.slot = slot;
+    rec.state = static_cast<uint8_t>(ota::proto::State::Verified);
+    rec.image_size = kImageSize;
+    rec.image_crc32 = crc;
+    rec.stored_bytes = kImageSize;
+    rec.crc_at_stored = crc;
+    rec.hash_kind = static_cast<uint8_t>(ota::proto::HashKind::Sha256);
+    rec.fw_version = fw_version;
+    rec.flags = ota::kRecFlagCrcOk | ota::kRecFlagHashOk | ota::kRecFlagSignOk;
+    std::memcpy(rec.sha256, digest, 32u);
+    rec.signature_kind = ota::kSignKindEcdsaP256;
+    rec.signature_len = 64u;
+    std::memcpy(rec.signature, sig, sizeof sig);
+    return g_store.store(slot, rec) == Status::Ok;
+}
+
 void test_signature_policy() {
     (void)std::puts("политика подписи:");
 
     const Config base = make_cfg();
     reset_world(base);
-    const uint32_t crc = place_image(0u, 23u);
-    put_record(0u, ota::proto::State::Verified, crc);
 
     Config signed_cfg = base;
     signed_cfg.require_signature = true;
     signed_cfg.allow_unrecorded_image = false;
-    check("signed config accepted", L().init(signed_cfg) == Status::Ok);
+
+    // Политика signed без верификатора обязана отвергаться на init: иначе
+    // загрузчик принял бы неподписанный образ «по умолчанию».
+    check("signed без верификатора отвергнут",
+          L().init(signed_cfg) == Status::InvalidArg);
+
+    signed_cfg.verify_signature = &verify_image_signature;
+    reset_world(signed_cfg);
+    check("signed с встроенным верификатором принят",
+          L().init(signed_cfg) == Status::Ok);
+
+    const uint32_t crc = place_image(0u, 23u);
+    put_record(0u, ota::proto::State::Verified, crc);
 
     Decision d{};
     check("unsigned record rejected", L().evaluate(d) == Status::Ok &&
@@ -748,12 +808,39 @@ void test_signature_policy() {
     ota::SlotRecord rec{};
     check("record still readable", g_store.load(0u, rec) == Status::Ok);
     rec.state = static_cast<uint8_t>(ota::proto::State::Verified);
-    rec.flags |= ota::kRecFlagSignOk;
+    rec.flags = ota::kRecFlagCrcOk | ota::kRecFlagSignOk;   // флаг без подписи
+    rec.signature_len = 0u;
     check("mark signed record", g_store.store(0u, rec) == Status::Ok);
 
     check("reinit signed", L().init(signed_cfg) == Status::Ok);
+    check("flag without signature rejected", L().evaluate(d) == Status::Ok &&
+          d.action == Action::Stay && d.reason == Reason::BadSignature);
+
+    // Настоящая подпись зашитым ключом — образ грузится.
+    reset_world(signed_cfg);
+    const uint32_t crc_ok = place_image(0u, 24u);
+    check("valid signature stored", put_signed_record(0u, crc_ok, 7u, kBootPriv));
+    check("reinit signed ok", L().init(signed_cfg) == Status::Ok);
     check("signed record loads", L().evaluate(d) == Status::Ok && d.can_load() &&
           d.slot == 0u);
+
+    // Подпись чужим ключом отвергается.
+    reset_world(signed_cfg);
+    const uint32_t crc_bad = place_image(0u, 25u);
+    check("wrong-key signature stored",
+          put_signed_record(0u, crc_bad, 7u, kOtherPriv));
+    check("reinit signed wrong key", L().init(signed_cfg) == Status::Ok);
+    check("wrong-key image rejected", L().evaluate(d) == Status::Ok &&
+          d.action == Action::Stay && d.reason == Reason::BadSignature);
+
+    // Испорченная подпись отвергается, даже если флаг и CRC верны.
+    reset_world(signed_cfg);
+    const uint32_t crc_tamper = place_image(0u, 26u);
+    check("tampered signature stored",
+          put_signed_record(0u, crc_tamper, 7u, kBootPriv, true));
+    check("reinit signed tampered", L().init(signed_cfg) == Status::Ok);
+    check("tampered signature rejected", L().evaluate(d) == Status::Ok &&
+          d.action == Action::Stay && d.reason == Reason::BadSignature);
 }
 
 void test_meta_backup_fallback() {

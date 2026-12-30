@@ -306,6 +306,10 @@ endif()
 target_compile_definitions(MCFrame PUBLIC
     MCFRAME_BOOT_VERIFY_HASH=${MCFRAME_BOOT_VERIFY_HASH}
     MCFRAME_BOOT_REQUIRE_SIGNATURE=${MCFRAME_BOOT_REQUIRE_SIGNATURE})
+if(MCFRAME_OTA_PUBLIC_KEY)
+    target_compile_definitions(MCFrame PUBLIC
+        MCFRAME_OTA_PUBLIC_KEY_HEX="${MCFRAME_OTA_PUBLIC_KEY}")
+endif()
 if(_mcframe_meta_backup_mode STREQUAL "ON")
     set(_mcframe_meta_backup 1)
 elseif(_mcframe_meta_backup_mode STREQUAL "OFF")

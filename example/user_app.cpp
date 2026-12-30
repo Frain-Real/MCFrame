@@ -361,6 +361,7 @@ embed::boot::Config& boot_cfg() noexcept {
         c.storage    = &g_ota_flash;
         c.layout     = kLayout;
         c.fw_version = kFirmwareVersion;
+        c.verify_signature = &embed::boot::verify_image_signature;
         return c;
     }();
     return cfg;

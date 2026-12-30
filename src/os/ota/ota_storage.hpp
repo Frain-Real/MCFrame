@@ -351,7 +351,13 @@ private:
 
 /// Признак, что запись наша: 'M''C''F''O'.
 inline constexpr uint32_t kRecordMagic  = 0x4F46434Du;
-inline constexpr uint16_t kRecordFormat = 1u;
+inline constexpr uint16_t kRecordFormat = 2u;
+
+/// Вид подписи образа: ECDSA P-256 (r||s, 64 байта) поверх сообщения OTA.
+inline constexpr uint8_t kSignKindEcdsaP256 = 1u;
+
+/// Максимальная длина подписи, хранящаяся в метке слота.
+inline constexpr uint32_t kRecordSignatureMax = 64u;
 
 /// Флаги проверки в записи (что именно подтверждено).
 inline constexpr uint32_t kRecFlagCrcOk      = 1u << 0;   ///< CRC32 образа сошлась
@@ -386,6 +392,9 @@ struct SlotRecord {
     uint32_t boot_attempts = 0u;    ///< сколько раз пытались загрузить
     uint32_t flags         = 0u;    ///< kRecFlag*
     uint8_t  sha256[32]{};          ///< ожидаемый SHA-256 (если hash_kind != None)
+    uint8_t  signature_kind = kSignKindEcdsaP256;
+    uint8_t  signature_len  = 0u;
+    uint8_t  signature[kRecordSignatureMax]{};
 
     bool crc_ok() const noexcept { return (flags & kRecFlagCrcOk) != 0u; }
     bool verified() const noexcept {
@@ -408,9 +417,11 @@ inline constexpr uint32_t kSlotRecordSize =
     + 4u    // boot_attempts
     + 4u    // flags
     + 32u   // sha256
-    + 1u + 1u   // hash_kind, reserved2
-    + 4u;   // record_crc32
-static_assert(kSlotRecordSize == 80u, "SlotRecord: раскладка");
+    + 1u + 1u + 1u + 1u   // hash_kind, signature_kind, signature_len, reserved2
+    + kRecordSignatureMax // signature
+    + 2u                  // reserved3
+    + 4u;                 // record_crc32
+static_assert(kSlotRecordSize == 148u, "SlotRecord: раскладка");
 
 inline void encode_record(uint8_t* out, const SlotRecord& r) noexcept {
     proto::put_u32(out + 0u, kRecordMagic);
@@ -428,16 +439,22 @@ inline void encode_record(uint8_t* out, const SlotRecord& r) noexcept {
     proto::put_u32(out + 38u, r.flags);
     for (uint32_t i = 0u; i < 32u; ++i) out[42u + i] = r.sha256[i];
     out[74] = r.hash_kind;
-    out[75] = r.reserved0;
+    out[75] = r.signature_kind;
+    out[76] = r.signature_len;
+    out[77] = 0u;
+    for (uint32_t i = 0u; i < kRecordSignatureMax; ++i) {
+        out[78u + i] = (i < r.signature_len) ? r.signature[i] : 0u;
+    }
+    proto::put_u16(out + 142u, 0u);
     // CRC32 — по всем полям выше; сам CRC в расчёт не входит.
-    proto::put_u32(out + 76u, proto::image_crc(out, 76u));
+    proto::put_u32(out + 144u, proto::image_crc(out, 144u));
 }
 
 /// Разобрать запись. false — запись не наша, испорчена или чужого формата.
 inline bool decode_record(const uint8_t* in, SlotRecord& r) noexcept {
     if (proto::get_u32(in + 0u) != kRecordMagic) return false;
     if (proto::get_u16(in + 4u) != kRecordFormat) return false;
-    if (proto::get_u32(in + 76u) != proto::image_crc(in, 76u)) return false;
+    if (proto::get_u32(in + 144u) != proto::image_crc(in, 144u)) return false;
 
     r.state         = in[6];
     r.slot          = in[7];
@@ -450,8 +467,12 @@ inline bool decode_record(const uint8_t* in, SlotRecord& r) noexcept {
     r.boot_attempts = proto::get_u32(in + 34u);
     r.flags         = proto::get_u32(in + 38u);
     for (uint32_t i = 0u; i < 32u; ++i) r.sha256[i] = in[42u + i];
-    r.hash_kind     = in[74];
-    r.reserved0     = in[75];
+    r.hash_kind      = in[74];
+    r.signature_kind = in[75];
+    r.signature_len  = in[76];
+    r.reserved0      = 0u;
+    if (r.signature_len > kRecordSignatureMax) return false;
+    for (uint32_t i = 0u; i < kRecordSignatureMax; ++i) r.signature[i] = in[78u + i];
     return true;
 }
 

@@ -80,6 +80,7 @@ enum class Reason : uint8_t {
     /// негодным — чтобы устройство не перезагружалось вечно.
     FactoryImage   = 11u,
     UnsignedImage  = 12u,  ///< подпись обязательна, но метка её не подтверждает
+    BadSignature   = 13u,  ///< подпись обязательна, но проверку не прошла
 };
 
 inline const char* reason_text(Reason r) noexcept {
@@ -97,6 +98,7 @@ inline const char* reason_text(Reason r) noexcept {
         case Reason::UpdatePending: return "update-pending";
         case Reason::FactoryImage:  return "factory-image";
         case Reason::UnsignedImage:  return "unsigned-image";
+        case Reason::BadSignature:   return "bad-signature";
     }
     return "?";
 }
@@ -123,6 +125,13 @@ struct Decision {
 
 /// Проверка подписи образа. Контракт совпадает с ota::SignatureVerifier, но
 /// объявлен здесь, чтобы загрузчику не требовался заголовок сервиса OTA.
+/// Проверка подписи образа встроенным ключом сборки (ECDSA P-256, ключ
+/// задаётся MCFRAME_OTA_PUBLIC_KEY и зашивается в образ). Подпись — r||s
+/// поверх сообщения OTA; вид подписи — ota::kSignKindEcdsaP256.
+bool verify_image_signature(void* ctx, uint8_t kind, const uint8_t* message,
+                            Size message_len, const uint8_t* signature,
+                            Size signature_len) noexcept;
+
 using VerifySignature = bool (*)(void* ctx, uint8_t kind,
                                  const uint8_t* message, Size message_len,
                                  const uint8_t* signature, Size signature_len) noexcept;
@@ -301,6 +310,11 @@ public:
 
 private:
     Loader() noexcept = default;
+
+    /// Как validate(), но при out_digest != nullptr считает SHA-256 образа и
+    /// возвращает его (нужно для проверки подписи в загрузчике).
+    Status validate_internal(uint8_t slot, uint32_t image_size, uint32_t image_crc32,
+                             const uint8_t* sha256, uint8_t* out_digest) noexcept;
 
     /// Прочитать/записать запись слота (общее хранилище меток, см. ota_storage.hpp).
     Status read_record(uint8_t slot, ota::SlotRecord& out) noexcept;

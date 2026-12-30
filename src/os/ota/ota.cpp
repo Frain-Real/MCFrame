@@ -781,8 +781,8 @@ void Service::on_sign(const proto::Frame& f) noexcept {
         reply_nak(proto::Code::BadRequest, proto::kSignHeaderSize);
         return;
     }
-    if (hdr.total_len == 0u || hdr.total_len > proto::kMaxSignature) {
-        reply_nak(proto::Code::TooLarge, proto::kMaxSignature);
+    if (hdr.total_len == 0u || hdr.total_len > kRecordSignatureMax) {
+        reply_nak(proto::Code::TooLarge, static_cast<uint16_t>(kRecordSignatureMax));
         return;
     }
     const Size chunk = static_cast<Size>(f.len) - proto::kSignHeaderSize;
@@ -844,6 +844,11 @@ void Service::on_sign(const proto::Frame& f) noexcept {
     }
     rec.state = static_cast<uint8_t>(proto::State::Verified);
     rec.flags |= kRecFlagSignOk;
+    // Подпись и её вид сохраняются в метке: загрузчик обязан проверить её
+    // сам, а не верить одному флагу.
+    rec.signature_kind = signature_kind_;
+    rec.signature_len  = static_cast<uint8_t>(signature_len_);
+    for (Size i = 0u; i < signature_len_; ++i) rec.signature[i] = signature_[i];
     const Status rst = write_slot_record(rec);
     if (rst != Status::Ok) {
         fail_session(proto::Code::Storage, static_cast<uint16_t>(rst), slot);
