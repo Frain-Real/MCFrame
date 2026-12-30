@@ -377,6 +377,9 @@ void test_rndis() {
     check("RNDIS INIT response", dev.setup(mk(0xA1, 1, 0, 0, 52)) == Status::Ok &&
           hal.ep0_len == 52u && hal.ep0[0] == 2u && hal.ep0[1] == 0u &&
           hal.ep0[2] == 0u && hal.ep0[3] == 0x80u);
+    check("RNDIS INIT_CMPLT transfer parameters",
+          get_le32(hal.ep0 + 32u) == 1u && get_le32(hal.ep0 + 36u) >= 1558u &&
+          get_le32(hal.ep0 + 36u) <= 65536u && get_le32(hal.ep0 + 40u) <= 7u);
 
     uint8_t query[28]{};
     put_le32(query, 4u); put_le32(query + 4u, 28u);

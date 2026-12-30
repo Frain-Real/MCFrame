@@ -175,9 +175,11 @@ private:
                 put32(response_ + 20u, 0u);
                 put32(response_ + 24u, 0u);
                 put32(response_ + 28u, 0u);
-                put32(response_ + 32u, cfg_.mtu);
-                put32(response_ + 36u, 1u);
-                put32(response_ + 40u, 1u);
+                // MaxPacketsPerTransfer=1, MaxTransferSize — с запасом на
+                // заголовок RNDIS+Ethernet (>= MTU+44), выравнивание 0.
+                put32(response_ + 32u, 1u);
+                put32(response_ + 36u, 2048u);
+                put32(response_ + 40u, 0u);
                 put32(response_ + 44u, 0u);
                 put32(response_ + 48u, 0u);
                 response_len_ = 52u;
