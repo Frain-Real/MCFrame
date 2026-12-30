@@ -718,6 +718,59 @@ void test_signature_policy() {
           d.slot == 0u);
 }
 
+uint8_t g_verifier_ctx = 0u;
+
+bool wiring_verifier(void* ctx, uint8_t /*kind*/, const uint8_t* /*message*/,
+                     Size /*message_len*/, const uint8_t* /*signature*/,
+                     Size /*signature_len*/) noexcept {
+    return ctx == &g_verifier_ctx;
+}
+
+void test_signature_wiring() {
+    (void)std::puts("проводка верификатора подписи в OTA:");
+
+    Config base = make_cfg();
+    reset_world(base);
+    simulate_running_from(0u);
+
+    Config signed_cfg = base;
+    signed_cfg.require_signature = true;
+    signed_cfg.verify_signature = &wiring_verifier;
+    signed_cfg.signature_ctx = &g_verifier_ctx;
+
+    ota::Config ocfg{};
+    check("fill_ota_config с верификатором",
+          fill_ota_config(ocfg, signed_cfg) == Status::Ok);
+    check("require_signature перенесён", ocfg.require_signature);
+    check("verify_signature перенесён",
+          ocfg.verify_signature == &wiring_verifier);
+    check("signature_ctx перенесён", ocfg.signature_ctx == &g_verifier_ctx);
+
+    ocfg.transport = nullptr;
+    ocfg.keep_awake = false;
+    ocfg.use_watchdog_stall = false;
+    check("OTA init с верификатором",
+          ota::Service::instance().init(ocfg) == Status::Ok);
+    ota::Service::instance().shutdown();
+
+    // Без верификатора политика signed обязана отказать на init.
+    Config no_verifier_cfg = signed_cfg;
+    no_verifier_cfg.verify_signature = nullptr;
+    no_verifier_cfg.signature_ctx = nullptr;
+    ota::Config no_verifier{};
+    check("fill_ota_config без верификатора",
+          fill_ota_config(no_verifier, no_verifier_cfg) == Status::Ok);
+    check("пустой верификатор перенесён",
+          no_verifier.verify_signature == nullptr &&
+          no_verifier.require_signature);
+    no_verifier.transport = nullptr;
+    no_verifier.keep_awake = false;
+    no_verifier.use_watchdog_stall = false;
+    check("OTA init signed без верификатора -> InvalidArg",
+          ota::Service::instance().init(no_verifier) == Status::InvalidArg);
+    ota::Service::instance().shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -746,6 +799,7 @@ int main() {
     test_unrecorded_image();
     test_layout_guard();
     test_signature_policy();
+    test_signature_wiring();
 
     (void)std::printf("\nвсего проверок: %d, провалов: %d\n", g_total, g_failed);
     if (g_failed != 0) (void)std::puts("FAIL");

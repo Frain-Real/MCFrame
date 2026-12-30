@@ -865,8 +865,9 @@ bool test_verifier(void* /*ctx*/, uint8_t /*kind*/, const uint8_t* message,
     return true;
 }
 
-void make_signature(uint32_t size, uint32_t crc, uint32_t fw_version,
-                    const uint8_t sha[32], uint8_t out[32]) {
+void make_signature_with_key(uint8_t key, uint32_t size, uint32_t crc,
+                             uint32_t fw_version, const uint8_t sha[32],
+                             uint8_t out[32]) {
     uint8_t message[52];
     message[0] = 'M'; message[1] = 'C'; message[2] = 'F'; message[3] = 'R';
     message[4] = 'A'; message[5] = 'M'; message[6] = 'E'; message[7] = 'O';
@@ -876,9 +877,14 @@ void make_signature(uint32_t size, uint32_t crc, uint32_t fw_version,
     for (Size i = 0u; i < 32u; ++i) message[20u + i] = sha[i];
 
     crypto::Sha2<crypto::Sha2Variant::Sha256> h;
-    h.update(&kTestKey, 1u);
+    h.update(&key, 1u);
     h.update(message, sizeof message);
     h.finalize(out);
+}
+
+void make_signature(uint32_t size, uint32_t crc, uint32_t fw_version,
+                    const uint8_t sha[32], uint8_t out[32]) {
+    make_signature_with_key(kTestKey, size, crc, fw_version, sha, out);
 }
 
 void test_hash_signature_policy() {
@@ -887,6 +893,12 @@ void test_hash_signature_policy() {
 
     MemoryWire& wire = g_wire;
     reset_world(wire);
+
+    // Политика signed без верификатора обязана отказывать уже на init.
+    Config no_verifier = make_config(&wire);
+    no_verifier.require_signature = true;
+    check("signed-политика без верификатора -> InvalidArg",
+          S().init(no_verifier) == Status::InvalidArg);
 
     constexpr uint32_t kSize = 2048u;
     make_image(kSize, 5u);
@@ -913,6 +925,8 @@ void test_hash_signature_policy() {
     check("откат -> NAK DENIED",
           host.last_is_nak() &&
           host.response().code == static_cast<uint8_t>(proto::Code::Denied));
+    check_eq<uint32_t>("отказ отката сообщает порог версии",
+                       host.response().detail, 10u);
 
     // ── CRC + SHA-256 + подпись ──
     proto::Start s{};
@@ -933,15 +947,36 @@ void test_hash_signature_policy() {
     uint8_t sig[32]{};
     make_signature(kSize, crc, 11u, sha, sig);
 
-    // Неверная подпись: образ целый, но чужой.
-    uint8_t bad_sig[32];
-    std::memcpy(bad_sig, sig, 32u);
-    bad_sig[0] = static_cast<uint8_t>(bad_sig[0] ^ 0xFFu);
-    check("SIGN с неверной подписью", host.sign(32u, 0u, 1u, bad_sig, 32u, false));
-    check("подпись не принята -> NAK AUTH",
+    // Чужой ключ: образ целый, но подпись сделана не тем ключом.
+    uint8_t wrong_key_sig[32]{};
+    make_signature_with_key(0x5Au, kSize, crc, 11u, sha, wrong_key_sig);
+    check("SIGN чужим ключом", host.sign(32u, 0u, 1u, wrong_key_sig, 32u, false));
+    check("подпись чужим ключом не принята -> NAK AUTH",
           host.last_is_nak() &&
           host.response().code == static_cast<uint8_t>(proto::Code::Auth));
     check_eq<uint32_t>("провал подписи учтён", st0.signature_fail(), 1u);
+
+    // ── Неподписанный образ не должен стать активируемым ──
+    reset_world(wire);
+    check("init для неподписанного образа", S().init(cfg) == Status::Ok);
+    Host host_unsigned(wire);
+    (void)host_unsigned.info();
+    check("START без SIGN", host_unsigned.start(s));
+    (void)host_unsigned.send_image(kSize, 124u);
+    check("END без SIGN", host_unsigned.end(kSize, crc, sha));
+    check("END -> ACK (нужна подпись)", host_unsigned.last_is_ack());
+    check_eq<uint32_t>("без SIGN состояние COMPLETE",
+                       host_unsigned.response().state,
+                       static_cast<uint8_t>(proto::State::Complete));
+    const uint8_t unsigned_slot =
+        static_cast<uint8_t>(host_unsigned.response().slot);
+    SlotRecord unsigned_rec{};
+    check("запись неподписанного слота",
+          S().slot_record(unsigned_slot, unsigned_rec) == Status::Ok);
+    check("флаг подписи НЕ выставлен",
+          (unsigned_rec.flags & kRecFlagSignOk) == 0u);
+    check("активация неподписанного слота -> отказ",
+          S().activate(unsigned_slot) != Status::Ok);
 
     // ── Та же передача, но с верной подписью ──
     reset_world(wire);
