@@ -710,6 +710,8 @@ void test_msc() {
 void test_usb_hal_fake_smoke() {
     std::puts("  --- fake-register HAL smoke ---");
     usb::fake::otg_reset_fake();
+    usb::fake::g_rcc.AHB1ENR = 0u;
+    usb::fake::g_rcc.AHB2ENR = 0u;
     {
         embed::stm32f4g4::usb::OtgFsHal hal;
         const Status st = hal.init(nullptr, nullptr, nullptr);
@@ -718,6 +720,8 @@ void test_usb_hal_fake_smoke() {
               (usb::fake::g_rcc.AHB2ENR & (1u << 7)) != 0u);
     }
     usb::fake::g4_reset_fake();
+    usb::fake::g_rcc.AHB1ENR = 0u;
+    usb::fake::g_rcc.AHB2ENR = 0u;
     {
         embed::stm32g4::usb::UsbFsG4Hal hal;
         const Status st = hal.init(nullptr, nullptr, nullptr);
@@ -743,10 +747,14 @@ void pack_setup(uint8_t* b, uint8_t type, uint8_t req, uint16_t value,
 void test_g4_epn_r_toggle() {
     std::puts("G4 USB EPnR/toggle/EP0:");
     usb::fake::g4_reset_fake();
+    usb::fake::g_rcc.AHB1ENR = 0u;
+    usb::fake::g_rcc.AHB2ENR = 0u;
     embed::stm32g4::usb::UsbFsG4Hal hal;
     usb::cdc::Acm acm;
     usb::Port port(hal, acm);
     check("G4 init", hal.init(usb::Port::on_setup, nullptr, &port) == Status::Ok);
+    check("G4 GPIOA clock in AHB2ENR", (usb::fake::g_rcc.AHB2ENR & 1u) != 0u &&
+          usb::fake::g_rcc.AHB1ENR == 0u);
     check("G4 EP0R: CONTROL + RX VALID + TX NAK",
           usb::fake::g4_reg(0x00u) == 0x3220u);
     check("G4 EP1R: BULK + EA1 + RX VALID + TX NAK",

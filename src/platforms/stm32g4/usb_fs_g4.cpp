@@ -125,7 +125,8 @@ Status UsbFsG4Hal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) n
     pending_address_ = 0u; address_pending_ = false;
     bulk_out_len_ = bulk_out_pos_ = 0u;
 
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
+    // На STM32G4 GPIOA висит на AHB2 (RCC_AHB2ENR.GPIOAEN), а не на AHB1.
+    RCC->AHB2ENR |= (1u << 0);                    // GPIOAEN
     MCFRAME_RCC_APB1ENR |= (1u << 26);            // USBEN (APB1ENR1, G4)
     GPIOA->MODER = (GPIOA->MODER & ~((3u << 22) | (3u << 24))) |
                    ((2u << 22) | (2u << 24));
