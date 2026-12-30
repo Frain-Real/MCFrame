@@ -1235,10 +1235,13 @@ void test_version_wiring() {
 
     Config version_cfg = base;
     version_cfg.fw_version = 0x00020003u;
+    version_cfg.max_boot_attempts = 7u;
     ota::Config ocfg{};
     check("fill_ota_config с версией",
           fill_ota_config(ocfg, version_cfg) == Status::Ok);
     check_eq<uint32_t>("fw_version перенесён", ocfg.fw_version, 0x00020003u);
+    check_eq<uint32_t>("max_boot_attempts перенесён",
+                       ocfg.max_boot_attempts, 7u);
 
     // Версия установленного образа — максимум среди годных записей слотов.
     reset_world(base);

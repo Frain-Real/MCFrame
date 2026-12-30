@@ -27,6 +27,10 @@ Status fill_ota_config(ota::Config& ota_cfg, const Config& boot_cfg) noexcept {
     ota_cfg.verify_signature  = boot_cfg.verify_signature;
     ota_cfg.signature_ctx     = boot_cfg.signature_ctx;
     ota_cfg.fw_version        = boot_cfg.fw_version;
+    // Предел пробных загрузок обязан быть одним и тем же у загрузчика и у
+    // приёмника OTA: иначе boot_check()/confirm_running() считали бы откат по
+    // другому числу, чем загрузчик.
+    ota_cfg.max_boot_attempts = boot_cfg.max_boot_attempts;
 
     // Активный слот — тот, из которого СЕЙЧАС исполняется код (VTOR), а не
     // константа сборки: приложение, собранное для слота A и запущенное из слота
