@@ -54,6 +54,7 @@ public:
 
         // Защёлку снимаем последней: ISR увидит согласованное состояние.
         done_.store(false, MemoryOrderRelease);
+        claimed_.store(false, MemoryOrderRelease);
     }
 
     void begin() noexcept {
@@ -66,8 +67,10 @@ public:
     /// Безопасно из прерывания; false — уже было завершено.
     bool post(const Completion& result) noexcept {
         bool expected = false;
-        // CAS false -> true: strong, т.к. цикла нет.
-        if (!done_.compare_exchange_strong(expected, true,
+        // Отдельная заявка на завершение: done_ публикуем только ПОСЛЕ записи
+        // результата, иначе другое ядро увидит done()==true со старыми
+        // status_/transferred_ (гонка порядка записи).
+        if (!claimed_.compare_exchange_strong(expected, true,
                                           MemoryOrderAcqRel,
                                           MemoryOrderAcquire)) {
             return false;
@@ -75,6 +78,7 @@ public:
 
         status_      = result.status;
         transferred_ = result.transferred;
+        done_.store(true, MemoryOrderRelease);
 
         if (cb_ != nullptr) {
             const Completion snapshot = result;
@@ -268,6 +272,8 @@ private:
 
     /// Защёлка «операция завершена»: atomic, а не volatile.
     atomic_bool done_{false};
+    /// Заявка на единственное завершение; done_ публикуется после результата.
+    atomic_bool claimed_{false};
 
     Status        status_      = Status::Busy;
     Size          transferred_ = 0u;

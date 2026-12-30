@@ -549,10 +549,11 @@ int main() {
 
         // 5. Колбэк завершения вызывается один раз.
         static int g_cb_calls = 0;
-        struct CbArg { int dummy; };
+        struct CbArg { int dummy; completion* self; };
+        static completion cc;
         static CbArg g_cb_arg{};
 
-        static completion cc;
+        g_cb_arg.self = &cc;
         cc.reset(WaitPolicy::Forever,
                  0u,
                  [](const Completion& r, void* arg) noexcept {
@@ -560,6 +561,11 @@ int main() {
                      auto* a = static_cast<CbArg*>(arg);
                      (void)a;
                      check("колбэк получил результат", r.status == Status::Ok);
+                     check("колбэк видит опубликованный done()",
+                           a->self->done());
+                     check("колбэк видит записанный результат",
+                           a->self->status() == Status::Ok
+                               && a->self->transferred() == 3u);
                  },
                  &g_cb_arg);
 
