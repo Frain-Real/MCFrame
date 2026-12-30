@@ -10,6 +10,7 @@ idf_component_register(
         "${MCFRAME_ROOT}/src/os/shell/shell.cpp"
         "${MCFRAME_ROOT}/src/os/fs/lfs.c"
         "shell_c3.cpp"
+        "platform_ops_c3.cpp"
         "${MCFRAME_ROOT}/src/boards/esp32c3/hal_esp32c3.cpp"
         "${MCFRAME_ROOT}/src/boards/esp32c3/board.cpp"
         "${MCFRAME_ROOT}/src/boards/esp32c3/wifi_esp.cpp"
