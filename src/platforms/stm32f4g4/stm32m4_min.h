@@ -24,6 +24,8 @@ typedef struct {
 typedef struct {
     volatile uint32_t ISER[8];
     volatile uint32_t ICER[8];
+    volatile uint32_t ISPR[8];
+    volatile uint32_t ICPR[8];
 } NVIC_Type;
 
 #define NVIC ((NVIC_Type*)0xE000E100UL)
@@ -35,11 +37,24 @@ typedef struct {
     volatile uint32_t AIRCR;
     volatile uint32_t SCR;
     volatile uint32_t CCR;
+    volatile uint32_t SHPR1;
+    volatile uint32_t SHPR2;
+    volatile uint32_t SHPR3;
+    volatile uint32_t SHCSR;
+    volatile uint32_t CFSR;
+    volatile uint32_t HFSR;
+    volatile uint32_t DFSR;
+    volatile uint32_t MMFAR;
+    volatile uint32_t BFAR;
+    volatile uint32_t AFSR;
 } SCB_Type;
 
 #define SCB ((SCB_Type*)0xE000ED00UL)
 
 constexpr uint32_t SCB_SCR_SLEEPDEEP_Msk = 1u << 2;
+constexpr uint32_t SCB_SHCSR_MEMFAULTENA_Msk = 1u << 16;
+constexpr uint32_t SCB_SHCSR_BUSFAULTENA_Msk = 1u << 17;
+constexpr uint32_t SCB_SHCSR_USGFAULTENA_Msk = 1u << 18;
 
 extern "C" uint32_t SystemCoreClock;
 extern "C" void SystemInit(void);
@@ -95,6 +110,53 @@ typedef struct {
     volatile uint32_t CCR4;
 } TIM_TypeDef;
 
+#if defined(MCFRAME_SOC_STM32G4)
+typedef struct {
+    volatile uint32_t CR;
+    volatile uint32_t ICSCR;
+    volatile uint32_t CFGR;
+    volatile uint32_t PLLCFGR;
+    volatile uint32_t RESERVED0;
+    volatile uint32_t RESERVED1;
+    volatile uint32_t CIER;
+    volatile uint32_t CIFR;
+    volatile uint32_t CICR;
+    volatile uint32_t RESERVED2;
+    volatile uint32_t AHB1RSTR;
+    volatile uint32_t AHB2RSTR;
+    volatile uint32_t AHB3RSTR;
+    volatile uint32_t RESERVED3;
+    volatile uint32_t APB1RSTR1;
+    volatile uint32_t APB1RSTR2;
+    volatile uint32_t APB2RSTR;
+    volatile uint32_t RESERVED4;
+    volatile uint32_t AHB1ENR;
+    volatile uint32_t AHB2ENR;
+    volatile uint32_t AHB3ENR;
+    volatile uint32_t RESERVED5;
+    union {
+        volatile uint32_t APB1ENR;
+        volatile uint32_t APB1ENR1;
+    };
+    volatile uint32_t APB1ENR2;
+    volatile uint32_t APB2ENR;
+    volatile uint32_t RESERVED6;
+    volatile uint32_t AHB1SMENR;
+    volatile uint32_t AHB2SMENR;
+    volatile uint32_t AHB3SMENR;
+    volatile uint32_t RESERVED7;
+    volatile uint32_t APB1SMENR1;
+    volatile uint32_t APB1SMENR2;
+    volatile uint32_t APB2SMENR;
+    volatile uint32_t RESERVED8;
+    volatile uint32_t CCIPR;
+    volatile uint32_t RESERVED9;
+    volatile uint32_t BDCR;
+    volatile uint32_t CSR;
+    volatile uint32_t CRRCR;
+    volatile uint32_t CCIPR2;
+} RCC_TypeDef;
+#else
 typedef struct {
     volatile uint32_t CR;
     volatile uint32_t PLLCFGR;
@@ -114,6 +176,7 @@ typedef struct {
     volatile uint32_t APB1ENR;
     volatile uint32_t APB2ENR;
 } RCC_TypeDef;
+#endif
 
 typedef struct {
     volatile uint32_t SR;
@@ -174,10 +237,39 @@ typedef struct {
 } DMAMUX_TypeDef;
 
 
+#if defined(MCFRAME_SOC_STM32G4)
+typedef struct {
+    volatile uint32_t CR1;
+    volatile uint32_t CR2;
+    volatile uint32_t CR3;
+    volatile uint32_t CR4;
+    volatile uint32_t SR1;
+    volatile uint32_t SR2;
+    volatile uint32_t SCR;
+    volatile uint32_t RESERVED0;
+    volatile uint32_t PUCRA;
+    volatile uint32_t PDCRA;
+    volatile uint32_t PUCRB;
+    volatile uint32_t PDCRB;
+    volatile uint32_t PUCRC;
+    volatile uint32_t PDCRC;
+    volatile uint32_t PUCRD;
+    volatile uint32_t PDCRD;
+    volatile uint32_t PUCRE;
+    volatile uint32_t PDCRE;
+    volatile uint32_t PUCRF;
+    volatile uint32_t PDCRF;
+    volatile uint32_t PUCRG;
+    volatile uint32_t PDCRG;
+    volatile uint32_t RESERVED1[10];
+    volatile uint32_t CR5;
+} PWR_TypeDef;
+#else
 typedef struct {
     volatile uint32_t CR;
     volatile uint32_t CSR;
 } PWR_TypeDef;
+#endif
 
 #define PWR ((PWR_TypeDef*)0x40007000UL)
 
@@ -190,15 +282,34 @@ typedef struct {
 
 #define IWDG ((IWDG_TypeDef*)0x40003000UL)
 
+constexpr uint32_t PWR_CR_DBP  = 1u << 8;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t PWR_CR1_LPMS        = 7u;
+constexpr uint32_t PWR_CR1_LPMS_STOP0  = 0u;
+constexpr uint32_t PWR_CR1_LPMS_STOP1  = 1u;
+constexpr uint32_t PWR_CR2_PVDE        = 1u << 0;
+constexpr uint32_t PWR_CR2_PLS         = 7u << 1;
+constexpr uint32_t PWR_SR2_PVDO        = 1u << 11;
+#else
 constexpr uint32_t PWR_CR_LPDS = 1u << 0;
 constexpr uint32_t PWR_CR_PDDS = 1u << 1;
-constexpr uint32_t PWR_CR_DBP  = 1u << 8;
+#endif
 constexpr uint32_t RTC_CR_WUCKSEL = 7u;
 constexpr uint32_t RTC_CR_WUCKSEL_CK_SPRE = 4u;
 constexpr uint32_t RTC_CR_WUTE  = 1u << 10;
 constexpr uint32_t RTC_CR_WUTIE = 1u << 14;
-constexpr uint32_t RTC_ISR_WUTF  = 1u << 10;
-constexpr uint32_t RTC_ISR_WUTWF = 1u << 2;
+constexpr uint32_t RTC_ICSR_INIT  = 1u << 7;
+constexpr uint32_t RTC_ICSR_INITF = 1u << 6;
+constexpr uint32_t RTC_ICSR_RSF   = 1u << 5;
+constexpr uint32_t RTC_ICSR_WUTWF = 1u << 2;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RTC_WUTF      = 1u << 2;
+constexpr uint32_t RTC_SCR_CWUTF = 1u << 2;
+#else
+constexpr uint32_t RTC_WUTF      = 1u << 10;
+constexpr uint32_t RTC_ISR_WUTF  = RTC_WUTF;
+constexpr uint32_t RTC_ISR_WUTWF = RTC_ICSR_WUTWF;
+#endif
 constexpr uint32_t RTC_WKUP_IRQn = 3u;
 constexpr uint32_t RTC_WAKEUP_EXTI_LINE = 22u;
 constexpr uint32_t RCC_CSR_IWDGRSTF = 1u << 29;
@@ -207,8 +318,13 @@ constexpr uint32_t RCC_CSR_PORRSTF  = 1u << 27;
 constexpr uint32_t RCC_CSR_PINRSTF  = 1u << 26;
 constexpr uint32_t RCC_CSR_LPWRRSTF = 1u << 30;
 
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RCC_CR_HSION   = 1u << 8;
+constexpr uint32_t RCC_CR_HSIRDY  = 1u << 10;
+#else
 constexpr uint32_t RCC_CR_HSION   = 1u << 0;
 constexpr uint32_t RCC_CR_HSIRDY  = 1u << 1;
+#endif
 constexpr uint32_t RCC_CR_HSEON   = 1u << 16;
 constexpr uint32_t RCC_CR_HSERDY  = 1u << 17;
 constexpr uint32_t RCC_CR_PLLON   = 1u << 24;
@@ -221,17 +337,77 @@ constexpr uint32_t RCC_CFGR_SW_PLL  = 2u;
 constexpr uint32_t RCC_CFGR_SWS_HSI = 0u;
 constexpr uint32_t RCC_CFGR_SWS_HSE = 4u;
 constexpr uint32_t RCC_CFGR_SWS_PLL = 8u;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RCC_CFGR_HPRE  = 0xFu << 4;
+constexpr uint32_t RCC_CFGR_PPRE1 = 0x7u << 8;
+constexpr uint32_t RCC_CFGR_PPRE2 = 0x7u << 11;
+#else
 constexpr uint32_t RCC_CFGR_HPRE  = 0xFu << 4;
 constexpr uint32_t RCC_CFGR_PPRE1 = 0x7u << 10;
 constexpr uint32_t RCC_CFGR_PPRE2 = 0x7u << 13;
+#endif
 constexpr uint32_t RCC_BDCR_LSEON  = 1u << 0;
 constexpr uint32_t RCC_BDCR_LSERDY = 1u << 1;
 constexpr uint32_t RCC_BDCR_RTCSEL = 3u << 8;
 constexpr uint32_t RCC_BDCR_RTCEN  = 1u << 15;
 constexpr uint32_t RCC_CSR_LSION   = 1u << 0;
 constexpr uint32_t RCC_CSR_LSIRDY  = 1u << 1;
+constexpr uint32_t RCC_APB1ENR_RTCAPBEN =
+#if defined(MCFRAME_SOC_STM32G4)
+    1u << 10;
+#else
+    0u;
+#endif
 constexpr uint32_t FLASH_ACR_LATENCY = 0xFu;
 
+#if defined(MCFRAME_SOC_STM32G4)
+// RTCv3 (G4): регистры статуса вынесены в ICSR/SR/SCR, а backup-регистры —
+// в TAMP. Раскладка F4 здесь неприменима.
+typedef struct {
+    volatile uint32_t TR;
+    volatile uint32_t DR;
+    volatile uint32_t SSR;
+    volatile uint32_t ICSR;
+    volatile uint32_t PRER;
+    volatile uint32_t WUTR;
+    volatile uint32_t CR;
+    volatile uint32_t RESERVED0;
+    volatile uint32_t RESERVED1;
+    volatile uint32_t WPR;
+    volatile uint32_t CALR;
+    volatile uint32_t SHIFTR;
+    volatile uint32_t TSTR;
+    volatile uint32_t TSDR;
+    volatile uint32_t TSSSR;
+    volatile uint32_t RESERVED2;
+    volatile uint32_t ALRMAR;
+    volatile uint32_t ALRMASSR;
+    volatile uint32_t ALRMBR;
+    volatile uint32_t ALRMBSSR;
+    volatile uint32_t SR;
+    volatile uint32_t MISR;
+    volatile uint32_t RESERVED3;
+    volatile uint32_t SCR;
+} RTC_TypeDef;
+
+typedef struct {
+    volatile uint32_t CR1;
+    volatile uint32_t CR2;
+    volatile uint32_t RESERVED0;
+    volatile uint32_t FLTCR;
+    volatile uint32_t RESERVED1[6];
+    volatile uint32_t RESERVED2;
+    volatile uint32_t IER;
+    volatile uint32_t SR;
+    volatile uint32_t MISR;
+    volatile uint32_t RESERVED3;
+    volatile uint32_t SCR;
+    volatile uint32_t RESERVED4[48];
+    volatile uint32_t BKP[32];
+} TAMP_TypeDef;
+
+#define TAMP ((TAMP_TypeDef*)0x40002400UL)
+#else
 typedef struct {
     volatile uint32_t TR;
     volatile uint32_t DR;
@@ -255,6 +431,7 @@ typedef struct {
     volatile uint32_t RESERVED0;
     volatile uint32_t BKP[20];
 } RTC_TypeDef;
+#endif
 
 #define RTC ((RTC_TypeDef*)0x40002800UL)
 
@@ -274,7 +451,42 @@ typedef struct {
 #define MCFRAME_RCC_CSR  (*reinterpret_cast<volatile uint32_t*>(MCFRAME_RCC_CSR_ADDR))
 #define MCFRAME_RCC_APB1ENR (*reinterpret_cast<volatile uint32_t*>(MCFRAME_RCC_APB1ENR_PWREN_ADDR))
 
+#if defined(MCFRAME_SOC_STM32G4)
+#define MCFRAME_PWR_CR1 (PWR->CR1)
+#define MCFRAME_RTC_ICSR (RTC->ICSR)
+#define MCFRAME_RTC_WUTF (RTC->SR & RTC_WUTF)
+#define MCFRAME_RTC_CLEAR_WUTF() do { RTC->SCR = RTC_SCR_CWUTF; } while (0)
+#define MCFRAME_RTC_BKP(i) (TAMP->BKP[(i)])
+#else
+#define MCFRAME_PWR_CR1 (PWR->CR)
+#define MCFRAME_RTC_ICSR (RTC->ISR)
+#define MCFRAME_RTC_WUTF (RTC->ISR & RTC_ISR_WUTF)
+#define MCFRAME_RTC_CLEAR_WUTF() do { RTC->ISR &= ~RTC_ISR_WUTF; } while (0)
+#define MCFRAME_RTC_BKP(i) (RTC->BKP[(i)])
+#endif
 
+#if defined(MCFRAME_SOC_STM32G4)
+typedef struct {
+    volatile uint32_t ACR;
+    volatile uint32_t PDKEYR;
+    volatile uint32_t KEYR;
+    volatile uint32_t OPTKEYR;
+    volatile uint32_t SR;
+    volatile uint32_t CR;
+    volatile uint32_t ECCR;
+    volatile uint32_t RESERVED0;
+    volatile uint32_t OPTR;
+    volatile uint32_t PCROP1SR;
+    volatile uint32_t PCROP1ER;
+    volatile uint32_t WRP1AR;
+    volatile uint32_t WRP1BR;
+    volatile uint32_t RESERVED1[4];
+    volatile uint32_t PCROP2SR;
+    volatile uint32_t PCROP2ER;
+    volatile uint32_t WRP2AR;
+    volatile uint32_t WRP2BR;
+} FLASH_TypeDef;
+#else
 typedef struct {
     volatile uint32_t ACR;
     volatile uint32_t KEYR;
@@ -283,6 +495,7 @@ typedef struct {
     volatile uint32_t CR;
     volatile uint32_t OPTCR;
 } FLASH_TypeDef;
+#endif
 
 #if defined(MCFRAME_SOC_STM32G4)
 #define FLASH ((FLASH_TypeDef*)0x40022000UL)
@@ -308,7 +521,11 @@ constexpr uint32_t FLASH_CR_STRT = 1u << 16;
 constexpr uint32_t FLASH_CR_LOCK = 1u << 31;
 #endif
 
+#if defined(MCFRAME_SOC_STM32G4)
+#define RCC    ((RCC_TypeDef*)0x40021000UL)
+#else
 #define RCC    ((RCC_TypeDef*)0x40023800UL)
+#endif
 
 typedef struct {
     volatile uint32_t SR;

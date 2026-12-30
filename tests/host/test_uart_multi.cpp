@@ -82,6 +82,45 @@ int main() {
     check("USART3 DMA Tx route", embed::stm32::UartDriver3::kTxRequest == config::DmaRequest::Usart3Tx);
     check("USART3 DMA Rx route", embed::stm32::UartDriver3::kRxRequest == config::DmaRequest::Usart3Rx);
 
+    // Полная карта запросов RM0008 (таблица 78): глобальный id -> аппаратный канал.
+    struct Expected {
+        config::DmaRequest request;
+        uint8_t            hw_channel;
+    };
+    const Expected expected[] = {
+        { config::DmaRequest::Adc1,     1u },
+        { config::DmaRequest::Spi1Rx,   2u },
+        { config::DmaRequest::Spi1Tx,   3u },
+        { config::DmaRequest::Spi2Rx,   4u },
+        { config::DmaRequest::Spi2Tx,   5u },
+        { config::DmaRequest::Usart1Tx, 4u },
+        { config::DmaRequest::Usart1Rx, 5u },
+        { config::DmaRequest::Usart2Rx, 6u },
+        { config::DmaRequest::Usart2Tx, 7u },
+        { config::DmaRequest::Usart3Tx, 2u },
+        { config::DmaRequest::Usart3Rx, 3u },
+        { config::DmaRequest::I2c1Tx,   6u },
+        { config::DmaRequest::I2c1Rx,   7u },
+    };
+    bool mapping_ok = true;
+    for (const auto& e : expected) {
+        bool found = false;
+        for (const auto& m : config::mappings) {
+            if (m.request != e.request) continue;
+            found = true;
+            if (m.channel_count != 1u || m.channels[0] + 1u != e.hw_channel) {
+                mapping_ok = false;
+                std::printf("  [FAIL] %s maps to id %u, expected hw channel %u\n",
+                            config::request_name(e.request), m.channels[0], e.hw_channel);
+            }
+        }
+        if (!found) {
+            mapping_ok = false;
+            std::printf("  [FAIL] %s missing from DMA map\n", config::request_name(e.request));
+        }
+    }
+    check("все запросы DMA1 разложены по каналам RM0008", mapping_ok);
+
     std::memset(buf, 0, sizeof(buf));
     beginToken();
     check("USART3 setCompletion", u3.setCompletion(token()) == Status::Ok);

@@ -90,7 +90,12 @@ void set_flash_latency(uint32_t latency) noexcept {
 /// последовательность (включить HSE, дождаться HSERDY, поднять PLL,
 /// дождаться PLLRDY, переключить SW, выставить latency).
 void apply_performance() noexcept {
+    // SystemInit — штатный код запуска, но он заново пишет SCB->VTOR на
+    // 0x08000000. Прошивка из OTA-слота уже перенесла таблицу векторов, и
+    // после STOP/смены профиля её нельзя откатывать к началу flash.
+    const uint32_t vtor = SCB->VTOR;
     SystemInit();
+    SCB->VTOR = vtor;
     SystemCoreClockUpdate();
     g_sysclk_hz = SystemCoreClock;
     g_profile   = platform::PowerProfile::Performance;
@@ -156,7 +161,13 @@ bool select_rtc_clock(RtcClock clk) noexcept {
     const uint32_t wanted = (clk == RtcClock::Lse) ? RCC_BDCR_RTCSEL_LSE
                                                    : RCC_BDCR_RTCSEL_LSI;
 
-    if ((RCC->BDCR & RCC_BDCR_RTCSEL) == wanted) return true;   // уже выбран
+    if ((RCC->BDCR & RCC_BDCR_RTCSEL) == wanted) {
+        // Источник уже выбран, но RTCEN мог остаться снятым (например, после
+        // сброса/отключения RTC): init обязан включить RTC, иначе счётчик
+        // и будильник не работают.
+        RCC->BDCR |= RCC_BDCR_RTCEN;
+        return true;
+    }
     if ((RCC->BDCR & RCC_BDCR_RTCSEL) != 0u) return false;      // выбран другой
 
     if (clk == RtcClock::Lse) {
@@ -204,6 +215,36 @@ uint32_t rtc_counter() noexcept {
     const uint32_t h2 = RTC->CNTH;
     if (h1 != h2) return (h2 << 16) | RTC->CNTL;
     return (h1 << 16) | l;
+}
+
+/// Момент времени RTC с учётом фазы прескалера.
+struct RtcMoment {
+    uint32_t seconds;
+    uint32_t phase_ticks;   ///< тиков RTCCLK, прошедших с начала текущей секунды
+};
+
+/// Согласованно прочитать счётчик и делитель. CNTH/CNTL и DIVH/DIVL — разные
+/// регистры, поэтому проверяем, что за время чтения они не изменились, и
+/// повторяем при гонке на границе секунды.
+bool rtc_read_moment(RtcMoment& out) noexcept {
+    for (uint32_t i = 0u; i < kSpinLimit; ++i) {
+        const uint32_t h1  = RTC->CNTH;
+        const uint32_t dh1 = RTC->DIVH;
+        const uint32_t dl1 = RTC->DIVL;
+        const uint32_t l   = RTC->CNTL;
+        const uint32_t h2  = RTC->CNTH;
+        const uint32_t dh2 = RTC->DIVH;
+        const uint32_t dl2 = RTC->DIVL;
+        if (h1 != h2 || dh1 != dh2 || dl1 != dl2) continue;
+
+        uint32_t divider = ((dh1 & RTC_DIVH_RTC_DIV) << 16) | (dl1 & RTC_DIVL_RTC_DIV);
+        if (divider > g_rtc_prescaler) divider = g_rtc_prescaler;
+        out.seconds     = (h1 << 16) | l;
+        // Делитель считает вниз от PRL до 0: в начале секунды он равен PRL.
+        out.phase_ticks = g_rtc_prescaler - divider;
+        return true;
+    }
+    return false;
 }
 
 bool rtc_write_counter(uint32_t value) noexcept {
@@ -267,12 +308,13 @@ void nvic_disable(uint32_t irqn) noexcept {
 uint32_t systick_freeze() noexcept {
     const uint32_t ctrl = SysTick->CTRL;
     SysTick->CTRL = 0u;
-    SysTick->VAL  = 0u;
     return ctrl;
 }
 
 void systick_restore(uint32_t ctrl) noexcept {
-    SysTick->VAL  = 0u;
+    // Запись в VAL на Cortex-M сбрасывает счётчик в 0, а не загружает значение,
+    // поэтому остаток тика сохраняется: VAL не трогаем ни при остановке, ни
+    // при возобновлении.
     SysTick->CTRL = ctrl;
 }
 
@@ -375,7 +417,9 @@ Status init(const Config& cfg) noexcept {
             return Status::Unavailable;
         }
 
-        (void)rtc_write_counter(0u);
+        // Счётчик RTC — это настенное время, которое переживает сброс ядра
+        // в резервной области. Сбрасывать его при init нельзя: иначе каждая
+        // перезагрузка откатывала бы часы назад (а с ними и интервалы сна).
         g_rtc_ready = true;
     } else {
         g_rtc_ready = false;
@@ -417,8 +461,14 @@ uint32_t deep_sleep(uint32_t max_ms) noexcept {
     uint32_t seconds = static_cast<uint32_t>((want_ms + 999u) / 1000u);
     if (seconds == 0u) seconds = 1u;
 
-    const uint32_t before = rtc_counter();
-    if (!rtc_set_alarm(before + seconds)) {
+    RtcMoment before{};
+    if (!rtc_read_moment(before)) {
+        ++g_failures;
+        g_last_error = Status::Timeout;
+        return 0u;
+    }
+    const uint32_t before_counter = before.seconds;
+    if (!rtc_set_alarm(before_counter + seconds)) {
         ++g_failures;
         g_last_error = Status::HardwareError;
         return 0u;
@@ -429,9 +479,16 @@ uint32_t deep_sleep(uint32_t max_ms) noexcept {
     // иначе ISR между остановкой тика и выходом из STOP может вызвать PendSV
     // и переключить задачу посреди незавершённого сна.
     const Lock lock;
+    // Сначала снимаем старые флаги: ALRF мог остаться с прошлого будильника
+    // (резервная область переживает сброс ядра), а EXTI17 — от прошлого
+    // события. Включаем источник только после очистки, иначе прерывание
+    // сработает сразу и WFI не остановит ядро.
+    RTC->CRH &= ~RTC_CRH_ALRIE;
+    RTC->CRL &= ~RTC_CRL_ALRF;
+    EXTI->IMR &= ~(1u << kExtiRtcAlarmLine);
+    EXTI->PR   = (1u << kExtiRtcAlarmLine);
     RTC->CRH |= RTC_CRH_ALRIE;
     EXTI->IMR |= (1u << kExtiRtcAlarmLine);
-    EXTI->PR   = (1u << kExtiRtcAlarmLine);     // старый флаг не должен будить сразу
     nvic_enable(static_cast<uint32_t>(RTCAlarm_IRQn));
 
     // ── 3. Тик ОС на время сна останавливаем ──
@@ -469,13 +526,28 @@ uint32_t deep_sleep(uint32_t max_ms) noexcept {
     systick_restore(systick_ctrl);
 
     // ── 6. Измеренное время сна ──
-    const uint32_t after = rtc_counter();
-    const uint32_t seconds_slept = (after >= before) ? (after - before) : 0u;
-    const uint32_t slept_ms = seconds_slept * 1000u;
+    RtcMoment after{};
+    if (!rtc_read_moment(after)) {
+        ++g_failures;
+        g_last_error = Status::Timeout;
+        return 0u;
+    }
 
-    if (seconds_slept == 0u) {
-        // Проснулись не по будильнику (внешнее прерывание) или RTC не успел
-        // отсчитать секунду — честно сообщаем «спали неизвестно сколько».
+    // Сравниваем полное время RTC в тиках, включая фазу прескалера. Это
+    // убирает переоценку на 0..1 с: будильник срабатывает на границе секунды,
+    // а запрос мог начаться в середине секунды.
+    const uint64_t period = static_cast<uint64_t>(g_rtc_prescaler) + 1u;
+    const uint64_t before_total =
+        static_cast<uint64_t>(before.seconds) * period + before.phase_ticks;
+    const uint64_t after_total =
+        static_cast<uint64_t>(after.seconds) * period + after.phase_ticks;
+    const uint64_t elapsed_ticks =
+        (after_total >= before_total) ? (after_total - before_total) : 0u;
+    const uint32_t slept_ms = static_cast<uint32_t>((elapsed_ticks * 1000u) / period);
+
+    if (slept_ms == 0u) {
+        // Проснулись мгновенно (pending-прерывание) — честно сообщаем
+        // «спали неизвестно сколько».
         ++g_failures;
         g_last_error = Status::Timeout;
         return 0u;

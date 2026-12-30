@@ -1,6 +1,10 @@
 #include "stm32_periph.hpp"
+#include "boards/f103_generic/pins.hpp"
 
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 namespace embed::stm32 {
 Status exti_attach(GPIO_TypeDef*, uint8_t, hal::GpioEdge,
@@ -17,6 +21,12 @@ void check(const char* what, bool ok) {
     ++g_total;
     if (!ok) ++g_failed;
     (void)std::printf("  [%s] %s\n", ok ? "OK  " : "FAIL", what);
+}
+
+std::string readFile(const char* relative) {
+    std::ifstream f(std::string(MCFRAME_SOURCE_DIR) + "/" + relative);
+    return std::string(std::istreambuf_iterator<char>(f),
+                       std::istreambuf_iterator<char>());
 }
 }
 
@@ -38,6 +48,44 @@ int main() {
     led.toggle();
     check("GPIO toggle BRR", (GPIOA->BRR & (1u << 5)) != 0u);
     check("GPIO RCC", (RCC->APB2ENR & RCC_APB2ENR_IOPAEN) != 0u);
+
+    // I2C1 на PB6/PB7: AF open-drain (CNF=11, MODE=11 -> 0xF).
+    const board::Pin scl_pin = board::kPins.pin(board::Signal::I2cScl, 1u);
+    const board::Pin sda_pin = board::kPins.pin(board::Signal::I2cSda, 1u);
+    check("I2C1_SCL на PB6", scl_pin == board::Pin{board::Port::B, 6u});
+    check("I2C1_SDA на PB7", sda_pin == board::Pin{board::Port::B, 7u});
+    GpioPin scl{GPIOB, 6u};
+    GpioPin sda{GPIOB, 7u};
+    hal::GpioConfig af_od{};
+    af_od.mode = hal::GpioMode::Alternate;
+    af_od.open_drain = true;
+    check("I2C SCL AF_OD configure", scl.configure(af_od) == Status::Ok);
+    check("I2C SDA AF_OD configure", sda.configure(af_od) == Status::Ok);
+    check("PB6 AF_OD: MODE=11 CNF=11",
+          ((GPIOB->CRL >> 24u) & 0xFu) == 0xFu);
+    check("PB7 AF_OD: MODE=11 CNF=11",
+          ((GPIOB->CRL >> 28u) & 0xFu) == 0xFu);
+    hal::GpioConfig out_od{};
+    out_od.mode = hal::GpioMode::Output;
+    out_od.open_drain = true;
+    out_od.speed = hal::GpioSpeed::Low;
+    GpioPin od_out{GPIOB, 8u};
+    check("Output open-drain configure", od_out.configure(out_od) == Status::Ok);
+    check("PB8 output OD: MODE=10 CNF=01",
+          ((GPIOB->CRH >> 0u) & 0xFu) == 0x6u);
+
+    // BSP F103 обязан отдавать I2C1 и настраивать его пины.
+    const std::string bsp_h = readFile("src/boards/f103_generic/board.hpp");
+    const std::string bsp_cpp = readFile("src/boards/f103_generic/board.cpp");
+    check("board.hpp объявляет i2c()",
+          bsp_h.find("I2c&   i2c() noexcept;") != std::string::npos);
+    check("board.cpp отдаёт I2c::instance()",
+          bsp_cpp.find("I2c&   i2c() noexcept { return I2c::instance(); }") !=
+              std::string::npos);
+    check("board::init настраивает I2C1 пины",
+          bsp_cpp.find("board::Signal::I2cScl") != std::string::npos &&
+          bsp_cpp.find("board::Signal::I2cSda") != std::string::npos &&
+          bsp_cpp.find("cfg.open_drain = true") != std::string::npos);
 
     GpioPin sck{GPIOA, 5u};
     GpioPin miso{GPIOA, 6u};

@@ -22,10 +22,12 @@ g_pfnVectors:
     .word 0
     .word PendSV_Handler
     .word SysTick_Handler
-    .word PVD_IRQHandler
-    .rept 5
     .word Default_Handler
-    .endr
+    .word PVD_IRQHandler
+    .word Default_Handler
+    .word RTC_WKUP_IRQHandler
+    .word Default_Handler
+    .word Default_Handler
     .word EXTI0_IRQHandler
     .word EXTI1_IRQHandler
     .word EXTI2_IRQHandler
@@ -113,6 +115,8 @@ _fini:
 
 .weak PVD_IRQHandler
 .thumb_set PVD_IRQHandler, Default_Handler
+.weak RTC_WKUP_IRQHandler
+.thumb_set RTC_WKUP_IRQHandler, Default_Handler
 .weak EXTI0_IRQHandler
 .thumb_set EXTI0_IRQHandler, Default_Handler
 .weak EXTI1_IRQHandler

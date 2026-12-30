@@ -215,13 +215,20 @@ public:
     }
 
     // Проверка наличия устройства на шине. Ok означает «ответило».
-    Status probe(Address addr, Timeout /*timeout*/) noexcept {
+    // Завершение локальное: вызов синхронный, а после wait() незавершённая
+    // операция снимается до выхода с кадра стека.
+    Status probe(Address addr, Timeout timeout) noexcept {
         if (!addr.valid()) return Status::InvalidArg;
 
-        // Объект завершения обязан пережить вызов: драйвер хранит указатель;
-        // локальная переменная на стеке дала бы обращение к уничтоженному.
-        static async::completion local;
-        local.reset(async::WaitPolicy::Forever);
+        async::completion local;
+        if (timeout == WaitForever) {
+            local.reset(async::WaitPolicy::Forever);
+        } else {
+            const uint32_t timeout_ms =
+                (timeout > 0xFFFFFFFFull) ? 0xFFFFFFFFu
+                                          : static_cast<uint32_t>(timeout);
+            local.reset(async::WaitPolicy::Timeout, timeout_ms);
+        }
         // В режиме опроса обмен двигает опрос: иначе никто не выставит
         // завершение.
         if (strategy_ == async::Strategy::Polling) {
@@ -234,6 +241,7 @@ public:
         tx_       = nullptr; tx_len_ = 0u; tx_pos_ = 0u;
         rx_       = nullptr; rx_len_ = 0u; rx_pos_ = 0u;
 
+        local.begin();
         beginTransfer();
         (void)local.wait();
         // Таймаут — снимаем операцию, иначе следующий вызов получит Busy.

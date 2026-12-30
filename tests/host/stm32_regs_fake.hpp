@@ -213,11 +213,16 @@ public:
     bool fireAlarm() noexcept;
     /// Продвинуть счётчик (тест управляет временем сам).
     void advanceSeconds(uint32_t seconds) noexcept { counter_ += seconds; }
+    /// Задать фазу внутри секунды: значение, которое читается из RTC_DIV.
+    void setDivider(uint32_t divider) noexcept { divider_ = divider & 0xFFFFFu; }
 
     uint32_t counter() const noexcept { return counter_; }
     uint32_t alarm() const noexcept { return alarm_; }
+    uint32_t divider() const noexcept { return divider_; }
     bool     alarm_programmed() const noexcept { return alarm_programmed_; }
     bool     alarm_fired() const noexcept { return alarm_fired_; }
+    /// Имитировать задержавшийся ALRF (например, после сброса ядра в STOP).
+    void     raiseAlarmFlag() noexcept { alarm_fired_ = true; }
     bool     config_mode() const noexcept { return config_mode_; }
     uint32_t prescaler() const noexcept { return prescaler_; }
     bool     prescaler_set() const noexcept { return prescaler_set_; }
@@ -228,6 +233,7 @@ private:
     uint32_t counter_ = 0u;
     uint32_t alarm_ = 0u;
     uint32_t prescaler_ = 0u;
+    uint32_t divider_ = 0u;
     bool     prescaler_set_ = false;
     bool     alarm_programmed_ = false;
     bool     alarm_fired_ = false;
@@ -389,6 +395,9 @@ struct CoreModel {
     bool     systick_running_at_deep_wfi = false;
     /// Разрешено ли прерывание будильника RTC в NVIC в момент остановки.
     bool     alarm_irq_enabled_at_wfi = false;
+    /// Старые флаги ALRF/EXTI17 в момент входа в STOP (должны быть уже сняты).
+    bool     alarm_flag_at_deep_wfi = false;
+    bool     exti_pending_at_deep_wfi = false;
     /// Глубина критической секции в момент остановки (прерывание не должно исполниться).
     uint32_t critical_depth_at_deep_wfi = 0u;
 
@@ -397,6 +406,8 @@ struct CoreModel {
         stuck_in_stop = false;
         systick_running_at_deep_wfi = false;
         alarm_irq_enabled_at_wfi = false;
+        alarm_flag_at_deep_wfi = false;
+        exti_pending_at_deep_wfi = false;
         critical_depth_at_deep_wfi = 0u;
     }
 };
@@ -428,6 +439,8 @@ public:
 
     /// Линия замолчала (IDLE) — конец пачки.
     void leaveIdle() noexcept;
+    /// Было ли чтение DR, пока активен DMA-RX (драйвер не должен этого делать).
+    bool drReadWhileDmaActive() const noexcept { return dr_read_while_dma_; }
 
     /// Один шаг передатчика: DR -> сдвиговый регистр -> линия.
     void tick() noexcept;
@@ -474,6 +487,7 @@ private:
     bool    hold_valid_  = false;
     bool    shift_valid_ = false;
     bool    overflow_    = false;   // для диагностики тестов
+    bool    dr_read_while_dma_ = false;
 };
 
 class I2cModel {
@@ -609,15 +623,18 @@ void fakeResetKeepBackup() noexcept;
 #undef I2C1
 #undef RCC
 #undef GPIOA
+#undef GPIOB
 #undef SPI1
 #undef TIM2
 
 // Phase 3: модели GPIO/SPI/TIM — только раскладка конфигурационных регистров.
 static ::GPIO_TypeDef g_gpio_a{};
+static ::GPIO_TypeDef g_gpio_b{};
 static ::SPI_TypeDef  g_spi1{};
 static ::TIM_TypeDef  g_tim2{};
 
 #define GPIOA (&::g_gpio_a)
+#define GPIOB (&::g_gpio_b)
 #define SPI1  (&::g_spi1)
 #define TIM2  (&::g_tim2)
 #undef NVIC

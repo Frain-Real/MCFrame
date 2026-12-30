@@ -68,6 +68,8 @@ void fakeWfi() noexcept {
     g_core.systick_running_at_deep_wfi = g_systick.running();
     g_core.alarm_irq_enabled_at_wfi =
         g_nvic.enabled(static_cast<uint32_t>(RTCAlarm_IRQn));
+    g_core.alarm_flag_at_deep_wfi = g_rtc.alarm_fired();
+    g_core.exti_pending_at_deep_wfi = g_exti.pending(17u);
     g_core.critical_depth_at_deep_wfi = embed::mock_platform::critical_depth();
 
     // STOP: выход только по вооружённому источнику (RTC -> EXTI17); без него ядро «остаётся» в STOP.
@@ -241,6 +243,7 @@ void RtcModel::reset() noexcept {
     counter_ = 0u;
     alarm_ = 0u;
     prescaler_ = 0u;
+    divider_ = 0u;
     prescaler_set_ = false;
     alarm_programmed_ = false;
     alarm_fired_ = false;
@@ -263,6 +266,8 @@ uint32_t RtcModel::onRegRead(uint8_t index) noexcept {
         case kAlrl: return alarm_ & 0xFFFFu;
         case kPrlh: return (prescaler_ >> 16) & 0xFFFFu;
         case kPrll: return prescaler_ & 0xFFFFu;
+        case kDivh:  return (divider_ >> 16) & 0xFu;
+        case kDivl:  return divider_ & 0xFFFFu;
         default:    return val_[index];
     }
 }
@@ -314,6 +319,8 @@ bool RtcModel::fireAlarm() noexcept {
     if (!alarm_programmed_) return false;
     // Будильник срабатывает при достижении счётчиком запрограммированного значения.
     if (counter_ < alarm_) counter_ = alarm_;
+    // Будильник срабатывает на границе секунды: делитель перезагружен.
+    divider_ = prescaler_;
     alarm_fired_ = true;
     return true;
 }
@@ -350,6 +357,7 @@ void UsartModel::reset() noexcept {
     tx_hold_ = tx_shift_ = 0u;
     hold_valid_ = shift_valid_ = false;
     overflow_ = false;
+    dr_read_while_dma_ = false;
     auto_tick = false;
 }
 
@@ -361,6 +369,7 @@ uint32_t UsartModel::onRegRead(uint8_t index) noexcept {
         return v;
     }
     if (index == kDr) {
+        if ((val_[kCr3] & USART_CR3_DMAR) != 0u) dr_read_while_dma_ = true;
         const uint32_t v = val_[kDr] & 0xFFu;
         // Чтение DR снимает RXNE, IDLE и ошибки приёма.
         sr_ &= ~static_cast<uint32_t>(USART_SR_RXNE | USART_SR_IDLE |

@@ -70,6 +70,8 @@ target_include_directories(mc_tests_stm32periph PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/host
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/stm32)
 target_compile_definitions(mc_tests_stm32periph PRIVATE
+    MCFRAME_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_definitions(mc_tests_stm32periph PRIVATE
     MCFRAME_STM32_REGS_FAKE=1
     STM32F10X_MD=1)
 
@@ -188,6 +190,34 @@ target_include_directories(mc_tests_stm32m4_power PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/stm32f4g4)
 target_compile_definitions(mc_tests_stm32m4_power PRIVATE
     MCFRAME_STM32M4_REGS_FAKE=1)
+
+# G4: RTCv3/TAMP, PWR CR1/CR2 и RCC PLLCFGR по раскладке G4.
+add_executable(mc_tests_stm32m4_power_g4
+    host/test_stm32m4_power_g4.cpp
+    ../src/platforms/stm32f4g4/rtc_m4.cpp
+    ../src/platforms/stm32f4g4/power_m4.cpp)
+target_link_libraries(mc_tests_stm32m4_power_g4 PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_stm32m4_power_g4 PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/host
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/stm32f4g4)
+target_compile_definitions(mc_tests_stm32m4_power_g4 PRIVATE
+    MCFRAME_STM32M4_REGS_FAKE=1
+    MCFRAME_SOC_STM32G4=1)
+
+# Проверка реальных (не fake) смещений регистров stm32m4_min.h.
+add_executable(mc_tests_stm32m4_regs host/test_stm32m4_regs.cpp)
+target_link_libraries(mc_tests_stm32m4_regs PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_stm32m4_regs PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/stm32f4g4)
+add_executable(mc_tests_stm32m4_g4_regs host/test_stm32m4_regs.cpp)
+target_link_libraries(mc_tests_stm32m4_g4_regs PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_stm32m4_g4_regs PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/stm32f4g4)
+target_compile_definitions(mc_tests_stm32m4_g4_regs PRIVATE
+    MCFRAME_SOC_STM32G4=1)
 
 # ─────────── Сторожевой таймер: слежение за участниками и посмертная запись ───────────
 #
@@ -352,6 +382,18 @@ target_include_directories(mc_tests_boot PRIVATE
 
     add_test(NAME stm32m4_power COMMAND mc_tests_stm32m4_power)
     set_tests_properties(stm32m4_power PROPERTIES
+        FAIL_REGULAR_EXPRESSION "FAIL")
+
+    add_test(NAME stm32m4_power_g4 COMMAND mc_tests_stm32m4_power_g4)
+    set_tests_properties(stm32m4_power_g4 PROPERTIES
+        FAIL_REGULAR_EXPRESSION "FAIL")
+
+    add_test(NAME stm32m4_regs COMMAND mc_tests_stm32m4_regs)
+    set_tests_properties(stm32m4_regs PROPERTIES
+        FAIL_REGULAR_EXPRESSION "FAIL")
+
+    add_test(NAME stm32m4_g4_regs COMMAND mc_tests_stm32m4_g4_regs)
+    set_tests_properties(stm32m4_g4_regs PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL")
 
     add_test(NAME watchdog COMMAND mc_tests_watchdog)

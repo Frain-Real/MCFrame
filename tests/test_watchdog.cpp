@@ -62,6 +62,10 @@ constexpr uint32_t kLinkTimeout   = 1000u;
 constexpr uint32_t kSlowTimeout   = 5000u;
 constexpr uint32_t kCheckPeriod   = 100u;
 constexpr uint32_t kSleepSafety   = kCheckPeriod + 1000u;   // период + гранулярность RTC
+constexpr uint16_t kNoteBase      = Config{}.note_base;
+static_assert(kNoteBase == 1u, "watchdog notes must not start at RTC magic (BKP0)");
+static_assert(kNoteBase + embed::watchdog::kNoteCount <= 5u,
+              "watchdog notes must not overlap OTA notes (base 5)");
 
 /// Прогон времени: тик ОС + продвижение модели «железа» на тот же шаг.
 void run_ms(uint32_t ms, bool check_all = true, bool check_sensor = true,
@@ -84,11 +88,12 @@ void test_init() {
     m.reset();
 
     // Прошлая загрузка: сторож сбросил устройство, отметку успели записать.
-    m.notes[embed::watchdog::kNoteIdxMagic]  = embed::watchdog::kNoteMagic;
-    m.notes[embed::watchdog::kNoteIdxBoot]   = 7u;
-    m.notes[embed::watchdog::kNoteIdxFault]  = 2u;      // участник с индексом 1
-    m.notes[embed::watchdog::kNoteIdxLate]   = 250u;    // опоздал на 250 мс
-    m.notes[embed::watchdog::kNoteIdxFBoot]  = 7u;      // случилось в 7-й загрузке
+    m.notes[0] = 0x4D43u;                                // метка RTC в BKP0
+    m.notes[kNoteBase + embed::watchdog::kNoteIdxMagic] = embed::watchdog::kNoteMagicFault;
+    m.notes[kNoteBase + embed::watchdog::kNoteIdxBoot]  = 7u;
+    m.notes[kNoteBase + embed::watchdog::kNoteIdxFault] = 2u;   // участник с индексом 1
+    m.notes[kNoteBase + embed::watchdog::kNoteIdxLate]  = 250u; // опоздал на 250 мс
+    m.notes[5] = 0x1234u;                                // соседний регистр OTA
 
     m.reset_cause_flags = static_cast<uint32_t>(embed::platform::ResetCause::IndependentWatchdog);
 
@@ -117,6 +122,13 @@ void test_init() {
     check("причина = независимый сторожевой таймер",
           (W().reset_cause() &
            static_cast<uint32_t>(embed::platform::ResetCause::IndependentWatchdog)) != 0u);
+    check_eq<unsigned long long>("метка RTC в BKP0 не затёрта",
+          m.notes[0], 0x4D43ull);
+    check_eq<unsigned long long>("регистр-метка сторожа переехал на base 1",
+          m.notes[kNoteBase + embed::watchdog::kNoteIdxMagic],
+          static_cast<unsigned long long>(embed::watchdog::kNoteMagic));
+    check_eq<unsigned long long>("регистр OTA не затёрт",
+          m.notes[5], 0x1234ull);
 
     const Fault f = W().last_fault();
     check("посмертная отметка распознана", f.valid);
@@ -124,18 +136,21 @@ void test_init() {
     check_eq<unsigned long long>("опоздание из отметки", f.late_ms, 250ull);
     check_eq<unsigned long long>("счётчик загрузок увеличен", f.boot_count, 8ull);
 
-    // Отметка из позапрошлой загрузки не объясняет текущий запуск.
-    m.notes[embed::watchdog::kNoteIdxFBoot] = 3u;
-    // Причина сброса из RCC_CSR ещё известна, но участника приписать нельзя.
-    const Fault stale = W().last_fault();
-    check("устаревшая отметка не приписывается этой загрузке",
-          stale.participant == embed::watchdog::kNoParticipant);
-    m.notes[embed::watchdog::kNoteIdxFBoot] = 7u;
-    check("свежая отметка снова видна", W().last_fault().participant == 1u);
+    // Флаг прошлой просрочки считается один раз при init: подмена регистров
+    // из работающей загрузки не превращает старую отметку в свежую.
+    m.notes[kNoteBase + embed::watchdog::kNoteIdxMagic] = embed::watchdog::kNoteMagic;
+    m.notes[kNoteBase + embed::watchdog::kNoteIdxFault] = 2u;
+    check("флаг берётся из состояния на момент init", W().last_fault().participant == 1u);
+    m.notes[kNoteBase + embed::watchdog::kNoteIdxMagic] = embed::watchdog::kNoteMagicFault;
 
     check("clear_fault() == Ok", W().clear_fault() == Status::Ok);
     check_eq<unsigned long long>("отметка стёрта в регистрах",
-          m.notes[embed::watchdog::kNoteIdxFault], 0ull);
+          m.notes[kNoteBase + embed::watchdog::kNoteIdxFault], 0ull);
+    check_eq<unsigned long long>("регистр-метка снова без флага",
+          m.notes[kNoteBase + embed::watchdog::kNoteIdxMagic],
+          static_cast<unsigned long long>(embed::watchdog::kNoteMagic));
+    check_eq<unsigned long long>("метка RTC пережила clear_fault",
+          m.notes[0], 0x4D43ull);
     check("после clear_fault() участник неизвестен",
           W().last_fault().participant == embed::watchdog::kNoParticipant);
 
@@ -315,10 +330,12 @@ void test_miss_by_timeout() {
 
     // Посмертная отметка: кто и насколько опоздал.
     check_eq<unsigned long long>("в отметке — индекс провинившегося",
-          m.notes[embed::watchdog::kNoteIdxFault], 1ull);      // sensor = индекс 0 → +1
-    check("в отметке есть опоздание", m.notes[embed::watchdog::kNoteIdxLate] > 0u);
-    check_eq<unsigned long long>("отметка помечена текущей загрузкой",
-          m.notes[embed::watchdog::kNoteIdxFBoot], W().last_fault().boot_count);
+          m.notes[kNoteBase + embed::watchdog::kNoteIdxFault], 1ull);  // sensor = индекс 0 → +1
+    check("в отметке есть опоздание",
+          m.notes[kNoteBase + embed::watchdog::kNoteIdxLate] > 0u);
+    check_eq<unsigned long long>("отметка помечена флагом в регистре-метке",
+          m.notes[kNoteBase + embed::watchdog::kNoteIdxMagic],
+          static_cast<unsigned long long>(embed::watchdog::kNoteMagicFault));
 
     // Главное: кормление прекратилось — дальше железо сбросит устройство.
     const uint32_t kicks_at_miss = m.kick_calls;
@@ -360,7 +377,7 @@ void test_miss_by_fail() {
 
     check("отказ участника обнаружен", wstats().misses > before.misses);
     check_eq<unsigned long long>("в отметке — отказавший участник",
-          m.notes[embed::watchdog::kNoteIdxFault], 2ull);      // link = индекс 1 → +1
+          m.notes[kNoteBase + embed::watchdog::kNoteIdxFault], 2ull);  // link = индекс 1 → +1
     check_eq<unsigned long long>("отказавший участник назван", g_link.failed(), 1ull);
 
     run_ms(m.timeout_ms + kCheckPeriod);

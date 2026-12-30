@@ -9,6 +9,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 using namespace embed;
 using namespace embed::stm32;
@@ -370,6 +373,92 @@ void test_uart_rx_full_buffer() {
     finishTest();
 }
 
+/// Байт уже лежит в DR и линия простаивает (RXNE+IDLE) к началу read():
+/// clearIdleFlag() не имеет права съесть его.
+void test_uart_rx_pending_idle(async::Strategy strat, const char* title) {
+    (void)std::printf("uart RX pending byte + IDLE [%s]:\n", title);
+    resetAll();
+
+    UartDriver1::Config cfg{};
+    cfg.baudRate = 115200u;
+    cfg.strategy = strat;
+    (void)uart().configure(cfg);
+
+    uint8_t buf[8]{};
+    async::completion& t = newToken();
+    (void)uart().setCompletion(t);
+
+    g_usart1.feed("AB", 2u);
+    g_usart1.leaveIdle();
+    check("startRead() с RXNE+IDLE == Ok",
+          uart().startRead(buf, sizeof buf) == Status::Ok);
+    check("операция завершилась", run(t, uartStep));
+    check("статус Ok", t.status() == Status::Ok);
+    check_eq<Size>("прочитано 2 байта", t.transferred(), 2u);
+    check("байты не потеряны", std::memcmp(buf, "AB", 2u) == 0);
+    finishTest();
+}
+
+/// IDLE до первого байта при DMA-приёме: не должен ни завершать чтение,
+/// ни оставлять IDLE/IDLEIE залипшими (иначе шторм прерываний).
+void test_uart_rx_dma_stale_idle() {
+    (void)std::puts("uart RX DMA: IDLE без данных не завершает чтение:");
+
+    resetAll();
+    UartDriver1::Config cfg{};
+    cfg.baudRate = 115200u;
+    cfg.strategy = async::Strategy::Dma;
+    (void)uart().configure(cfg);
+
+    uint8_t buf[8]{};
+    async::completion& t = newToken();
+    (void)uart().setCompletion(t);
+    check("startRead() == Ok", uart().startRead(buf, sizeof buf) == Status::Ok);
+
+    g_usart1.leaveIdle();
+    uartStep();
+    check("IDLE без данных не завершил чтение", !t.done());
+    check("IDLE снят", (g_usart1.regs.SR & USART_SR_IDLE) == 0u);
+    check("IDLEIE остался для конца следующей пачки",
+          (g_usart1.regs.CR1 & USART_CR1_IDLEIE) != 0u);
+    check("DMA-канал перезапущен", fakeDmaBusy(kUsart1RxDma));
+
+    g_usart1.feed("CD", 2u);
+    g_usart1.leaveIdle();
+    check("операция завершилась после данных", run(t, uartStep));
+    check("статус Ok", t.status() == Status::Ok);
+    check_eq<Size>("прочитано 2 байта", t.transferred(), 2u);
+    check("данные верные", std::memcmp(buf, "CD", 2u) == 0);
+    finishTest();
+}
+
+/// Ошибка приёма при активном DMA: ветка ошибок не должна читать DR, пока
+/// канал ещё владеет приёмником.
+void test_uart_rx_dma_error_does_not_steal_dr() {
+    (void)std::puts("uart RX DMA: ошибка не читает DR при активном канале:");
+
+    resetAll();
+    UartDriver1::Config cfg{};
+    cfg.baudRate = 115200u;
+    cfg.strategy = async::Strategy::Dma;
+    (void)uart().configure(cfg);
+
+    uint8_t buf[4]{};
+    async::completion& t = newToken();
+    (void)uart().setCompletion(t);
+    check("startRead() == Ok", uart().startRead(buf, sizeof buf) == Status::Ok);
+    g_usart1.feed("XY", 2u);
+    g_usart1.injectRxError(USART_SR_ORE);
+    uart().onIrq();
+    check("ошибка завершила операцию", t.done());
+    check("статус HardwareError", t.status() == Status::HardwareError);
+    check("DR не читался при активном DMA", !g_usart1.drReadWhileDmaActive());
+    check("DMA-канал освобождён", !fakeDmaBusy(kUsart1RxDma));
+    check("DMAR снят",
+          (g_usart1.regs.CR3 & static_cast<uint32_t>(USART_CR3_DMAR)) == 0u);
+    finishTest();
+}
+
 /// Ошибка приёма не должна «проглатываться».
 void test_uart_rx_error() {
     (void)std::puts("uart RX: ошибка приёма -> HardwareError:");
@@ -635,10 +724,44 @@ void test_i2c_probe_and_limits() {
     (void)i2c().configure(i2cConfig(async::Strategy::Polling));
     check("устройство на шине", g_i2c1.registerDevice(kDevAddr));
 
+    check("probe() невалидного адреса 0 -> InvalidArg",
+          i2c().probe(I2cAddress{0u}, 10u) == Status::InvalidArg);
+    check("probe() невалидного адреса 0x78 -> InvalidArg",
+          i2c().probe(I2cAddress{0x78u}, 10u) == Status::InvalidArg);
     check("probe() существующего устройства == Ok",
           i2c().probe(I2cAddress{kDevAddr}, 10u) == Status::Ok);
     check("probe() отсутствующего -> NotFound",
           i2c().probe(I2cAddress{0x33u}, 10u) == Status::NotFound);
+
+    // В Async никто не продвигает прерывания, поэтому probe обязан сам
+    // завершиться по таймауту и освободить драйвер.
+    resetAll();
+    (void)i2c().configure(i2cConfig(async::Strategy::Async));
+    check("устройство на шине (Async)", g_i2c1.registerDevice(kDevAddr));
+    check("probe() без продвижения шины -> Timeout",
+          i2c().probe(I2cAddress{kDevAddr}, 5u) == Status::Timeout);
+    check("после таймаута драйвер свободен", !i2c().busy());
+
+    // Статическая проверка: probe не должен делить одно статическое
+    // завершение между вызовами и обязан использовать переданный таймаут.
+    const std::string self = __FILE__;
+    const std::size_t slash = self.find_last_of('/');
+    const std::string root =
+        (slash == std::string::npos) ? std::string("../..")
+                                      : self.substr(0, slash) + "/../..";
+    std::ifstream in(root + "/src/platforms/stm32/i2c_stm32.hpp");
+    std::string src((std::istreambuf_iterator<char>(in)),
+                    std::istreambuf_iterator<char>());
+    check("probe() не использует static completion",
+          src.find("static async::completion") == std::string::npos);
+    check("probe() использует WaitPolicy::Timeout",
+          src.find("WaitPolicy::Timeout") != std::string::npos);
+    check("probe() не игнорирует параметр timeout",
+          src.find("Timeout /*timeout*/") == std::string::npos);
+
+    resetAll();
+    (void)i2c().configure(i2cConfig(async::Strategy::Polling));
+    (void)g_i2c1.registerDevice(kDevAddr);
 
     async::completion& t = newToken(50u);
     (void)i2c().setCompletion(t);
@@ -907,6 +1030,11 @@ int main() {
     test_uart_rx(async::Strategy::Polling, "Polling");
     test_uart_rx(async::Strategy::Async,   "Async");
     test_uart_rx(async::Strategy::Dma,     "Dma");
+    test_uart_rx_pending_idle(async::Strategy::Polling, "Polling");
+    test_uart_rx_pending_idle(async::Strategy::Async,   "Async");
+    test_uart_rx_pending_idle(async::Strategy::Dma,     "Dma");
+    test_uart_rx_dma_stale_idle();
+    test_uart_rx_dma_error_does_not_steal_dr();
     test_uart_rx_full_buffer();
     test_uart_rx_error();
     test_uart_tx_dma_error();

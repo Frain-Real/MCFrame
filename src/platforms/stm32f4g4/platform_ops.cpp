@@ -9,6 +9,8 @@
 #include "../../os/config/time_config.hpp"
 #include "../../os/core/task/sheduler.hpp"
 #include "../../arch/armv7m/arch.hpp"
+#include "../../arch/armv7m/frame.hpp"
+#include "../../os/fault/fault.hpp"
 
 #include "stm32m4_min.h"
 
@@ -109,7 +111,15 @@ void platform_timer_stop() noexcept {
 
 void platform_idle() noexcept { __WFI(); }
 void platform_reset() noexcept { NVIC_SystemReset(); }
-void platform_fault_enable() noexcept { arch::armv7m::fpu_enable(); }
+void platform_fault_enable() noexcept {
+    arch::armv7m::fpu_enable();
+    // Без этих битов MemManage/BusFault/UsageFault уходят в HardFault.
+    SCB->SHCSR |= SCB_SHCSR_MEMFAULTENA_Msk |
+                  SCB_SHCSR_BUSFAULTENA_Msk |
+                  SCB_SHCSR_USGFAULTENA_Msk;
+    __DSB();
+    __ISB();
+}
 void platform_adc_bind(void (*)() noexcept) noexcept {}
 void platform_i2c_bind(void (*)() noexcept, void (*)() noexcept) noexcept {}
 void platform_log(const char*) noexcept {}
@@ -303,6 +313,65 @@ const Ops& ops() noexcept { return kOps; }
 bool validate() noexcept { return true; }
 
 } // namespace embed::platform
+
+// ───────────────────────────── Fault-обработчики ────────────────────────────
+// Определения живут в platform_ops.o: startup содержит слабые алиасы
+// HardFault_Handler и др. на Default_Handler, а platform_ops.o линкуется
+// всегда (нужен ops()), поэтому сильные обработчики перекроют слабые.
+extern "C" __attribute__((used)) void fault_c(uint32_t* frame,
+                                              uint32_t exc_return,
+                                              uint32_t kind) {
+    const embed::arch::armv7m::ExceptionFrame ff =
+        embed::arch::armv7m::decode_exception_frame(frame, exc_return);
+
+    embed::fault::Info info{};
+    info.kind = static_cast<embed::fault::Kind>(kind + 1u);
+    info.pc   = ff.pc;
+    info.lr   = ff.lr;
+    info.cfsr = SCB->CFSR;
+
+#if !defined(MCFRAME_FAULT_REPORT) || (MCFRAME_FAULT_REPORT)
+    info.psr   = ff.psr;
+    info.r0    = ff.r0;
+    info.r1    = ff.r1;
+    info.r2    = ff.r2;
+    info.r3    = ff.r3;
+    info.r12   = ff.r12;
+    info.sp    = ff.sp;
+    info.hfsr  = SCB->HFSR;
+    info.mmfar = SCB->MMFAR;
+    info.bfar  = SCB->BFAR;
+#endif
+
+    embed::fault::capture(info);
+    embed::fault::report();
+
+    const embed::platform::Ops& ops = embed::platform::ops();
+    if (ops.reset != nullptr) ops.reset();
+    for (;;) {
+        __asm volatile("" ::: "memory");
+    }
+}
+
+#define MCFRAME_FAULT_WRAPPER(name, kind_value)                                \
+    extern "C" void name(void) __attribute__((naked, used));                   \
+    extern "C" void name(void) {                                               \
+        __asm volatile(                                                        \
+            "tst lr, #4          \n"                                          \
+            "ite eq              \n"                                          \
+            "mrseq r0, msp       \n"                                          \
+            "mrsne r0, psp       \n"                                          \
+            "mov r1, lr          \n"                                          \
+            "movs r2, #" #kind_value " \n"                                    \
+            "b fault_c           \n");                                        \
+    }
+
+MCFRAME_FAULT_WRAPPER(HardFault_Handler, 0)
+MCFRAME_FAULT_WRAPPER(MemManage_Handler, 1)
+MCFRAME_FAULT_WRAPPER(BusFault_Handler, 2)
+MCFRAME_FAULT_WRAPPER(UsageFault_Handler, 3)
+
+#undef MCFRAME_FAULT_WRAPPER
 
 extern "C" void SysTick_Handler(void) {
     embed::config::OsTimer::TickIsr();

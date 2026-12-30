@@ -656,17 +656,20 @@ private:
     Status write_g4(uint8_t address, const uint8_t* data, Size len,
                     Timeout timeout) noexcept {
         I2C_TypeDef* i = I2cTraits<Instance>::reg();
-        if (!wait_busy_clear(i, timeout)) return Status::Busy;
+        const Status busy = wait_busy_clear(i, timeout);
+        if (busy != Status::Ok) return busy;
         i->CR2 = (static_cast<uint32_t>(address) << 1u) |
                  ((static_cast<uint32_t>(len) & 0xFFu) << 16u) |
                  I2C_CR2_START | I2C_CR2_AUTOEND;
 
         const uint64_t deadline = deadline_for(timeout);
         for (Size k = 0u; k < len; ++k) {
-            if (!wait_flag(i->ISR, I2C_ISR_TXIS, deadline)) return fail_g4(i);
+            const G4Wait wait = wait_flag(i, I2C_ISR_TXIS, deadline);
+            if (wait != G4Wait::Ok) return fail_g4(i, wait);
             i->TXDR = data[k];
         }
-        if (!wait_flag(i->ISR, I2C_ISR_TC, deadline)) return fail_g4(i);
+        const G4Wait done = wait_flag(i, I2C_ISR_TC, deadline);
+        if (done != G4Wait::Ok) return fail_g4(i, done);
         i->ICR = I2C_ICR_STOPCF;
         return Status::Ok;
     }
@@ -674,47 +677,62 @@ private:
     Status read_g4(uint8_t address, uint8_t* data, Size len, Size& bytes_read,
                    Timeout timeout) noexcept {
         I2C_TypeDef* i = I2cTraits<Instance>::reg();
-        if (!wait_busy_clear(i, timeout)) return Status::Busy;
+        const Status busy = wait_busy_clear(i, timeout);
+        if (busy != Status::Ok) return busy;
         i->CR2 = (static_cast<uint32_t>(address) << 1u) | I2C_CR2_RD_WRN |
                  ((static_cast<uint32_t>(len) & 0xFFu) << 16u) |
                  I2C_CR2_START | I2C_CR2_AUTOEND;
 
         const uint64_t deadline = deadline_for(timeout);
         for (Size k = 0u; k < len; ++k) {
-            if (!wait_flag(i->ISR, I2C_ISR_RXNE, deadline)) return fail_g4(i);
+            const G4Wait wait = wait_flag(i, I2C_ISR_RXNE, deadline);
+            if (wait != G4Wait::Ok) return fail_g4(i, wait);
             data[k] = static_cast<uint8_t>(i->RXDR);
             ++bytes_read;
         }
-        if (!wait_flag(i->ISR, I2C_ISR_STOPF, deadline)) return fail_g4(i);
+        const G4Wait done = wait_flag(i, I2C_ISR_STOPF, deadline);
+        if (done != G4Wait::Ok) return fail_g4(i, done);
         i->ICR = I2C_ICR_STOPCF;
         return Status::Ok;
     }
 
-    static bool wait_busy_clear(I2C_TypeDef* i, Timeout timeout) noexcept {
+    enum class G4Wait { Ok, NotFound, Timeout };
+
+    static Status wait_busy_clear(I2C_TypeDef* i, Timeout timeout) noexcept {
         const uint64_t deadline = deadline_for(timeout);
         uint32_t spin = 0u;
-        while ((i->ISR & I2C_ISR_BUSY) != 0u) {
-            if (wait_expired(deadline, spin)) return false;
+        for (;;) {
+            const uint32_t isr = i->ISR;
+            if ((isr & I2C_ISR_NACKF) != 0u) {
+                i->ICR = I2C_ICR_NACKCF | I2C_ICR_STOPCF;
+                return Status::NotFound;
+            }
+            if ((isr & I2C_ISR_BUSY) == 0u) return Status::Ok;
+            if (wait_expired(deadline, spin)) return Status::Timeout;
         }
-        return true;
     }
 
-    static bool wait_flag(volatile uint32_t& reg, uint32_t mask,
-                          uint64_t deadline) noexcept {
+    /// Ждать флаг, но NACK проверять раньше маски: при AUTOEND NACKF и STOPF
+    /// выставляются одновременно, и ожидание должно вернуться NotFound сразу,
+    /// а не по таймауту или как успешный STOP.
+    static G4Wait wait_flag(I2C_TypeDef* i, uint32_t mask,
+                            uint64_t deadline) noexcept {
         uint32_t spin = 0u;
-        while ((reg & mask) == 0u) {
-            if (wait_expired(deadline, spin)) return false;
+        for (;;) {
+            const uint32_t isr = i->ISR;
+            if ((isr & I2C_ISR_NACKF) != 0u) return G4Wait::NotFound;
+            if ((isr & mask) != 0u) return G4Wait::Ok;
+            if (wait_expired(deadline, spin)) return G4Wait::Timeout;
         }
-        return true;
     }
 
-    static Status fail_g4(I2C_TypeDef* i) noexcept {
+    static Status fail_g4(I2C_TypeDef* i, G4Wait wait) noexcept {
         const uint32_t isr = i->ISR;
-        i->CR2 |= I2C_CR2_STOP;
-        if ((isr & I2C_ISR_NACKF) != 0u) {
-            i->ICR = I2C_ICR_NACKCF;
+        if (wait == G4Wait::NotFound || (isr & I2C_ISR_NACKF) != 0u) {
+            i->ICR = I2C_ICR_NACKCF | I2C_ICR_STOPCF;
             return Status::NotFound;
         }
+        i->CR2 |= I2C_CR2_STOP;
         return Status::Timeout;
     }
 #else

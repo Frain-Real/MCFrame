@@ -81,6 +81,7 @@ namespace board {
 Uart&  uart1() noexcept { return Uart::instance(); }
 Uart2& uart2() noexcept { return Uart2::instance(); }
 Uart3& uart3() noexcept { return Uart3::instance(); }
+I2c&   i2c() noexcept { return I2c::instance(); }
 Nvs&   nvs() noexcept { return g_nvs; }
 Console& console() noexcept { return g_console; }
 Gpio& led() noexcept { return g_led; }
@@ -107,6 +108,19 @@ void init() noexcept {
         uart_pins(board::Signal::UartTx, i, embed::hal::GpioMode::Alternate);
         uart_pins(board::Signal::UartRx, i, embed::hal::GpioMode::Input);
     }
+    // I2C1: SCL/SDA — alternate function open-drain (AF_OD). Драйвер I2C
+    // пины не трогает, поэтому без этого I2C1 из коробки не работает.
+    auto i2c_pin = [](board::Signal sig) {
+        const board::Pin pin = board::kPins.pin(sig, 1u);
+        if (!pin.valid()) return;
+        embed::stm32::GpioPin gpio{pin};
+        embed::hal::GpioConfig cfg{};
+        cfg.mode = embed::hal::GpioMode::Alternate;
+        cfg.open_drain = true;
+        (void)gpio.configure(cfg);
+    };
+    i2c_pin(board::Signal::I2cScl);
+    i2c_pin(board::Signal::I2cSda);
 
 #if MCFRAME_NVS_SIZE > 0
     if (g_nvs_store.init({&g_nvs_flash, MCFRAME_NVS_SIZE / 2u}) == embed::Status::Ok) {

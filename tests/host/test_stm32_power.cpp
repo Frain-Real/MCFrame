@@ -20,6 +20,7 @@ extern "C" void SystemInit(void) {
     g_rcc.regs.CR   |= RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON;
     g_rcc.regs.CFGR  = RCC_CFGR_SW_PLL | RCC_CFGR_PLLMULL9 | RCC_CFGR_PLLSRC;
     g_flash.regs.ACR = FLASH_ACR_LATENCY_2;   // 72 МГц требуют 2 wait states
+    g_scb.regs.VTOR  = 0x08000000u;           // как system_stm32f10x.c
     SystemCoreClockUpdate();
 }
 
@@ -107,6 +108,9 @@ void test_rtc_init() {
     cfg.deep_sleep_enabled = true;
     cfg.rtc_clock          = stm32::power::RtcClock::Lsi;
 
+    // Настенное время в RTC переживает сброс ядра: init обязан его сохранить.
+    g_rtc.advanceSeconds(123u);
+
     check("init с глубоким сном == Ok", stm32::power::init(cfg) == Status::Ok);
     check("доступ к резервной области разрешён (DBP)",
           (g_pwr.cr() & PWR_CR_DBP) != 0u);
@@ -116,7 +120,8 @@ void test_rtc_init() {
     check("LSI запущен", g_rcc.lsi_enabled());
     check("прескалер записан (секундный счёт)",
           g_rtc.prescaler_set() && g_rtc.prescaler() == 40000u - 1u);
-    check_eq<unsigned long long>("счётчик обнулён", g_rtc.counter(), 0ull);
+    check_eq<unsigned long long>("счётчик настенного времени сохранён",
+          g_rtc.counter(), 123ull);
     check("горизонт больше нуля (источник готов)",
           stm32::power::deep_sleep_horizon_ms() > 0u);
     check_eq<unsigned long long>("гранулярность будильника, мс",
@@ -130,10 +135,13 @@ void test_deep_sleep_sequence() {
     g_systick.regs.CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk |
                           SysTick_CTRL_ENABLE_Msk;
     g_systick.regs.LOAD = 72000u - 1u;
+    g_systick.regs.VAL  = 12345u;             // остаток текущего тика
 
     g_rtc.advanceSeconds(3u);                 // «прошло время» до сна
+    g_rtc.setDivider(10000u);                 // фаза внутри секунды (PRL = 39999)
     const uint32_t before = g_rtc.counter();
     const uint32_t wfi_before = g_core.wfi_calls;
+    test::g_scb.regs.VTOR = 0x08020000u;      // приложение из OTA-слота
 
     const uint32_t slept = stm32::power::deep_sleep(2000u);
 
@@ -151,11 +159,15 @@ void test_deep_sleep_sequence() {
           g_core.alarm_irq_enabled_at_wfi);
     check("ядро не осталось в STOP (источник был вооружён)", !g_core.stuck_in_stop);
     check("SLEEPDEEP снят после выхода", !test::g_scb.sleepdeep());
+    check("VTOR OTA-слота сохранён после STOP",
+          test::g_scb.regs.VTOR == 0x08020000u);
     check("прерывание будильника запрещено после выхода",
           !test::g_nvic.enabled(static_cast<uint32_t>(RTCAlarm_IRQn)));
 
-    check_eq<unsigned long long>("время сна измерено по RTC, мс", slept,
-          (g_rtc.counter() - before) * 1000ull);
+    // Реально проспано: 4 секунды RTC минус 29999 тиков фазы (0.75 с).
+    check_eq<unsigned long long>("время сна измерено с учётом фазы RTC, мс", slept,
+          ((4ull * 40000ull) - 29999ull) * 1000ull / 40000ull);
+    check("время сна не переоценено по границе секунды", slept < 4000u);
     check("измеренное время >= запрошенного (гранулярность секунды)",
           slept >= 2000u);
 
@@ -167,6 +179,8 @@ void test_deep_sleep_sequence() {
     check("SysTick снова работает после выхода", g_systick.running());
     check_eq<unsigned long long>("период тика сохранён",
           g_systick.regs.LOAD, 72000ull - 1ull);
+    check_eq<unsigned long long>("остаток тика сохранён",
+          g_systick.regs.VAL, 12345ull);
 
     check("линия EXTI17 снята с маски после выхода", !g_exti.masked(kExtiRtcLine));
     check("флаг EXTI снят", !g_exti.pending(kExtiRtcLine));
@@ -217,6 +231,41 @@ void test_model_catches_missing_wake_source() {
     check("ядро не вышло из STOP", true);
 }
 
+void test_deep_sleep_clears_stale_pending() {
+    (void)std::puts("снятие старых флагов будильника до WFI:");
+    resetHardware();
+
+    stm32::power::Config cfg{};
+    cfg.deep_sleep_enabled = true;
+    cfg.rtc_clock          = stm32::power::RtcClock::Lsi;
+    check("init для теста старых флагов == Ok", stm32::power::init(cfg) == Status::Ok);
+
+    // Будильник и EXTI17 уже «запомнили» прошлое событие до входа в сон.
+    g_rtc.raiseAlarmFlag();
+    g_exti.raise(kExtiRtcLine);
+
+    const uint32_t slept = stm32::power::deep_sleep(2000u);
+    check("ALRF снят до WFI", !g_core.alarm_flag_at_deep_wfi);
+    check("EXTI17 pending снят до WFI", !g_core.exti_pending_at_deep_wfi);
+    check("сон состоялся, а не оборвался старым флагом", slept >= 2000u);
+    check("старый ALRF не остался после сна", !g_rtc.alarm_fired());
+    check("старый EXTI17 не остался после сна", !g_exti.pending(kExtiRtcLine));
+}
+
+void test_rtc_enabled_when_source_preselected() {
+    (void)std::puts("включение RTCEN при уже выбранном RTCSEL:");
+    resetHardware();
+
+    // RTCSEL уже указывает на LSI, но RTCEN снят.
+    g_rcc.regs.BDCR = RCC_BDCR_RTCSEL_LSI;
+    stm32::power::Config cfg{};
+    cfg.deep_sleep_enabled = true;
+    cfg.rtc_clock          = stm32::power::RtcClock::Lsi;
+    check("init при выбранном RTCSEL == Ok", stm32::power::init(cfg) == Status::Ok);
+    check("RTCEN включён, хотя RTCSEL уже был выбран",
+          (g_rcc.regs.BDCR & RCC_BDCR_RTCEN) != 0u);
+}
+
 }
 
 int main() {
@@ -225,6 +274,8 @@ int main() {
     // LowPower — выбор на всю загрузку, поэтому проверяется последней.
     test_rtc_init();
     test_deep_sleep_sequence();
+    test_deep_sleep_clears_stale_pending();
+    test_rtc_enabled_when_source_preselected();
     test_refuses_without_wake_source();
     test_model_catches_missing_wake_source();
     test_profiles();
