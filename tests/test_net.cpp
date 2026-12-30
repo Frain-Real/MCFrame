@@ -761,6 +761,44 @@ void test_tls_deadline() {
     check("timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
+// NVS-заглушка с большим значением: MockNvs ограничен 32 байтами.
+class BigNvs final : public hal::INvs {
+public:
+    Status init() noexcept override { return Status::Ok; }
+    Status read(const char* key, void* buffer, Size capacity, Size& len) noexcept override {
+        len = 0u;
+        if (key == nullptr || !used_ || std::strcmp(key, key_) != 0) return Status::NotFound;
+        if (buffer == nullptr || capacity < len_) return Status::InvalidArg;
+        auto* out = static_cast<uint8_t*>(buffer);
+        for (Size i = 0u; i < len_; ++i) out[i] = data_[i];
+        len = len_;
+        return Status::Ok;
+    }
+    Status write(const char* key, const void* data, Size len) noexcept override {
+        if (key == nullptr || data == nullptr || len > sizeof(data_)) return Status::InvalidArg;
+        Size i = 0u;
+        while (key[i] != '\0' && i + 1u < sizeof(key_)) { key_[i] = key[i]; ++i; }
+        key_[i] = '\0';
+        const auto* in = static_cast<const uint8_t*>(data);
+        for (Size k = 0u; k < len; ++k) data_[k] = in[k];
+        len_ = len;
+        used_ = true;
+        return Status::Ok;
+    }
+    Status erase(const char* key) noexcept override {
+        if (key == nullptr || !used_ || std::strcmp(key, key_) != 0) return Status::NotFound;
+        used_ = false;
+        len_ = 0u;
+        return Status::Ok;
+    }
+
+private:
+    char key_[16]{};
+    uint8_t data_[8192]{};
+    Size len_ = 0u;
+    bool used_ = false;
+};
+
 void test_ca_store() {
     std::puts("TLS CA store:");
     net::CaStore store;
@@ -774,6 +812,57 @@ void test_ca_store() {
     net::CaStore loaded;
     check("CA load", loaded.load(nvs) == Status::Ok && loaded.bundle_len() == sizeof(ca1));
     check("CA remove", store.remove(1u) == Status::Ok && store.count() == 0u);
+
+    // Несколько DER-сертификатов: load разбирает весь bundle, а не первый 2048-байтный кусок.
+    const uint8_t ca2[] = {0x30, 0x04, 4, 5, 6, 7};
+    uint8_t big1[1100]{};
+    uint8_t big2[1100]{};
+    big1[0] = 0x30; big1[1] = 0x82; big1[2] = 0x04; big1[3] = 0x48;
+    big2[0] = 0x30; big2[1] = 0x82; big2[2] = 0x04; big2[3] = 0x48;
+    for (Size i = 4u; i < sizeof(big1); ++i) {
+        big1[i] = 0x11u;
+        big2[i] = 0x22u;
+    }
+    net::CaStore multi;
+    check("CA multi add 1", multi.add(1u, big1, sizeof(big1)) == Status::Ok);
+    check("CA multi add 2", multi.add(2u, big2, sizeof(big2)) == Status::Ok);
+    BigNvs nvs_multi;
+    check("CA multi save", multi.save(nvs_multi) == Status::Ok);
+    net::CaStore loaded_multi;
+    check("CA multi load full bundle",
+          loaded_multi.load(nvs_multi) == Status::Ok &&
+          loaded_multi.count() == 2u &&
+          loaded_multi.bundle_len() == sizeof(big1) + sizeof(big2));
+    check("CA multi bundle intact",
+          loaded_multi.bundle_len() == sizeof(big1) + sizeof(big2) &&
+          std::memcmp(loaded_multi.bundle(), big1, sizeof(big1)) == 0 &&
+          std::memcmp(loaded_multi.bundle() + sizeof(big1), big2, sizeof(big2)) == 0);
+
+    // Короткие DER-сертификаты.
+    net::CaStore small;
+    check("CA small add 1", small.add(5u, ca1, sizeof(ca1)) == Status::Ok);
+    check("CA small add 2", small.add(6u, ca2, sizeof(ca2)) == Status::Ok);
+    hal::mock::MockNvs nvs_small;
+    check("CA small save", small.save(nvs_small) == Status::Ok);
+    net::CaStore loaded_small;
+    check("CA small load",
+          loaded_small.load(nvs_small) == Status::Ok &&
+          loaded_small.count() == 2u &&
+          loaded_small.bundle_len() == sizeof(ca1) + sizeof(ca2));
+
+    // PEM bundle из нескольких блоков.
+    const char pem1[] = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    const char pem2[] = "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n";
+    net::CaStore pem;
+    check("CA pem add 1", pem.add(7u, pem1, sizeof(pem1) - 1u) == Status::Ok);
+    check("CA pem add 2", pem.add(8u, pem2, sizeof(pem2) - 1u) == Status::Ok);
+    BigNvs nvs_pem;
+    check("CA pem save", pem.save(nvs_pem) == Status::Ok);
+    net::CaStore loaded_pem;
+    check("CA pem multi load",
+          loaded_pem.load(nvs_pem) == Status::Ok &&
+          loaded_pem.count() == 2u &&
+          loaded_pem.bundle_len() == (sizeof(pem1) - 1u) + (sizeof(pem2) - 1u));
 }
 
 void test_listener() {
