@@ -1185,6 +1185,53 @@ void test_activation_and_rollback() {
                        wm.notes[kNoteIdxMagic + 5u], kNoteMagic);
 }
 
+// ─────────── 7b. max_boot_attempts = 0 — без ограничения ───────────────────
+
+void test_max_boot_attempts_zero() {
+    (void)std::puts("max_boot_attempts = 0 — без ограничения:");
+
+    MemoryWire& wire = g_wire;
+    reset_world(wire);
+    (void)S().init(make_config(&wire, /*active_slot*/ 0u));
+
+    constexpr uint32_t kSize = 2048u;
+    make_image(kSize, 61u);
+    const uint32_t crc = image_crc(kSize);
+
+    Host host(wire);
+    (void)host.info();
+    proto::Start s{};
+    s.slot = 1u;
+    s.image_size = kSize;
+    s.image_crc32 = crc;
+    s.fw_version = 2u;
+    check("START в слот 1", host.start(s));
+    (void)host.send_image(kSize, 124u);
+    check("END", host.end(kSize, crc, nullptr));
+    check("ACTIVATE слота 1", host.activate(1u));
+
+    power_cycle();
+    Config cfg = make_config(&wire, /*active_slot*/ 1u);
+    cfg.max_boot_attempts = 0u;
+    check("init (активен слот 1)", S().init(cfg) == Status::Ok);
+
+    BootInfo bi{};
+    check("boot_check", S().boot_check(bi) == Status::Ok);
+    check("пробная загрузка", bi.trial && !bi.rollback_needed);
+    check_eq<uint32_t>("попытка №1", bi.boot_attempts, 1u);
+
+    // Загрузчик уже учёл попытку: отметка с битом LoaderCounted. При max=0
+    // сервис обязан не считать попытку исчерпанной (единая семантика).
+    mock_platform::WatchdogModel& wm = mock_platform::watchdog_model();
+    wm.notes[cfg.note_base + kNoteIdxState] |= kNoteFlagLoaderCounted;
+    BootInfo bi2{};
+    check("повторный boot_check с отметкой загрузчика",
+          S().boot_check(bi2) == Status::Ok);
+    check("max=0 не даёт отката после загрузчика",
+          !bi2.rollback_needed && bi2.trial);
+    check_eq<uint32_t>("счётчик сохранён", bi2.boot_attempts, 1u);
+}
+
 // ─────────────────────── 8. Политика: что запрещено ────────────────────────
 
 void test_policy() {
@@ -2140,6 +2187,7 @@ const Scene kScenes[] = {
     {"decode",    &test_decoder_robustness},
     {"regress",   &test_regressions},
     {"align",     &test_alignment},
+    {"max0",      &test_max_boot_attempts_zero},
 };
 
 bool name_matches(const char* name, const char* filter) {

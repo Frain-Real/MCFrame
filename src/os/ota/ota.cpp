@@ -1698,7 +1698,8 @@ Status Service::boot_check(BootInfo& out) noexcept {
         // Счётчик один на загрузку: если загрузчик уже начислил попытку,
         // сервис её не дублирует, а лишь проверяет исчерпание.
         const bool exhausted = loader_counted
-                                   ? (rec.boot_attempts > cfg_.max_boot_attempts)
+                                   ? (cfg_.max_boot_attempts != 0u &&
+                                      rec.boot_attempts > cfg_.max_boot_attempts)
                                    : record_take_trial(rec, cfg_.max_boot_attempts);
         out.boot_attempts = rec.boot_attempts;
         out.rollback_needed = exhausted;

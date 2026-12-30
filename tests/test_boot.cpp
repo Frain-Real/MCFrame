@@ -416,6 +416,44 @@ void test_attempts_note_fallback() {
     ota::Service::instance().shutdown();
 }
 
+// ── 4a0. max_boot_attempts = 0: без ограничения (единая семантика) ─────────
+
+void test_unlimited_attempts() {
+    (void)std::puts("max_boot_attempts = 0 — без ограничения:");
+
+    Config cfg = make_cfg(0u, /*max_attempts*/ 0u);
+    reset_world(cfg);
+
+    const uint32_t crc_a = place_image(0u, 31u);
+    const uint32_t crc_b = place_image(1u, 32u);
+    put_record(0u, ota::proto::State::Running, crc_a);
+    put_record(1u, ota::proto::State::Activated, crc_b);
+
+    const uint32_t rb_base = L().stats().rollbacks;
+    Decision d{};
+    bool kept = true;
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        (void)L().evaluate(d);
+        if (!(d.action == Action::Load && d.slot == 1u && d.trial)) kept = false;
+    }
+    check("активированный слот грузится без исчерпания", kept);
+    check_eq<uint32_t>("счётчик растёт, но не откатывает", d.attempts, 8u);
+    check_eq<uint32_t>("откатов нет (приращение)", L().stats().rollbacks - rb_base, 0u);
+
+    // Образ без метки: при max=0 слот нельзя объявлять негодным по счётчику.
+    reset_world(cfg);
+    (void)place_image(0u, 33u);
+    bool factory_ok = true;
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        Decision f{};
+        (void)L().evaluate(f);
+        if (!(f.action == Action::Load && f.reason == Reason::FactoryImage)) factory_ok = false;
+    }
+    check("образ без метки при max=0 не отключается", factory_ok);
+    ota::SlotRecord rec{};
+    check("метки Failed не появилось", !read_record(0u, rec));
+}
+
 // ── 4a. Отказ записи метаданных не замораживает счётчик попыток (P1 2.4.1)
 //
 // Если носитель стабильно не пишет метаданные, запись остаётся со старым
@@ -1355,6 +1393,7 @@ int main() {
     test_trial_and_rollback();
     test_rollback_write_failure();
     test_attempts_write_failure();
+    test_unlimited_attempts();
     test_app_side();
     test_single_trial_count();
     test_window_and_hash();

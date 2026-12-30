@@ -200,7 +200,8 @@ Status Loader::init(const Config& cfg) noexcept {
     const Status st = cfg_.storage->begin();
     if (st != Status::Ok && st != Status::NotSupported) return st;
 
-    max_attempts_ = (cfg_.max_boot_attempts == 0u) ? 1u : cfg_.max_boot_attempts;
+    // 0 — без ограничения (единая семантика с record_take_trial и ota.cpp).
+    max_attempts_ = cfg_.max_boot_attempts;
 
     window_open_    = (cfg_.window_ms != 0u);
     window_start_ms_= now_ms();
