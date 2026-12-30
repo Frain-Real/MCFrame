@@ -5,6 +5,18 @@ if(NOT MCU_TARGET STREQUAL "mock")
     return()
 endif()
 
+# libFuzzer-цели — отдельная явно запрошенная опция MCFRAME_FUZZ, не тесты
+# ctest. Всё остальное в этом файле — тесты: при -DBUILD_TESTING=OFF
+# не создаётся ни одна тестовая цель (и внешний потребитель не получает
+# лишние mc_tests_* цели).
+if(MCFRAME_FUZZ)
+    add_subdirectory(fuzz)
+endif()
+
+if(NOT BUILD_TESTING)
+    return()
+endif()
+
 add_executable(mc_tests test_os.cpp)
 target_link_libraries(mc_tests PRIVATE MCFrame::MCFrame)
 target_include_directories(mc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -306,7 +318,6 @@ target_include_directories(mc_tests_boot PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/${MCU_TARGET})
 
-if(BUILD_TESTING)
     add_test(NAME core_selftest COMMAND mc_tests)
     set_tests_properties(core_selftest PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL")
@@ -418,11 +429,6 @@ if(BUILD_TESTING)
         FAIL_REGULAR_EXPRESSION "FAIL")
     set_tests_properties(stm32_periph PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL")
-endif()
-
-if(MCFRAME_FUZZ)
-    add_subdirectory(fuzz)
-endif()
 
 add_executable(mc_tests_rndis test_rndis_factory.cpp)
 target_link_libraries(mc_tests_rndis PRIVATE MCFrame::MCFrame)
@@ -439,6 +445,22 @@ target_link_libraries(mc_tests_core_count PRIVATE MCFrame::MCFrame)
 target_include_directories(mc_tests_core_count PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 add_test(NAME core_count COMMAND mc_tests_core_count)
 set_tests_properties(core_count PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
+
+# Опции сборки: проверяем, что значение из CMake-опции реально дошло до
+# скомпилированного кода. Ожидание передаётся отдельным макросом, а не
+# берётся из того же MCFRAME_* define, иначе дубль -D в toolchain-файле
+# (как раньше с MCFRAME_MAX_CORES=2 в mock) остался бы незамеченным.
+add_executable(mc_tests_build_config test_build_config.cpp)
+target_link_libraries(mc_tests_build_config PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_build_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(mc_tests_build_config PRIVATE
+    MCFRAME_EXPECTED_MAX_CORES=${MCFRAME_MAX_CORES}
+    MCFRAME_EXPECTED_MAX_PRIORITIES=${MCFRAME_MAX_PRIORITIES}
+    MCFRAME_EXPECTED_MAX_TASKS=${MCFRAME_MAX_TASKS}
+    MCFRAME_EXPECTED_NVS_VALUE_MAX=${MCFRAME_NVS_VALUE_MAX}
+    MCFRAME_EXPECTED_NVS_MAX_KEYS=${MCFRAME_NVS_MAX_KEYS})
+add_test(NAME build_config COMMAND mc_tests_build_config)
+set_tests_properties(build_config PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
 
 if(MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR)
     add_executable(mc_tests_global_allocator test_global_allocator.cpp)

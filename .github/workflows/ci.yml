@@ -8,22 +8,28 @@ jobs:
   mock:
     name: mock-${{ matrix.build_type }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        build_type: [Debug, Release]
+        include:
+          - build_type: Debug
+            cmake_args: -DMCFRAME_SANITIZE=ON
+          - build_type: Release
+            cmake_args: -DMCFRAME_SANITIZE=OFF
     steps:
       - uses: actions/checkout@v4
 
       - name: Configure + build
-        run: ./build.sh mock ${{ matrix.build_type }}
+        run: ./build.sh mock ${{ matrix.build_type }} ${{ matrix.cmake_args }}
 
       - name: Tests (ASan/UBSan в Debug, LTO в Release)
-        run: ctest --test-dir .build/mock --output-on-failure
+        run: ctest --test-dir .build/mock --timeout 120 --output-on-failure
 
   mock-32bit:
     name: mock-32bit
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -34,14 +40,15 @@ jobs:
             g++-multilib lib32asan8 lib32ubsan1
 
       - name: Configure + build (32-bit, ASan/UBSan)
-        run: ./build.sh mock Debug -DMCFRAME_32BIT=ON
+        run: ./build.sh mock Debug -DMCFRAME_32BIT=ON -DMCFRAME_SANITIZE=ON
 
       - name: Tests (32-bit)
-        run: ctest --test-dir .build/mock --output-on-failure
+        run: ctest --test-dir .build/mock --timeout 120 --output-on-failure
 
   options:
     name: option-${{ matrix.name }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -58,34 +65,90 @@ jobs:
               -DMCFRAME_OTA_PUBLIC_KEY=60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299
           - name: global-allocator
             # ASan перехватывает malloc до main() и конфликтует с override.
+            cmake_args: -DMCFRAME_OVERRIDE_GLOBAL_ALLOCATOR=ON
+          - name: config-limits
             cmake_args: >-
-              -DMCFRAME_OVERRIDE_GLOBAL_ALLOCATOR=ON -DMCFRAME_SANITIZE=OFF
+              -DMCFRAME_MAX_PRIORITIES=16
+              -DMCFRAME_MAX_TASKS=16
+              -DMCFRAME_NVS_VALUE_MAX=1024
+              -DMCFRAME_NVS_MAX_KEYS=128
     steps:
       - uses: actions/checkout@v4
 
       - name: Configure
         run: |
           cmake -S . -B .build/options -DMCU_TARGET=mock \
-            -DCMAKE_BUILD_TYPE=Debug ${{ matrix.cmake_args }}
+            -DCMAKE_BUILD_TYPE=Debug -DMCFRAME_SANITIZE=OFF ${{ matrix.cmake_args }}
 
       - name: Build
         run: cmake --build .build/options -j2
 
       - name: Tests
-        run: ctest --test-dir .build/options --output-on-failure
+        run: ctest --test-dir .build/options --timeout 120 --output-on-failure
+
+      - name: Verify MCFRAME_MAX_CORES came from the option
+        if: matrix.name == 'max-cores'
+        run: |
+          ctest --test-dir .build/options -R '^build_config$' --timeout 120 -V \
+            --output-on-failure | tee /tmp/max-cores.log
+          grep -q "MCFRAME_MAX_CORES: actual=2 expected=2 (OK)" /tmp/max-cores.log
+
+      - name: Verify documented config options reached the build
+        if: matrix.name == 'config-limits'
+        run: |
+          ctest --test-dir .build/options -R '^build_config$' --timeout 120 -V \
+            --output-on-failure | tee /tmp/config-limits.log
+          grep -q "MCFRAME_MAX_PRIORITIES: actual=16 expected=16 (OK)" /tmp/config-limits.log
+          grep -q "MCFRAME_MAX_TASKS: actual=16 expected=16 (OK)" /tmp/config-limits.log
+          grep -q "MCFRAME_NVS_VALUE_MAX: actual=1024 expected=1024 (OK)" /tmp/config-limits.log
+          grep -q "MCFRAME_NVS_MAX_KEYS: actual=128 expected=128 (OK)" /tmp/config-limits.log
 
   target-plan:
     name: target-matrix
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
       - name: Check target matrix
         run: python3 tools/target_plan.py --check
 
+  no-tests:
+    name: build-testing-off
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure with BUILD_TESTING=OFF
+        run: |
+          cmake -S . -B .build/no-tests -DMCU_TARGET=mock \
+            -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF
+
+      - name: No test targets are defined
+        run: |
+          cmake --build .build/no-tests --target help > /tmp/targets.txt
+          if grep -q 'mc_tests' /tmp/targets.txt; then
+            echo "test targets were defined with BUILD_TESTING=OFF:" >&2
+            grep 'mc_tests' /tmp/targets.txt >&2
+            exit 1
+          fi
+          cmake --build .build/no-tests -j2
+
+  install-consumer:
+    name: install-sdk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, install and consume SDK
+        run: ./tools/install_smoke.sh
+
   stm32-phase2:
     name: ${{ matrix.target }}-phase2
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -120,9 +183,21 @@ jobs:
           arm-none-eabi-size .build/${{ matrix.target }}/firmware/phase2/phase2_fw.elf
           arm-none-eabi-size .build/${{ matrix.target }}/firmware/phase3/phase3_fw.elf
 
+      - name: Signed boot build (G4)
+        if: matrix.target == 'stm32g4'
+        run: |
+          rm -rf .build/stm32g4
+          ./build.sh stm32g4 Release \
+            -DMCFRAME_BOOT_SECURITY=signed \
+            -DMCFRAME_OTA_PUBLIC_KEY=60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299
+          grep -Eq '^MCFRAME_BOOT_SECURITY:[^=]*=signed$' .build/stm32g4/CMakeCache.txt
+          test -f .build/stm32g4/bootloader_fw.bin
+          arm-none-eabi-size .build/stm32g4/bootloader/bootloader_fw
+
   sanitizers:
     name: sanitizers
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
@@ -132,11 +207,12 @@ jobs:
         run: |
           cmake -S . -B .build/san -DMCU_TARGET=mock -DCMAKE_BUILD_TYPE=Debug -DMCFRAME_SANITIZE=ON
           cmake --build .build/san -j2
-          ctest --test-dir .build/san --output-on-failure
+          ctest --test-dir .build/san --timeout 120 --output-on-failure
 
   esp32c3-idf:
     name: esp32c3-idf-build
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     container: espressif/idf:v6.0.2
     steps:
       - uses: actions/checkout@v4
@@ -151,9 +227,15 @@ jobs:
           idf.py set-target esp32c3
           idf.py build
 
+      - name: Check generated sdkconfig
+        run: |
+          cd firmware/esp32c3
+          python3 tools/check_project.py
+
   esp32c3-project:
     name: esp32c3-project
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -166,6 +248,7 @@ jobs:
   esp32c3-stub:
     name: esp32c3-stub
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -184,6 +267,7 @@ jobs:
   stm32:
     name: stm32-cross
     runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -197,10 +281,13 @@ jobs:
       - name: Flat image
         run: ./build.sh stm32 Release
 
-      - name: "Size budget (flat: вся Flash 128 КБ)"
+      - name: "Size budget (flat: до NVS/meta; лимит из раскладки)"
         run: |
+          FLAT_LIMIT="$(sed -n 's/^MCFRAME_NVS_OFFSET:INTERNAL=//p' .build/stm32/CMakeCache.txt)"
+          test -n "$FLAT_LIMIT"
+          echo "F1 flat image limit (_nvs_offset): $FLAT_LIMIT"
           tools/check_size.sh .build/stm32/bootloader_fw.bin 20480 "bootloader"
-          tools/check_size.sh .build/stm32/example_fw.bin 131072 "example flat"
+          tools/check_size.sh .build/stm32/example_fw.bin "$FLAT_LIMIT" "example flat"
           arm-none-eabi-size .build/stm32/example/example_fw
 
       - name: Flat + shell image
@@ -210,7 +297,9 @@ jobs:
 
       - name: Size budget (flat + shell)
         run: |
-          tools/check_size.sh .build/stm32/example_fw.bin 131072 "example flat+shell"
+          FLAT_LIMIT="$(sed -n 's/^MCFRAME_NVS_OFFSET:INTERNAL=//p' .build/stm32/CMakeCache.txt)"
+          test -n "$FLAT_LIMIT"
+          tools/check_size.sh .build/stm32/example_fw.bin "$FLAT_LIMIT" "example flat+shell"
 
       - name: Slot image
         run: |
@@ -233,9 +322,20 @@ jobs:
             .build/stm32/example_fw.bin
             .build/stm32/example_fw.hex
 
+      - name: Signed boot image (F1 slot)
+        run: |
+          rm -rf .build/stm32
+          ./build.sh stm32 Release -DMCFRAME_IMAGE=slot \
+            -DMCFRAME_BOOT_SECURITY=signed \
+            -DMCFRAME_OTA_PUBLIC_KEY=60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299
+          grep -Eq '^MCFRAME_BOOT_SECURITY:[^=]*=signed$' .build/stm32/CMakeCache.txt
+          tools/check_size.sh .build/stm32/bootloader_fw.bin 20480 "signed bootloader"
+          tools/check_size.sh .build/stm32/example_fw.bin 53248 "signed example slot"
+
   rust:
     name: rust-host-arm
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -255,7 +355,7 @@ jobs:
       - name: Host Rust link + tests
         run: |
           ./build.sh mock Release -DMCFRAME_RUST_APP=ON
-          ctest --test-dir .build/mock --output-on-failure
+          ctest --test-dir .build/mock --timeout 120 --output-on-failure
 
       - name: F1 Rust flat image
         run: ./build.sh stm32 Release -DMCFRAME_RUST_APP=ON -DMCFRAME_IMAGE=flat
@@ -273,6 +373,7 @@ jobs:
   mbedtls:
     name: mbedtls
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -294,7 +395,7 @@ jobs:
           cmake -S . -B .build/mbedtls-host -DMCU_TARGET=mock -DCMAKE_BUILD_TYPE=Release \
             -DMCFRAME_MBEDTLS=ON -DPython3_EXECUTABLE="$(command -v python3)"
           cmake --build .build/mbedtls-host --target mc_tests_tls_mbedtls -j2
-          ctest --test-dir .build/mbedtls-host -R tls_mbedtls --output-on-failure
+          ctest --test-dir .build/mbedtls-host -R tls_mbedtls --timeout 120 --output-on-failure
       - name: F4 mbedTLS build
         run: |
           cmake -S . -B .build/mbedtls-f4 \
@@ -306,6 +407,7 @@ jobs:
   fuzz:
     name: fuzz-smoke
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Clang + libFuzzer
@@ -337,6 +439,7 @@ jobs:
   coverage:
     name: coverage
     runs-on: ubuntu-24.04
+    timeout-minutes: 35
     env:
       MCFRAME_COVERAGE_MIN: 60
     steps:

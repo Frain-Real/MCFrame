@@ -25,16 +25,16 @@ MCFrame — встраиваемый C++17-фреймворк для микро�
 |---|---|---|
 | `mock` | хост | host-тесты, sanitizers, fuzz, coverage, 32-bit сборка |
 | `stm32` | STM32F103 (F1) | загрузчик и прошивка flat/slot |
-| `stm32f4` | STM32F407 (F4) | flat-прошивка, USB/ФС, self-test |
-| `stm32g4` | STM32G431 (G4) | flat-прошивка |
-| `esp32c3` | ESP32-C3 | stub-цель для матрицы на host; реальная прошивка — ESP-IDF |
+| `stm32f4` | STM32F407 (F4) | Phase 3 self-test (phase2/phase3), загрузчик; USB/ФС |
+| `stm32g4` | STM32G431 (G4) | Phase 3 self-test (phase2/phase3), загрузчик |
+| `esp32c3` | ESP32-C3 | Phase 7: stub-цель для матрицы на host; реальная прошивка — ESP-IDF |
 
-TLS для F4/G4 включается `MCFRAME_MBEDTLS=ON` (нужны сабмодуль mbedTLS и Python-зависимости). Для G4 полный mbedTLS в слот 48 КБ не помещается.
+TLS для F4/G4 включается автоматически при наличии сабмодуля mbedTLS и Python-зависимостей; `MCFRAME_MBEDTLS=ON/OFF` задаёт принудительно. Для G4 полный mbedTLS в слот 48 КБ не помещается.
 
 ## Требования
 
 - Linux, CMake ≥ 3.20, Ninja или Make, git, gcc/g++ или clang.
-- Подмодули: `git submodule update --init --recursive` (mbedTLS, littlefs).
+- Подмодуль: `git submodule update --init --recursive` (mbedTLS; littlefs уже в репозитории).
 - Для TLS на F4/G4 — Python-зависимости из `requirements-mbedtls.txt` (удобно в venv).
 - ESP32-C3 — ESP-IDF 6.0.2 (в CI: образ `espressif/idf:v6.0.2`).
 - Rust — `nightly-2026-07-22` и `rust-src` (зафиксировано в `rust-toolchain.toml`).
@@ -45,7 +45,11 @@ TLS для F4/G4 включается `MCFRAME_MBEDTLS=ON` (нужны сабм�
 ```bash
 # Host-тесты
 ./build.sh mock Debug
-ctest --test-dir .build/mock --output-on-failure     # 34 набора; число растёт
+ctest --test-dir .build/mock --output-on-failure     # 35 наборов; число растёт
+
+# Host-тесты с ASan/UBSan (по умолчанию санитайзеры выключены)
+./build.sh mock Debug -DMCFRAME_SANITIZE=ON
+ctest --test-dir .build/mock --output-on-failure
 
 # STM32F1
 ./build.sh stm32 Release                          # flat
@@ -70,7 +74,7 @@ export PATH="$PWD/.build/mbedtls-venv/bin:$PATH"
 
 # 32-bit host (нужен multilib)
 sudo apt-get install -y g++-multilib lib32asan8 lib32ubsan1
-./build.sh mock Debug -DMCFRAME_32BIT=ON
+./build.sh mock Debug -DMCFRAME_32BIT=ON -DMCFRAME_SANITIZE=ON
 ctest --test-dir .build/mock --output-on-failure
 
 # Fuzz (Clang/libFuzzer)
@@ -124,17 +128,18 @@ for t in .build/fuzz/tests/fuzz/fuzz_*; do "$t" -runs=2000; done
 - Сеть: единый контракт Socket (таймауты, частичная запись, закрытие), W5500 listen/accept/peer, DHCP renew, RNDIS корректно обрабатывает FIN после данных, TLS считает connect и handshake по общему дедлайну, HTTP читает ответ до EOF.
 - Питание: RTC wakeup на F4/G4 и восстановление PLL/делителей после STOP; F1 STOP в критической секции; прескалер RTC по LSE/LSI.
 - Время: отложенные callback'и таймеров через work queue со счётчиком потерь, атомарное чтение тика.
-- Сборка/CI: 32-bit host, матрица опций, fuzz-smoke, coverage с порогом 60%.
+- Сборка/CI: 32-bit host, матрица опций, `BUILD_TESTING=OFF`, установка SDK, signed boot F1/G4, fuzz-smoke, coverage с порогом 60%.
 
 ## CI
 
 Воркфлоу в `.github/workflows/` проверяет:
 
-- host-тесты `mock` Debug и Release;
-- 32-bit сборку (`MCFRAME_32BIT=ON`) и санитайзеры;
-- матрицу опций: `MCFRAME_MAX_CORES`, `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, глобальный аллокатор;
-- `python3 tools/target_plan.py --check`;
-- кросс-сборку F1 (flat/shell/slot) и F4/G4 (phase2/phase3);
+- host-тесты `mock` Debug (с ASan/UBSan) и Release;
+- 32-bit сборку (`MCFRAME_32BIT=ON`), отдельную задачу sanitizers и `mock`-сборку без санитайзеров по умолчанию;
+- матрицу опций: `MCFRAME_MAX_CORES` (включая проверку фактического числа ядер), `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, глобальный аллокатор, лимиты задач/приоритетов/NVS;
+- `python3 tools/target_plan.py --check` и проверку `firmware/esp32c3/sdkconfig.defaults` на дубликаты/итоговые значения;
+- конфигурацию с `BUILD_TESTING=OFF` (тестовые цели не создаются) и установку SDK с внешним потребителем `find_package(MCFrame CONFIG)`;
+- кросс-сборку F1 (flat/shell/slot) и F4/G4 (phase2/phase3), а также signed boot для F1 и G4;
 - сборку прошивки C3 через ESP-IDF 6.0.2, проверки проекта и тесты `mcflash`;
 - Rust (host-линковка и ARM staticlib);
 - mbedTLS-тесты;

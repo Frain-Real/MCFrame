@@ -152,6 +152,43 @@ if(NOT MCFRAME_MAX_CORES MATCHES "^[0-9]+$" OR
 endif()
 message(STATUS "MCFrame: ядер планировщика=${MCFRAME_MAX_CORES}")
 
+# Остальные ёмкости, которые документация давно называла CMake-опциями.
+# Значения по умолчанию совпадают с #ifndef-фолбэками в заголовках:
+# os_config.hpp, memory_manager.hpp, nvs.hpp.
+set(MCFRAME_MAX_PRIORITIES "8" CACHE STRING
+    "Уровней приоритета (2..32)")
+set_property(CACHE MCFRAME_MAX_PRIORITIES PROPERTY STRINGS 2 4 8 16 32)
+if(NOT MCFRAME_MAX_PRIORITIES MATCHES "^[0-9]+$" OR
+   MCFRAME_MAX_PRIORITIES LESS 2 OR MCFRAME_MAX_PRIORITIES GREATER 32)
+    message(FATAL_ERROR
+        "MCFRAME_MAX_PRIORITIES: ожидается целое 2..32, получено '${MCFRAME_MAX_PRIORITIES}'")
+endif()
+
+set(MCFRAME_MAX_TASKS "8" CACHE STRING
+    "Число задач, отслеживаемых memory_manager (1..task::kMaxTasks=32)")
+if(NOT MCFRAME_MAX_TASKS MATCHES "^[0-9]+$" OR
+   MCFRAME_MAX_TASKS LESS 1 OR MCFRAME_MAX_TASKS GREATER 32)
+    message(FATAL_ERROR
+        "MCFRAME_MAX_TASKS: ожидается целое 1..32, получено '${MCFRAME_MAX_TASKS}'")
+endif()
+
+set(MCFRAME_NVS_VALUE_MAX "512" CACHE STRING
+    "Максимальная длина значения NVS в байтах (1..4096)")
+if(NOT MCFRAME_NVS_VALUE_MAX MATCHES "^[0-9]+$" OR
+   MCFRAME_NVS_VALUE_MAX LESS 1 OR MCFRAME_NVS_VALUE_MAX GREATER 4096)
+    message(FATAL_ERROR
+        "MCFRAME_NVS_VALUE_MAX: ожидается целое 1..4096, получено '${MCFRAME_NVS_VALUE_MAX}'")
+endif()
+
+set(MCFRAME_NVS_MAX_KEYS "64" CACHE STRING
+    "Максимальное число ключей NVS (1..1024)")
+if(NOT MCFRAME_NVS_MAX_KEYS MATCHES "^[0-9]+$" OR
+   MCFRAME_NVS_MAX_KEYS LESS 1 OR MCFRAME_NVS_MAX_KEYS GREATER 1024)
+    message(FATAL_ERROR
+        "MCFRAME_NVS_MAX_KEYS: ожидается целое 1..1024, получено '${MCFRAME_NVS_MAX_KEYS}'")
+endif()
+message(STATUS "MCFrame: приоритетов=${MCFRAME_MAX_PRIORITIES}, отслеживаемых задач=${MCFRAME_MAX_TASKS}, NVS ключей=${MCFRAME_NVS_MAX_KEYS}, NVS значение=${MCFRAME_NVS_VALUE_MAX}")
+
 # Резервная копия meta-журнала OTA. AUTO — решение платформы (F4/G4/mock
 # включают backup, остальные — нет). ON/OFF явно переопределяют поведение.
 set(MCFRAME_META_BACKUP "AUTO" CACHE STRING
@@ -251,6 +288,7 @@ if(MCFRAME_SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
 endif()
+message(STATUS "MCFrame: sanitizers=${MCFRAME_SANITIZE} coverage=${MCFRAME_COVERAGE} fuzz=${MCFRAME_FUZZ}")
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/mcu_flags.cmake)
 

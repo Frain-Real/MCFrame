@@ -4,6 +4,8 @@
 # появление новых файлов, и добавленный модуль молча не попадает в сборку.
 # ---------------------------------------------------------------------------
 
+include(GNUInstallDirs)
+
 # ─────────── Ядро ОС (не зависит от платформы) ───────────
 set(OS_CORE_SOURCES
     os/random.cpp
@@ -179,7 +181,11 @@ target_include_directories(MCFrame
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/platforms/${MCU_TARGET}>
-        $<INSTALL_INTERFACE:include>)
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/os/fs>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/platforms/${MCU_TARGET}>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/os/fs>)
+target_compile_features(MCFrame PUBLIC cxx_std_17)
 
 # Публичные требования: флаги через INTERFACE-таргет (устойчивы к внешним
 # CMAKE_*_FLAGS) плюс include-путь к CMSIS у STM32.
@@ -273,16 +279,20 @@ endif()
 if(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4")
     target_include_directories(MCFrame PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/platforms/stm32f4g4>)
+    target_include_directories(MCFrame PUBLIC
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/platforms/stm32f4g4>)
 endif()
 
 # Бюджет диагностики аварии: полный отчёт или «тихий» захват записи.
 # Значение приходит из корневого CMakeLists (MCFRAME_FAULT_REPORT).
 target_compile_definitions(MCFrame PRIVATE LFS_NO_MALLOC LFS_NO_ASSERT)
-target_include_directories(MCFrame PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/os/fs>)
 target_compile_definitions(MCFrame PUBLIC
     MCFRAME_FAULT_REPORT=$<BOOL:${MCFRAME_FAULT_REPORT}>
     MCFRAME_MAX_CORES=${MCFRAME_MAX_CORES}
+    MCFRAME_MAX_PRIORITIES=${MCFRAME_MAX_PRIORITIES}
+    MCFRAME_MAX_TASKS=${MCFRAME_MAX_TASKS}
+    MCFRAME_NVS_VALUE_MAX=${MCFRAME_NVS_VALUE_MAX}
+    MCFRAME_NVS_MAX_KEYS=${MCFRAME_NVS_MAX_KEYS}
     MCFRAME_TIME_SLICE_TICKS=${MCFRAME_TIME_SLICE_TICKS}
     MCFRAME_LOG_ENTRIES=${MCFRAME_LOG_ENTRIES}
     MCFRAME_RNDIS_RX_DEPTH=${MCFRAME_RNDIS_RX_DEPTH}
@@ -325,18 +335,37 @@ if(MCU_TARGET STREQUAL "stm32")
 endif()
 
 # ─────────── Установка для внешних проектов ───────────
-include(GNUInstallDirs)
 install(TARGETS MCFrame mcu_flags EXPORT MCFrameTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+# littlefs: lfs.h/lfs_util.h нужны littlefs.hpp (include "lfs.h" ищется
+# рядом), lfs.c устанавливается для проектов, собирающих его самостоятельно.
 install(DIRECTORY os/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/os
-        FILES_MATCHING PATTERN "*.hpp")
+        FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h" PATTERN "*.c")
 install(DIRECTORY hal/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hal
         FILES_MATCHING PATTERN "*.hpp")
 install(FILES board.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY boards/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/boards
         FILES_MATCHING PATTERN "*.hpp")
+# Заголовки платформ: приложение включает драйверы интерфейсов
+# (uart_*.hpp, i2c_*.hpp, stm32_*.hpp) и CMSIS-совместимые заголовки.
+install(DIRECTORY platforms/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/platforms
+        FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
 install(EXPORT MCFrameTargets
         NAMESPACE MCFrame::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MCFrame)
+
+include(CMakePackageConfigHelpers)
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/MCFrameConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/MCFrameConfig.cmake"
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MCFrame)
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/MCFrameConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion)
+install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/MCFrameConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/MCFrameConfigVersion.cmake"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/MCFrame)
 
 
