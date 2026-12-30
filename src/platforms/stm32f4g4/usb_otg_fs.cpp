@@ -24,6 +24,11 @@ constexpr uint32_t kGrstctl   = 0x010u;
 constexpr uint32_t kGintsts   = 0x014u;
 constexpr uint32_t kGintmsk   = 0x018u;
 constexpr uint32_t kGrxstsp   = 0x020u;
+constexpr uint32_t kGrxfsiz   = 0x024u;
+constexpr uint32_t kDieptxf0  = 0x028u;
+constexpr uint32_t kDieptxf1  = 0x044u;
+constexpr uint32_t kDieptxf2  = 0x048u;
+constexpr uint32_t kDieptxf3  = 0x04Cu;
 constexpr uint32_t kGccfg     = 0x038u;
 constexpr uint32_t kDcfg      = 0x800u;
 constexpr uint32_t kDctl      = 0x804u;
@@ -139,6 +144,13 @@ Status OtgFsHal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) noe
     // EP1 — bulk IN/OUT для CDC/MSC (64 байта, как у FS).
     OTG_REG(kDiepctl1) = kMpsiz64 | kEptypeBulk;
     OTG_REG(kDoepctl1) = kMpsiz64 | kEptypeBulk;
+    // FIFO (в 32-битных словах, всего 320): RX 128, TX0 64, TX1..3 по 32.
+    // Без этого TX FIFO не настроен и запись в FIFO EP1..3 не работает.
+    OTG_REG(kGrxfsiz) = 128u;
+    OTG_REG(kDieptxf0) = (64u << 16) | 128u;
+    OTG_REG(kDieptxf1) = (32u << 16) | 192u;
+    OTG_REG(kDieptxf2) = (32u << 16) | 224u;
+    OTG_REG(kDieptxf3) = (32u << 16) | 256u;
     OTG_REG(kDaintmsk) = 0xFFFFFFFFu;
     OTG_REG(kDiepmsk) = 0xFFFFFFFFu;
     OTG_REG(kDoepmsk) = 0xFFFFFFFFu;

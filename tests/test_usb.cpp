@@ -837,6 +837,12 @@ void test_f4_rx_grxstsp() {
           usb::fake::g_otg_tx_log_len[0] == 18u &&
           usb::fake::g_otg_tx_log[0][0] == 18u &&
           usb::fake::g_otg_tx_log[0][1] == 1u);
+    check("F4 OTG FIFO sizes configured",
+          usb::fake::otg_reg_value(0x024u) == 128u &&
+          usb::fake::otg_reg_value(0x028u) == ((64u << 16) | 128u) &&
+          usb::fake::otg_reg_value(0x044u) == ((32u << 16) | 192u) &&
+          usb::fake::otg_reg_value(0x048u) == ((32u << 16) | 224u) &&
+          usb::fake::otg_reg_value(0x04Cu) == ((32u << 16) | 256u));
 }
 
 }
