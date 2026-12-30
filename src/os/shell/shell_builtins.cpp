@@ -42,6 +42,16 @@ void write_spaces(embed::shell::Console& c, Size count) noexcept {
 
 void write_left(embed::shell::Console& c, const char* text, Size width) noexcept {
     const Size len = text_length(text);
+    if (len > width) {
+        // Имя длиннее колонки обрезается ровно до width, иначе оно сдвигает
+        // следующие столбцы (ps ломает таблицу). Пишем по символу, чтобы не
+        // заводить буфер на стеке shell-задачи.
+        for (Size i = 0u; i < width; ++i) {
+            const char one[2] = {text[i], '\0'};
+            c.write(one);
+        }
+        return;
+    }
     c.write(text);
     if (len < width) write_spaces(c, width - len);
 }

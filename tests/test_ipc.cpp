@@ -655,6 +655,23 @@ void test_log_shell() {
     check("ps: задача main", contains(out.buf, "main"));
     check("ps: idle", contains(out.buf, "idle"));
 
+    // Длинное имя не должно сдвигать столбцы ps: колонка имени — 10 символов.
+    static embed::task long_name_task;
+    static uint32_t    long_name_stack[96];
+    embed::scheduler&  sched = embed::scheduler::instance();
+    const bool long_task_added =
+        long_name_task.init(&body, nullptr, "long_name_example", 96u, 5u) ==
+            embed::Status::Ok &&
+        sched.add_task(&long_name_task, long_name_stack, 96u);
+    check("ps: задача с длинным именем добавлена", long_task_added);
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ps");
+    check("ps: длинное имя усечено до 10 символов",
+          contains(out.buf, "long_name_ ") &&
+          !contains(out.buf, "long_name_e"));
+    if (long_task_added) (void)sched.remove_task(&long_name_task);
+
     sh.execute("free");
     check("free: heap", contains(out.buf, "heap:"));
     check("free: largest", contains(out.buf, "largest="));
