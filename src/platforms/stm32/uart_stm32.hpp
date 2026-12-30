@@ -307,9 +307,17 @@ private:
         // Ошибки раньше событий: пока ORE не снят, приёмный регистр
         // заблокирован.
         if ((sr & (USART_SR_ORE | USART_SR_FE | USART_SR_NE)) != 0u) {
-            (void)U()->SR;
-            (void)U()->DR;                 // ORE снимается чтением DR
+            const bool dma_rx = rx_dma_active_;
+            (void)static_cast<uint32_t>(U()->SR);
+            // При активном DMA-RX DR принадлежит DMA: чтение украло бы
+            // байт потока. Сначала снимаем операцию и останавливаем канал.
+            if (!dma_rx) (void)static_cast<uint32_t>(U()->DR);    // ORE снимается чтением DR
             failOperation(Status::HardwareError);
+            if (dma_rx) {
+                // Канал уже остановлен — теперь DR свободен, снимаем флаги.
+                (void)static_cast<uint32_t>(U()->SR);
+                (void)static_cast<uint32_t>(U()->DR);
+            }
             return;
         }
 
@@ -333,10 +341,34 @@ private:
         // Конец пачки (IDLE) проверяется после вычитывания DR, чтобы
         // последний байт попал в буфер; read(64) на 4 байтах вернёт 4.
         if ((sr & USART_SR_IDLE) != 0u) {
-            (void)U()->SR;
-            // IDLE снимается чтением SR и DR, но при DMA-приёме DR читает
-            // DMA — чтение украло бы байт; операцию всё равно завершаем.
-            if (!rx_dma_active_) (void)U()->DR;
+            if (rx_dma_active_) {
+                // Считаем принятое до остановки канала: после stopRxDma
+                // rxReceived() уже не увидит остаток DMA.
+                const Size dma_got = rxReceived();
+                stopRxDma();
+                // Канал остановлен — DR снова можно читать без кражи байта
+                // у DMA. Забираем байт, если он успел прийти, и снимаем IDLE.
+                Size got = dma_got;
+                while (got < rx_cap_ && (U()->SR & USART_SR_RXNE) != 0u) {
+                    rx_buf_[got++] = static_cast<uint8_t>(U()->DR & 0xFFu);
+                }
+                if ((U()->SR & USART_SR_IDLE) != 0u) {
+                    (void)static_cast<uint32_t>(U()->SR);
+                    (void)static_cast<uint32_t>(U()->DR);         // RXNE пуст — байт не потерян
+                }
+                if (got > 0u) {
+                    finishRx(got);
+                    return;
+                }
+                // IDLE до первого байта: канал перезапускаем, иначе приём
+                // навсегда остался бы без DMA.
+                if (startRxDma(rx_cap_) != Status::Ok) {
+                    finishRxError(Status::HardwareError);
+                }
+                return;
+            }
+            (void)static_cast<uint32_t>(U()->SR);
+            (void)static_cast<uint32_t>(U()->DR);
             if (rx_busy_) {
                 const Size got = rxReceived();
                 if (got > 0u) {
@@ -371,8 +403,14 @@ private:
     // Снять IDLE: по RM0008 чтением SR, затем DR (только если флаг стоит).
     void clearIdleFlag() noexcept {
         if ((U()->SR & USART_SR_IDLE) == 0u) return;
-        (void)U()->SR;
-        (void)U()->DR;
+        // RXNE означает, что в DR лежит принятый байт: чтение DR ради
+        // снятия IDLE молча уничтожило бы его. При активном DMA DR вообще
+        // принадлежит каналу. В этих случаях флаг снимает обработчик после
+        // того, как байт забран в буфер.
+        if ((U()->SR & USART_SR_RXNE) != 0u) return;
+        if (rx_dma_active_) return;
+        (void)static_cast<uint32_t>(U()->SR);
+        (void)static_cast<uint32_t>(U()->DR);
     }
 
     // Сколько байт принято: у DMA capacity - CNDTR, у драйвера rx_pos_.

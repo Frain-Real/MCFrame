@@ -355,6 +355,7 @@ void UsartModel::reset() noexcept {
     tx_hold_ = tx_shift_ = 0u;
     hold_valid_ = shift_valid_ = false;
     overflow_ = false;
+    dr_read_while_dma_ = false;
     auto_tick = false;
 }
 
@@ -366,6 +367,7 @@ uint32_t UsartModel::onRegRead(uint8_t index) noexcept {
         return v;
     }
     if (index == kDr) {
+        if ((val_[kCr3] & USART_CR3_DMAR) != 0u) dr_read_while_dma_ = true;
         const uint32_t v = val_[kDr] & 0xFFu;
         // Чтение DR снимает RXNE, IDLE и ошибки приёма.
         sr_ &= ~static_cast<uint32_t>(USART_SR_RXNE | USART_SR_IDLE |

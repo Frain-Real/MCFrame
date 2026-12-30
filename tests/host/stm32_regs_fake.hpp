@@ -432,6 +432,8 @@ public:
 
     /// Линия замолчала (IDLE) — конец пачки.
     void leaveIdle() noexcept;
+    /// Было ли чтение DR, пока активен DMA-RX (драйвер не должен этого делать).
+    bool drReadWhileDmaActive() const noexcept { return dr_read_while_dma_; }
 
     /// Один шаг передатчика: DR -> сдвиговый регистр -> линия.
     void tick() noexcept;
@@ -478,6 +480,7 @@ private:
     bool    hold_valid_  = false;
     bool    shift_valid_ = false;
     bool    overflow_    = false;   // для диагностики тестов
+    bool    dr_read_while_dma_ = false;
 };
 
 class I2cModel {
