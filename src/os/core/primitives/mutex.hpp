@@ -55,6 +55,9 @@ namespace pi {
     void refresh_task(TaskHandler t) noexcept;
     /// Пересчитать владельца мьютекса (после изменения очереди ожидания).
     void refresh_owner(mutex& m) noexcept;
+    /// Пропустить PI-подъём от задачи t вверх по цепочке её владельцев
+    /// (действующий приоритет самой t уже обновлён).
+    void propagate_chain(TaskHandler t) noexcept;
 } // namespace pi
 
 /// Мьютекс: приоритетная очередь ожидания, наследование приоритета и потолок.
@@ -74,6 +77,7 @@ class mutex {
     friend uint32_t pi::compute_target(TaskHandler t) noexcept;
     friend void pi::refresh_task(TaskHandler t) noexcept;
     friend void pi::refresh_owner(mutex& m) noexcept;
+    friend void pi::propagate_chain(TaskHandler t) noexcept;
     friend void pi::task_priority_changed(TaskHandler t) noexcept;
 
     void link_owner(TaskHandler self) noexcept {
@@ -101,6 +105,9 @@ class mutex {
         if (self->priority_ < target) target = self->priority_;
         if (target != owner_->priority_) {
             (void)sched_api::set_effective_priority(owner_, target);
+            // Владелец сам может ждать другой мьютекс: поднимаем и его
+            // владельца, иначе вложенная PI-цепочка остаётся без подъёма.
+            pi::propagate_chain(owner_);
         }
     }
 
@@ -252,14 +259,7 @@ namespace pi {
         if (m.owner_ != nullptr) refresh_task(m.owner_);
     }
 
-    inline void task_priority_changed(TaskHandler t) noexcept {
-        if (t == nullptr) return;
-        const uint32_t target = compute_target(t);
-        if (t->priority_ != target) {
-            (void)sched_api::set_effective_priority(t, target);
-        }
-        // Даже если действующий приоритет не изменился, смена базы ожидающего
-        // влияет на владельца мьютекса, на котором задача стоит.
+    inline void propagate_chain(TaskHandler t) noexcept {
         TaskHandler cur = t;
         for (uint32_t guard = 0; guard < kMaxTasks && cur != nullptr; ++guard) {
             mutex* w = cur->pi_wait_mutex_;
@@ -270,6 +270,17 @@ namespace pi {
             (void)sched_api::set_effective_priority(o, ot);
             cur = o;
         }
+    }
+
+    inline void task_priority_changed(TaskHandler t) noexcept {
+        if (t == nullptr) return;
+        const uint32_t target = compute_target(t);
+        if (t->priority_ != target) {
+            (void)sched_api::set_effective_priority(t, target);
+        }
+        // Даже если действующий приоритет не изменился, смена базы ожидающего
+        // влияет на владельца мьютекса, на котором задача стоит.
+        propagate_chain(t);
     }
 } // namespace pi
 

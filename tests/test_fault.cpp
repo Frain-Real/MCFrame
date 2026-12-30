@@ -325,6 +325,59 @@ void advance_tick_hook(void* arg) noexcept {
     auto* c = static_cast<AdvanceTickCtx*>(arg);
     if (c != nullptr && c->s != nullptr) c->s->advance_ticks(1u);
 }
+
+struct ChainInnerCtx {
+    embed::scheduler* s = nullptr;
+    embed::task* mid = nullptr;
+    embed::task* low = nullptr;
+    uint32_t mid_priority = 0xFFFFFFFFu;
+    uint32_t low_priority = 0xFFFFFFFFu;
+};
+
+void chain_inner_hook(void* arg) noexcept {
+    auto* c = static_cast<ChainInnerCtx*>(arg);
+    if (c == nullptr) return;
+    if (c->mid != nullptr) c->mid_priority = c->mid->priority();
+    if (c->low != nullptr) c->low_priority = c->low->priority();
+    // Дедлайн high (1 тик) истекает, mid (100) и low (без таймаута) — нет.
+    if (c->s != nullptr) c->s->advance_ticks(1u);
+}
+
+struct ChainOuterCtx {
+    embed::scheduler* s = nullptr;
+    embed::task* mid = nullptr;
+    embed::task* low = nullptr;
+    embed::task* high = nullptr;
+    embed::mutex* m1 = nullptr;
+    ChainInnerCtx inner{};
+    embed::Status high_status = embed::Status::Fault;
+    uint32_t after_mid = 0xFFFFFFFFu;
+    uint32_t after_low = 0xFFFFFFFFu;
+};
+
+void chain_outer_hook(void* arg) noexcept {
+    auto* c = static_cast<ChainOuterCtx*>(arg);
+    if (c == nullptr || c->s == nullptr || c->high == nullptr) return;
+
+    // mid уже спит на m2; high (prio 1) вытесняет всех.
+    c->s->context_switch();
+
+    c->inner.s = c->s;
+    c->inner.mid = c->mid;
+    c->inner.low = c->low;
+    c->s->set_block_hook(&chain_inner_hook, &c->inner);
+    c->high_status = c->m1->lock(1u);
+    c->s->set_block_hook(nullptr, nullptr);
+
+    c->after_mid = c->mid != nullptr ? c->mid->priority() : 0xFFFFFFFFu;
+    c->after_low = c->low != nullptr ? c->low->priority() : 0xFFFFFFFFu;
+
+    // Будим mid по его дедлайну (100 тиков), снимаем высокоприоритетный
+    // high и возвращаем контекст mid, чтобы lock() завершил Timeout.
+    c->s->advance_ticks(99u);
+    (void)c->s->remove_task(c->high);
+    c->s->context_switch();
+}
 #endif
 
 void test_scheduler_objects() {
@@ -515,6 +568,79 @@ void test_mutex_boost_rollback() {
 #endif
 }
 
+void test_mutex_pi_chain() {
+#if MCFRAME_TEST_HOOKS
+    (void)std::puts("mutex priority inheritance chain:");
+
+    using embed::Status;
+    using embed::scheduler;
+    using embed::task;
+
+    scheduler& s = scheduler::instance();
+    embed::TaskHandler low = s.current_task();
+    check("есть текущая задача-владелец (low)", low != nullptr);
+    if (low == nullptr) return;
+
+    check("low base -> 6", s.set_priority(low, 6u) == Status::Ok);
+    check("low base_priority == 6", low->base_priority() == 6u);
+
+    embed::mutex m2;
+    check("low захватил m2", m2.lock() == Status::Ok);
+    // low держит m2 и спит без таймаута, чтобы не оказаться в ready-очереди.
+    check("low усыплён без таймаута", s.sleep() == Status::Ok);
+
+    static task mid, high;
+    static uint32_t mid_stack[96];
+    static uint32_t high_stack[96];
+
+    check("mid init", mid.init(&body, nullptr, "mid_pi", 96u, 4u) == Status::Ok);
+    check("add mid", s.add_task(&mid, mid_stack, 96u));
+    s.context_switch();
+    check("mid стал текущим", s.current_task() == &mid);
+
+    embed::mutex m1;
+    check("mid захватил m1", m1.lock() == Status::Ok);
+
+    check("high init", high.init(&body, nullptr, "high_pi", 96u, 1u) == Status::Ok);
+    check("add high", s.add_task(&high, high_stack, 96u));
+
+    ChainOuterCtx ctx;
+    ctx.s = &s;
+    ctx.mid = &mid;
+    ctx.low = low;
+    ctx.high = &high;
+    ctx.m1 = &m1;
+    s.set_block_hook(&chain_outer_hook, &ctx);
+    const Status st = m2.lock(100u);
+    s.set_block_hook(nullptr, nullptr);
+
+    check("lock(mid, 100) завершился по таймауту", st == Status::Timeout);
+    check("high.lock(1) завершился по таймауту",
+          ctx.high_status == Status::Timeout);
+    check("boost дошёл до mid", ctx.inner.mid_priority == 1u);
+    check("boost прошёл по цепочке до low (владельца m2)",
+          ctx.inner.low_priority == 1u);
+    check("после таймаута high mid откатан к base",
+          ctx.after_mid == 4u);
+    check("после таймаута high low откатан к 4",
+          ctx.after_low == 4u);
+    check("текущая задача — mid", s.current_task() == &mid);
+    check("после снятия ожидающих low восстановлен к base 6",
+          low->priority() == low->base_priority() && low->base_priority() == 6u);
+    check("m2 остался у low", m2.locked() && m2.owner() == low);
+
+    // Возвращаем low в ready, снимаем mid и отдаём контекст low.
+    check("wakeup(low)", s.wakeup(low) == Status::Ok);
+    check("remove mid", s.remove_task(&mid) == Status::Ok);
+    s.context_switch();
+    check("low снова текущий", s.current_task() == low);
+    m2.unlock();
+    check("m2 освобождён", !m2.locked());
+
+    (void)s.set_priority(low, 5u);
+#endif
+}
+
 }
 
 int main() {
@@ -526,6 +652,7 @@ int main() {
     test_wait_queue();
     test_scheduler_objects();
     test_mutex_boost_rollback();
+    test_mutex_pi_chain();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {
