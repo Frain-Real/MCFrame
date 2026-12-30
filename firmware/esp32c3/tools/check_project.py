@@ -5,10 +5,72 @@ The real check is `idf.py build` with ESP-IDF. This script catches missing
 files/definitions in environments where IDF is not installed.
 """
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT.parent.parent
+
+
+def parse_sdkconfig(text: str):
+    """Вернуть (values, duplicates) для sdkconfig/sdkconfig.defaults.
+
+    В ESP-IDF действует последнее значение ключа, поэтому дубль — это не
+    безобидная копия, а скрытое изменение итогового конфига. Ловим его
+    до сборки: сгенерированный sdkconfig тоже проверяем, если он есть.
+    """
+    values = {}
+    duplicates = {}
+    not_set = re.compile(r"^#\s*(CONFIG_[A-Za-z0-9_]+) is not set$")
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        match = not_set.match(line)
+        if match:
+            key, value = match.group(1), "n"
+        elif line.startswith("#"):
+            continue
+        elif "=" in line:
+            key, value = (part.strip() for part in line.split("=", 1))
+        else:
+            continue
+        duplicates.setdefault(key, []).append(lineno)
+        values[key] = value
+    duplicate_keys = {k: lines for k, lines in duplicates.items() if len(lines) > 1}
+    return values, duplicate_keys
+
+
+def check_sdkconfig(label: str, values: dict):
+    required = {
+        "CONFIG_IDF_TARGET": '"esp32c3"',
+        "CONFIG_FREERTOS_HZ": "1000",
+        "CONFIG_FREERTOS_UNICORE": "y",
+        "CONFIG_PARTITION_TABLE_CUSTOM": "y",
+        "CONFIG_BT_ENABLED": "y",
+        "CONFIG_BT_NIMBLE_ENABLED": "y",
+        "CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP": "n",
+        "CONFIG_NVS_ENCRYPTION": "y",
+        "CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC": "y",
+        # Документированная политика: BLE-пейринг/безопасность отключены.
+        "CONFIG_BT_NIMBLE_SECURITY_ENABLE": "n",
+        "CONFIG_BT_NIMBLE_SM_SC": "n",
+        "CONFIG_BT_NIMBLE_SM_LEGACY": "n",
+        # Политика assertions: утверждения отключены, SILENT не включён.
+        "CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE": "y",
+    }
+    for key, expected in required.items():
+        actual = values.get(key)
+        if actual != expected:
+            print(f"{label}: {key} must be {expected!r}, got {actual!r}",
+                  file=sys.stderr)
+            return False
+    # Отсутствие SILENT в сгенерированном конфиге равносильно выключению.
+    if values.get("CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT", "n") != "n":
+        print(f"{label}: CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT "
+              "must not be enabled", file=sys.stderr)
+        return False
+    return True
 
 
 def main() -> int:
@@ -49,13 +111,28 @@ def main() -> int:
         print("partitions.csv exceeds 4 MB", file=sys.stderr)
         return 1
 
-    sdk = (ROOT / "sdkconfig.defaults").read_text()
-    for needle in ["CONFIG_FREERTOS_HZ=1000", "CONFIG_FREERTOS_UNICORE=y",
-                   "CONFIG_PARTITION_TABLE_CUSTOM=y", "CONFIG_BT_ENABLED=y",
-                   "CONFIG_BT_NIMBLE_ENABLED=y", "CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n",
-                   "CONFIG_NVS_ENCRYPTION=y", "CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y"]:
-        if needle not in sdk:
-            print(f"sdkconfig missing {needle}", file=sys.stderr)
+    defaults_text = (ROOT / "sdkconfig.defaults").read_text()
+    defaults, duplicates = parse_sdkconfig(defaults_text)
+    if duplicates:
+        for key, lines in sorted(duplicates.items()):
+            print(f"sdkconfig.defaults: duplicate {key} at lines "
+                  f"{', '.join(map(str, lines))}", file=sys.stderr)
+        return 1
+    if not check_sdkconfig("sdkconfig.defaults", defaults):
+        return 1
+
+    # После `idf.py build` рядом лежит итоговый sdkconfig: именно он идёт в
+    # сборку, поэтому проверяем и его (значения из defaults могут быть
+    # переопределены Kconfig-зависимостями). В статическом CI-джобе файла нет.
+    generated = ROOT / "sdkconfig"
+    if generated.is_file():
+        values, duplicates = parse_sdkconfig(generated.read_text())
+        if duplicates:
+            for key, lines in sorted(duplicates.items()):
+                print(f"sdkconfig: duplicate {key} at lines "
+                      f"{', '.join(map(str, lines))}", file=sys.stderr)
+            return 1
+        if not check_sdkconfig("sdkconfig", values):
             return 1
 
     print("ESP32-C3 project: static checks OK")
