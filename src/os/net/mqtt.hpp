@@ -251,6 +251,9 @@ public:
                 }
                 return Status::Timeout;
             }
+            // Тело слишком большого пакета уже вычитано из потока — граница
+            // следующего пакета сохранена, соединение можно не рвать.
+            if (st == Status::NoMemory) return st;
             close();
             schedule_reconnect();
             return st;
@@ -385,6 +388,20 @@ private:
         return Status::Ok;
     }
 
+    /// Вычитать и отбросить len байт тела, не помещающегося в rx_.
+    Status discard_bytes(Size len, uint32_t timeout_ms) noexcept {
+        uint8_t tmp[32]{};
+        while (len > 0u) {
+            const Size want = (len > sizeof(tmp)) ? sizeof(tmp) : len;
+            Size got = 0u;
+            const Status st = sock_->recv(tmp, want, got, timeout_ms);
+            if (st != Status::Ok) return st;
+            if (got == 0u) return Status::Unavailable;
+            len -= got;
+        }
+        return Status::Ok;
+    }
+
     Status read_packet(uint32_t timeout_ms) noexcept {
         if (sock_ == nullptr) return Status::Unavailable;
         uint8_t hdr = 0u;
@@ -402,7 +419,23 @@ private:
             mult *= 128u;
             if (i == 3u) return Status::Corruption;
         }
-        if (rem > Capacity) return Status::NoMemory;
+        if (rem > Capacity) {
+            // Пакет не помещается в rx_: вычитываем тело целиком, чтобы
+            // граница следующего пакета осталась на месте. Сам пакет
+            // отбрасывается, вызывающий получает NoMemory.
+            rx_type_ = 0u;
+            rx_len_ = 0u;
+            const Status ds = discard_bytes(rem, timeout_ms);
+            if (ds == Status::Ok) {
+                last_rx_ms_ = now_ms();
+                return Status::NoMemory;
+            }
+            // Тело дочитать не удалось — поток разсинхронизирован; закрываем
+            // соединение, чтобы остаток не был принят за пакеты.
+            close();
+            schedule_reconnect();
+            return ds;
+        }
         if (rem > 0u) {
             st = recv_exact(rx_, rem, timeout_ms);
             if (st != Status::Ok) return st;
