@@ -3,6 +3,7 @@
 #pragma GCC optimize("Os")
 #endif
 #include "fault.hpp"
+#include "../crypto/crc.hpp"
 
 #include <cstddef>
 
@@ -29,31 +30,18 @@ Record g_record{};
 bool g_initialized = false;
 bool g_had_fault   = false;
 
-/// CRC-32 (IEEE 802.3, полином 0xEDB88320) до поля crc.
-uint32_t crc32(const uint8_t* data, embed::Size len) noexcept {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (embed::Size i = 0u; i < len; ++i) {
-        crc ^= data[i];
-        for (uint32_t bit = 0u; bit < 8u; ++bit) {
-            crc = (crc & 1u) ? ((crc >> 1u) ^ 0xEDB88320u) : (crc >> 1u);
-        }
-    }
-    return ~crc;
-}
-
 embed::Size record_crc_len() noexcept {
     return offsetof(Record, crc);
 }
 
 void update_crc(Record& r) noexcept {
-    r.crc = crc32(reinterpret_cast<const uint8_t*>(&r), record_crc_len());
+    r.crc = embed::crypto::Crc32Zlib::compute(&r, record_crc_len());
 }
 
 bool record_valid(const Record& r) noexcept {
     if (r.magic != embed::fault::kMagic) return false;
     if (r.version != embed::fault::kVersion) return false;
-    const uint32_t want = crc32(reinterpret_cast<const uint8_t*>(&r),
-                                record_crc_len());
+    const uint32_t want = embed::crypto::Crc32Zlib::compute(&r, record_crc_len());
     return want == r.crc;
 }
 
