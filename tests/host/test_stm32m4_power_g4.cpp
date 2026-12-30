@@ -1,6 +1,7 @@
 // Регрессия G4: RTCv3/TAMP, PWR CR1/CR2, RCC PLLCFGR по G4-раскладке.
 #include "stm32m4_regs_fake.hpp"
 #include "rtc_m4.hpp"
+#include "os/iplatform.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -65,6 +66,7 @@ extern "C" void SystemInit(void) {
 
 namespace embed::platform {
 uint32_t power_deep_sleep(uint32_t max_ms) noexcept;
+extern WatchdogOps kWatchdogOps;
 }
 
 using namespace embed::test;
@@ -184,12 +186,50 @@ static void test_g4_rounding_and_non_rtc() noexcept {
     EXPECT(!g_rtc.unlocked(), "G4 non-RTC path restores RTC write protection");
 }
 
+static void test_g4_iwdg_prescaler_selection() noexcept {
+    const embed::platform::WatchdogOps& wd = embed::platform::kWatchdogOps;
+    EXPECT(wd.closest_timeout_ms(512u) == 512u, "G4 IWDG 512 ms boundary");
+    EXPECT(wd.closest_timeout_ms(513u) == 513u, "G4 IWDG 513 ms");
+    EXPECT(wd.closest_timeout_ms(5000u) == 5000u, "G4 IWDG 5 s");
+    EXPECT(wd.closest_timeout_ms(32768u) == 32768u, "G4 IWDG max timeout");
+    EXPECT(wd.closest_timeout_ms(32769u) == 0u, "G4 IWDG above max");
+
+    bool ok = true;
+    for (uint32_t ms = 1u; ms <= 32769u && ok; ++ms) {
+        uint32_t exp_pr = 0u, exp_rlr = 0u;
+        bool found = false;
+        for (uint32_t pr = 0u; pr < 7u; ++pr) {
+            const uint64_t div = 4ull << pr;
+            const uint64_t ticks =
+                (static_cast<uint64_t>(ms) * 32000u + 1000ull * div - 1ull) / (1000ull * div);
+            if (ticks == 0u || ticks > 4096u) continue;
+            exp_pr = pr;
+            exp_rlr = static_cast<uint32_t>(ticks - 1u);
+            found = true;
+            break;
+        }
+        if (!found) {
+            ok = (wd.closest_timeout_ms(ms) == 0u) && !wd.start(ms);
+            continue;
+        }
+        const uint32_t closest = wd.closest_timeout_ms(ms);
+        const uint64_t actual =
+            (static_cast<uint64_t>(exp_rlr + 1u) * (4ull << exp_pr) * 1000ull) / 32000u;
+        ok = (closest == actual) && (closest >= ms);
+        g_iwdg.reset();
+        ok = ok && wd.start(ms) && (g_iwdg.pr == exp_pr) && (g_iwdg.rlr == exp_rlr);
+    }
+    EXPECT(ok, "G4 IWDG exhaustive 1..32769 ms selection");
+    reset_all();
+}
+
 int main() {
     test_g4_wakeup_source();
     test_g4_rtc_uses_tamp_backup();
     test_g4_rtc_uninitialized();
     test_g4_clock_restore_with_hse_pll();
     test_g4_rounding_and_non_rtc();
+    test_g4_iwdg_prescaler_selection();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

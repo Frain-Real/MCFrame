@@ -160,44 +160,57 @@ PowerOps kPowerOps{&power_caps, &power_sysclk, &power_profile,
 
 // ── IWDG F4/G4 ───────────────────────────────────────────────────────────────
 constexpr uint32_t kIwdgLsiHz = 32000u;
+// IWDG_PR = 0..6 => делители 4, 8, 16, 32, 64, 128, 256.
+constexpr uint32_t kIwdgPrescalerCount = 7u;
+constexpr uint32_t kIwdgReloadMax      = 4096u;   // RLR 12 бит, считает RLR+1
+
+struct IwdgChoice {
+    uint32_t pr         = 0u;
+    uint32_t rlr        = 0u;
+    uint32_t timeout_ms = 0u;
+};
+
+// Подобрать ближайший таймаут не меньше requested_ms. Малый предделитель
+// даёт лучшее разрешение, поэтому берём первый, в который влезает RLR.
+bool choose_iwdg(uint32_t requested_ms, IwdgChoice& out) noexcept {
+    if (requested_ms == 0u) return false;
+    for (uint32_t pr = 0u; pr < kIwdgPrescalerCount; ++pr) {
+        const uint64_t div = 4ull << pr;
+        const uint64_t num = static_cast<uint64_t>(requested_ms) * kIwdgLsiHz;
+        const uint64_t den = 1000ull * div;
+        // Считаем с запасом вверх: сработать раньше срока нельзя.
+        const uint64_t ticks = (num + den - 1ull) / den;
+        if (ticks == 0ull || ticks > kIwdgReloadMax) continue;
+        out.pr         = pr;
+        out.rlr        = static_cast<uint32_t>(ticks) - 1u;
+        out.timeout_ms = static_cast<uint32_t>((ticks * div * 1000ull) / kIwdgLsiHz);
+        return true;
+    }
+    return false;
+}
+
 uint32_t wd_caps() noexcept {
     return static_cast<uint32_t>(WatchdogCaps::Hardware) |
            static_cast<uint32_t>(WatchdogCaps::ResetCause) |
            static_cast<uint32_t>(WatchdogCaps::BackupNote);
 }
 uint32_t wd_closest(uint32_t requested_ms) noexcept {
-    if (requested_ms == 0u) return 0u;
-    static constexpr uint32_t divs[4] = {4u, 8u, 32u, 128u};
-    for (uint32_t d = 0u; d < 4u; ++d) {
-        const uint64_t denom = 1000u * divs[d];
-        uint64_t ticks = (static_cast<uint64_t>(requested_ms) * kIwdgLsiHz + denom - 1u) / denom;
-        if (ticks > 4096u) ticks = 4096u;
-        if (ticks > 0u && ticks <= 4096u) {
-            return static_cast<uint32_t>((ticks * divs[d] * 1000u) / kIwdgLsiHz);
-        }
-    }
-    return static_cast<uint32_t>((4095ull * 128u * 1000u) / kIwdgLsiHz);
+    IwdgChoice choice{};
+    return choose_iwdg(requested_ms, choice) ? choice.timeout_ms : 0u;
 }
 bool wd_start(uint32_t timeout_ms) noexcept {
-    if (timeout_ms == 0u) return false;
-    static constexpr uint32_t divs[4] = {4u, 8u, 32u, 128u};
-    for (uint32_t d = 0u; d < 4u; ++d) {
-        const uint64_t ticks = (static_cast<uint64_t>(timeout_ms) * kIwdgLsiHz) /
-                               (1000u * divs[d]);
-        if (ticks >= 1u && ticks <= 4096u) {
-            IWDG->KR = 0x5555u;
-            // PVU/RVU: запись PR/RLR применяется не мгновенно.
-            for (uint32_t g = 100000u; (IWDG->SR & 1u) != 0u && g != 0u; --g) { }
-            IWDG->PR = d;
-            for (uint32_t g = 100000u; (IWDG->SR & 2u) != 0u && g != 0u; --g) { }
-            IWDG->RLR = static_cast<uint32_t>(ticks) - 1u;
-            for (uint32_t g = 100000u; (IWDG->SR & 2u) != 0u && g != 0u; --g) { }
-            IWDG->KR = 0xAAAAu;
-            IWDG->KR = 0xCCCCu;
-            return true;
-        }
-    }
-    return false;
+    IwdgChoice choice{};
+    if (!choose_iwdg(timeout_ms, choice)) return false;
+    IWDG->KR = 0x5555u;
+    // PVU/RVU: запись PR/RLR применяется не мгновенно.
+    for (uint32_t g = 100000u; (IWDG->SR & 1u) != 0u && g != 0u; --g) { }
+    IWDG->PR = choice.pr;
+    for (uint32_t g = 100000u; (IWDG->SR & 2u) != 0u && g != 0u; --g) { }
+    IWDG->RLR = choice.rlr;
+    for (uint32_t g = 100000u; (IWDG->SR & 2u) != 0u && g != 0u; --g) { }
+    IWDG->KR = 0xAAAAu;
+    IWDG->KR = 0xCCCCu;
+    return true;
 }
 void wd_kick() noexcept { IWDG->KR = 0xAAAAu; }
 bool wd_stop() noexcept { return false; }

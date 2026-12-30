@@ -1,6 +1,7 @@
 // Регрессия deep sleep F4/G4: RTC wakeup 1 Гц (WUCKSEL) -> EXTI22 -> NVIC, снимается после STOP.
 #include "stm32m4_regs_fake.hpp"
 #include "rtc_m4.hpp"
+#include "os/iplatform.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -60,6 +61,7 @@ extern "C" void SystemInit(void) {
 
 namespace embed::platform {
 uint32_t power_deep_sleep(uint32_t max_ms) noexcept;
+extern WatchdogOps kWatchdogOps;
 }
 
 using namespace embed::test;
@@ -249,6 +251,59 @@ static void test_non_rtc_wakeup() noexcept {
     EXPECT(!g_rtc.unlocked(), "non-RTC path restores RTC write protection");
 }
 
+static void test_iwdg_prescaler_selection() noexcept {
+    const embed::platform::WatchdogOps& wd = embed::platform::kWatchdogOps;
+    EXPECT(wd.closest_timeout_ms(0u) == 0u, "IWDG 0 ms unsupported");
+    EXPECT(wd.closest_timeout_ms(512u) == 512u, "IWDG 512 ms boundary");
+    EXPECT(wd.closest_timeout_ms(513u) == 513u, "IWDG 513 ms moves to next prescaler");
+    EXPECT(wd.closest_timeout_ms(32768u) == 32768u, "IWDG max timeout 32.768 s");
+    EXPECT(wd.closest_timeout_ms(32769u) == 0u, "IWDG above max unsupported");
+
+    struct Case { uint32_t ms; uint32_t pr; uint32_t rlr; };
+    const Case cases[] = {
+        {512u, 0u, 4095u},       // /4
+        {513u, 1u, 2051u},       // /8
+        {1000u, 1u, 3999u},      // /8
+        {5000u, 4u, 2499u},      // /64: старый индекс как PR давал /16
+        {32768u, 6u, 4095u},     // /256
+    };
+    for (const Case& c : cases) {
+        g_iwdg.reset();
+        EXPECT(wd.start(c.ms), "IWDG start succeeds");
+        EXPECT(g_iwdg.pr == c.pr, "IWDG PR is prescaler code, not array index");
+        EXPECT(g_iwdg.rlr == c.rlr, "IWDG RLR rounds up to full tick");
+        EXPECT(g_iwdg.kr == 0xCCCCu, "IWDG started");
+    }
+
+    bool ok = true;
+    for (uint32_t ms = 1u; ms <= 32769u && ok; ++ms) {
+        uint32_t exp_pr = 0u, exp_rlr = 0u;
+        bool found = false;
+        for (uint32_t pr = 0u; pr < 7u; ++pr) {
+            const uint64_t div = 4ull << pr;
+            const uint64_t ticks =
+                (static_cast<uint64_t>(ms) * 32000u + 1000ull * div - 1ull) / (1000ull * div);
+            if (ticks == 0u || ticks > 4096u) continue;
+            exp_pr = pr;
+            exp_rlr = static_cast<uint32_t>(ticks - 1u);
+            found = true;
+            break;
+        }
+        if (!found) {
+            ok = (wd.closest_timeout_ms(ms) == 0u) && !wd.start(ms);
+            continue;
+        }
+        const uint32_t closest = wd.closest_timeout_ms(ms);
+        const uint64_t actual =
+            (static_cast<uint64_t>(exp_rlr + 1u) * (4ull << exp_pr) * 1000ull) / 32000u;
+        ok = (closest == actual) && (closest >= ms);
+        g_iwdg.reset();
+        ok = ok && wd.start(ms) && (g_iwdg.pr == exp_pr) && (g_iwdg.rlr == exp_rlr);
+    }
+    EXPECT(ok, "IWDG exhaustive 1..32769 ms selection");
+    reset_all();
+}
+
 int main() {
     test_wakeup_source_1hz();
     test_one_second_boundary();
@@ -259,6 +314,7 @@ int main() {
     test_rtc_hse_source_rejected();
     test_wakeup_timer_rounding();
     test_non_rtc_wakeup();
+    test_iwdg_prescaler_selection();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;
