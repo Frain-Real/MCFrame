@@ -70,6 +70,40 @@ elif [[ "${TARGET}" != "mock" ]]; then
     fi
 fi
 
+# Первый запуск: коротко объясняем, что нужно и что появится.
+if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
+    echo "Первый запуск: ${TARGET} / ${BUILD_TYPE}, каталог ${BUILD_DIR}"
+    echo "  cmake: $(cmake --version | head -n1)"
+    case "${TARGET}" in
+        mock)
+            echo "  Нужны: cmake >= 3.20 и компилятор C++ (g++ или clang++);"
+            echo "         в Debug включаются ASan/UBSan."
+            echo "  Соберутся: ${BUILD_DIR}/example/example_host,"
+            echo "             ${BUILD_DIR}/bootloader/bootloader_host и тесты."
+            echo "  Дальше: ${BUILD_DIR}/example/example_host"
+            echo "          ctest --test-dir ${BUILD_DIR} --output-on-failure"
+            ;;
+        stm32)
+            echo "  Нужны: arm-none-eabi-gcc; для Release/LTO — arm-none-eabi-gcc-ar;"
+            echo "         для прошивки — st-flash (STM32CubeProgrammer/OpenOCD тоже подходят)."
+            echo "  Соберутся: ${BUILD_DIR}/example_fw.bin/.hex (flat, 0x08000000)"
+            echo "             и ${BUILD_DIR}/bootloader_fw.bin/.hex (с 0x08000000)."
+            echo "  Образ со слотами и OTA: ./build.sh stm32 Release -DMCFRAME_IMAGE=slot"
+            ;;
+        stm32f4|stm32g4)
+            echo "  Нужны: arm-none-eabi-gcc; для прошивки — st-flash/OpenOCD."
+            echo "  Соберутся self-test ${BUILD_DIR}/firmware/phase2/phase2_fw.elf,"
+            echo "             ${BUILD_DIR}/firmware/phase3/phase3_fw.elf и загрузчик."
+            ;;
+        esp32c3)
+            echo "  Phase 0 stub: достаточно cmake и компилятора C++;"
+            echo "          для реальной сборки — ESP-IDF (firmware/esp32c3)."
+            echo "  Проверка матрицы: python3 tools/target_plan.py --target esp32c3"
+            ;;
+    esac
+    echo
+fi
+
 STUB_ARGS=()
 case "${TARGET}" in
     esp32c3) STUB_ARGS+=("-DMCFRAME_PHASE0_STUB:BOOL=ON") ;;
@@ -87,20 +121,49 @@ cmake --build "${BUILD_DIR}" --parallel
 echo
 echo "Сборка завершена: ${BUILD_DIR}"
 if [[ "${TARGET}" == "mock" ]]; then
-    echo "Запуск:        ${BUILD_DIR}/example/example_host"
-    echo "Загрузчик:     ${BUILD_DIR}/bootloader/bootloader_host"
+    echo "Артефакты:"
+    echo "  пример:      ${BUILD_DIR}/example/example_host"
+    echo "  загрузчик:   ${BUILD_DIR}/bootloader/bootloader_host"
+    echo "Дальше:"
+    echo "  ${BUILD_DIR}/example/example_host"
+    echo "  ctest --test-dir ${BUILD_DIR} --output-on-failure"
 elif [[ "${TARGET}" == "stm32" ]]; then
-    echo "Загрузчик:     ${BUILD_DIR}/bootloader_fw.hex  (.bin) — прошивается с 0x08000000"
-    echo "Приложение:    ${BUILD_DIR}/example_fw.hex     (.bin) — по адресу слота"
-    echo
-    echo "Первая прошивка (программатором):"
-    echo "  st-flash write ${BUILD_DIR}/bootloader_fw.bin 0x08000000"
-    echo "  st-flash write ${BUILD_DIR}/example_fw.bin    0x08005000   # слот A"
-    echo "Дальше образ можно заливать по OTA (в приложении или в загрузчике,"
-    echo "если он собран с -DMCFRAME_BOOTLOADER_OTA=ON)."
+    # Режим образа берём из кэша CMake: аргумент мог быть передан через
+    # -DMCFRAME_IMAGE=..., а подсказка должна совпадать с тем, что собрано.
+    IMAGE_MODE="$(sed -n 's/^MCFRAME_IMAGE:[A-Z]*=//p' "${BUILD_DIR}/CMakeCache.txt" | head -n1)"
+    SLOT_A_OFFSET="$(sed -n 's/^MCFRAME_FLASH_SLOT0_OFFSET:[A-Z]*=//p' "${BUILD_DIR}/CMakeCache.txt" | head -n1)"
+    if [[ "${SLOT_A_OFFSET}" =~ ^[0-9]+$ ]]; then
+        printf -v SLOT_A_ADDR '0x%08X' "${SLOT_A_OFFSET}"
+    else
+        SLOT_A_ADDR="0x08005000"
+    fi
+    if [[ "${IMAGE_MODE}" == "slot" ]]; then
+        echo "Артефакты (образ со слотами, OTA):"
+        echo "  загрузчик:   ${BUILD_DIR}/bootloader_fw.bin/.hex — 0x08000000"
+        echo "  приложение:  ${BUILD_DIR}/example_fw.bin/.hex    — слот A, ${SLOT_A_ADDR}"
+        echo
+        echo "Первая прошивка (программатором):"
+        echo "  st-flash write ${BUILD_DIR}/bootloader_fw.bin 0x08000000"
+        echo "  st-flash write ${BUILD_DIR}/example_fw.bin    ${SLOT_A_ADDR}"
+        echo "Дальше образ можно заливать по OTA (в приложении или в загрузчике,"
+        echo "если он собран с -DMCFRAME_BOOTLOADER_OTA=ON)."
+    else
+        echo "Артефакты (flat-образ):"
+        echo "  прошивка:    ${BUILD_DIR}/example_fw.bin/.hex — линкуется на 0x08000000"
+        echo "  загрузчик:   ${BUILD_DIR}/bootloader_fw.bin/.hex собирается отдельно;"
+        echo "               flat-образом он не используется и OTA в нём нет."
+        echo
+        echo "Первая прошивка (программатором):"
+        echo "  st-flash write ${BUILD_DIR}/example_fw.bin 0x08000000"
+        echo "Дальше: ./build.sh stm32 Release -DMCFRAME_IMAGE=slot — приложение в слоте A,"
+        echo "        загрузчик с 0x08000000 и обновление по OTA."
+    fi
 elif [[ "${TARGET}" == "stm32f4" || "${TARGET}" == "stm32g4" ]]; then
-    echo "Phase 2 self-test: ${BUILD_DIR}/phase2_fw.elf"
-    echo "Ядро/SysTick/FPU; периферия — Phase 3."
+    echo "Артефакты:"
+    echo "  Phase 2 self-test: ${BUILD_DIR}/firmware/phase2/phase2_fw.elf"
+    echo "  Phase 3 self-test: ${BUILD_DIR}/firmware/phase3/phase3_fw.elf"
+    echo "  загрузчик:         ${BUILD_DIR}/bootloader_fw.bin/.hex"
+    echo "Ядро/SysTick/FPU и периферия; прошивка — Phase 2/3."
 else
     echo "Phase 0 stub: ${TARGET} зарегистрирован."
     echo "Прошивка/драйверы появятся в Phase 4 (C3)."
