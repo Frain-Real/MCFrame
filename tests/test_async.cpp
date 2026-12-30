@@ -778,6 +778,44 @@ int main() {
         check("в железо ничего не записано", g_bus.tx_len == 0u);
     }
 
+    (void)std::puts("add_task rollback restores previous SP:");
+    {
+        scheduler& sched = scheduler::instance();
+        auto body = [](void*) noexcept {};
+
+        // Заполняем реестр задач до kMaxTasks (3 уже зарегистрированы выше).
+        constexpr unsigned kFillers = embed::kMaxTasks - 3u;
+        static task fillers[kFillers];
+        static uint32_t filler_stacks[kFillers][32];
+        unsigned added = 0u;
+        for (unsigned i = 0u; i < kFillers; ++i) {
+            fillers[i].reset();
+            if (fillers[i].init(body, nullptr, "filler", 32u, 7u) != Status::Ok) continue;
+            if (!sched.add_task(&fillers[i], filler_stacks[i], 32u)) continue;
+            ++added;
+            // Освобождаем слот учёта стека: иначе kMaxTrackedTasks (8) не даст
+            // заполнить реестр планировщика до 32 и спровоцировать отказ.
+            g_memory_manager.task_unregister(&fillers[i]);
+        }
+        check("реестр задач заполнен", added == kFillers);
+
+        static task target;
+        static uint32_t old_stack[32];
+        static uint32_t new_stack[32];
+        target.reset();
+        check("target.init()", target.init(body, nullptr, "target", 32u, 0u) == Status::Ok);
+        uint32_t* const old_sp = g_memory_manager.task_stack_init(
+            &target, old_stack, 32u);
+        check("старый SP задачи получен", old_sp != nullptr);
+
+        const bool ok = sched.add_task(&target, new_stack, 32u);
+        check("add_task при полном реестре отклонён", !ok);
+        check("откат вернул SP до task_stack_init",
+              target.load_sp() == old_sp);
+        check("откат вернул состояние idle",
+              target.state() == task_state::idle);
+    }
+
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {
         (void)std::printf(", провалено: %d\n", g_failed);

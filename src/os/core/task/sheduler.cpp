@@ -81,10 +81,13 @@ bool scheduler::add_task(TaskHandler t, uint32_t* stack, Size stack_words,
     if (t == &idle_tcb_)          return false;   // idle создаётся отдельно
     if (all_tasks_.contains(t))   return false;
 
-    if (g_memory_manager.task_stack_init(t, stack, stack_words) == nullptr) return false;
-
+    // Снимаем состояние/SP ДО task_stack_init(): он перезаписывает sp_ и
+    // stack_base_, и откат ниже обязан вернуть именно прежний SP.
     const task_state previous_state = t->state();
     uint32_t* const previous_sp = t->load_sp();
+
+    if (g_memory_manager.task_stack_init(t, stack, stack_words) == nullptr) return false;
+
     bool started_here = false;
 
     // Идемпотентно: задача могла быть переведена в ready (t.start()) до регистрации.
