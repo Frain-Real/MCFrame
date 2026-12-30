@@ -2,7 +2,7 @@
 #
 # Phase 0: цель зарегистрирована, реальный порт — Phase 2.
 # FPU включён в toolchain, но контекстный переход обязан сохранять FPU
-# (см. docs/adr/005-fpu.md), иначе hard-float запрещён.
+# (см. docs/API.md#build), иначе hard-float запрещён.
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR arm)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)

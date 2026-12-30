@@ -22,7 +22,7 @@ set(CMAKE_TOOLCHAIN_FILE "${_toolchain}" CACHE FILEPATH "Toolchain" FORCE)
 project(MCFrame VERSION 0.1.0 LANGUAGES C CXX ASM)
 
 # Модель целей: arch × soc × board × kernel. Phase 0 регистрирует F407/G431/C3
-# как stub-цели без прошивки (см. docs/adr/003-layer-model.md).
+# как stub-цели без прошивки (см. docs/API.md#build).
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/targets.cmake)
 mcframe_resolve_target()
 
