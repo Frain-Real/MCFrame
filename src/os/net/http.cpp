@@ -13,6 +13,14 @@ bool copy_span(char* dst, Size cap, const char* begin, const char* end) noexcept
     dst[n] = '\0';
     return true;
 }
+bool valid_host_char(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+}
+bool valid_path_char(char c) noexcept {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return u > 0x20u && u != 0x7Fu;
+}
 } // namespace
 
 bool parse_url(const char* url, Url& out) noexcept {
@@ -24,6 +32,9 @@ bool parse_url(const char* url, Url& out) noexcept {
 
     const char* host_begin = p;
     while (*p != '\0' && *p != ':' && *p != '/') ++p;
+    for (const char* q = host_begin; q != p; ++q) {
+        if (!valid_host_char(*q)) return false;
+    }
     if (!copy_span(out.host, sizeof(out.host), host_begin, p)) return false;
 
     out.port = out.tls ? 443u : 80u;
@@ -48,7 +59,10 @@ bool parse_url(const char* url, Url& out) noexcept {
     }
     if (*p != '/') return false;
     const char* path_begin = p;
-    while (*p != '\0') ++p;
+    while (*p != '\0') {
+        if (!valid_path_char(*p)) return false;
+        ++p;
+    }
     return copy_span(out.path, sizeof(out.path), path_begin, p);
 }
 

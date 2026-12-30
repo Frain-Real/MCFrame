@@ -57,6 +57,7 @@ public:
     Status recv(void* p, Size cap, Size& got, uint32_t) noexcept override {
         got = 0u;
         if (!open_) return Status::Unavailable;
+        for (uint32_t i = 0u; i < recv_advance_ms; ++i) config::OsTimer::TickIsr();
         if (rx_pos_ >= rx_len_) return eof_ ? Status::Unavailable : Status::Timeout;
         Size n = 0u;
         auto* out = static_cast<uint8_t*>(p);
@@ -112,6 +113,7 @@ public:
     Size rx_len() const noexcept { return rx_len_; }
     void clear_tx() noexcept { tx_len_ = 0u; }
     uint32_t connect_advance_ms = 0u;
+    uint32_t recv_advance_ms = 0u;
 
 private:
     uint8_t rx_[4096]{};
@@ -143,6 +145,8 @@ public:
         tx_len_ = 0u;
         open_ = false;
         on_send_ = nullptr;
+        recv_timeout = 0u;
+        recv_advance = false;
     }
     void set_from(const net::Endpoint& ep) noexcept { default_from_ = ep; }
     void push(const void* p, Size n) noexcept { push_from(p, n, default_from_); }
@@ -184,10 +188,16 @@ public:
         return Status::Ok;
     }
     Status recv_from(net::Endpoint& ep, void* p, Size cap, Size& got,
-                     uint32_t) noexcept override {
+                     uint32_t timeout_ms) noexcept override {
+        recv_timeout = timeout_ms;
         got = 0u;
         if (!open_) return Status::Unavailable;
-        if (q_pos_ >= q_len_) return Status::Timeout;
+        if (q_pos_ >= q_len_) {
+            if (recv_advance) {
+                for (uint32_t i = 0u; i < timeout_ms; ++i) config::OsTimer::TickIsr();
+            }
+            return Status::Timeout;
+        }
         const Datagram& d = q_[q_pos_++];
         const Size m = d.len < cap ? d.len : cap;
         auto* out = static_cast<uint8_t*>(p);
@@ -202,6 +212,8 @@ public:
     bool open() const noexcept override { return open_; }
     Size tx_len() const noexcept { return tx_len_; }
     const uint8_t* tx() const noexcept { return tx_; }
+    uint32_t recv_timeout = 0u;
+    bool recv_advance = false;
 
 private:
     static constexpr Size kQueue = 8u;
@@ -284,6 +296,12 @@ void test_mqtt() {
     const char payload[] = "hello";
     check("publish qos0", c.publish("dev/temp", payload, 5u) == Status::Ok);
     check("PUBLISH type", f.tcp.tx_len() > 2u && (f.tcp.tx()[0] & 0xF0u) == 0x30u);
+    uint8_t big_payload[768]{};
+    f.tcp.clear_tx();
+    check("publish size_t overflow rejected",
+          c.publish("a/b", big_payload, ~Size{0} - 2u) == Status::NoMemory);
+    check("publish over capacity rejected",
+          c.publish("a/b", big_payload, 760u) == Status::NoMemory);
 
     f.tcp.clear_tx();
     const uint8_t suback[] = {0x90, 0x03, 0x00, 0x01, 0x00};
@@ -416,6 +434,14 @@ void test_mqtt() {
     check("reconnect", c.reconnect(100u) == Status::Ok && c.connected());
     check("reconnect sends CONNECT", f.tcp.tx_len() > 2u && f.tcp.tx()[0] == 0x10u);
     check("disconnect sends DISCONNECT", c.disconnect(100u) == Status::Ok && !c.connected());
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1; tc.max_tick_ms = 1000; tc.default_tick_ms = 1;
+    check("MQTT timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("MQTT timer start", config::OsTimer::Start() == Status::Ok);
+    f.tcp.clear_tx();
+    check("disconnect disables auto-reconnect",
+          c.poll(100u) == Status::Unavailable && f.tcp.tx_len() == 0u);
+    check("MQTT timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 class FakeTlsSession final : public TlsSession {
@@ -438,13 +464,22 @@ public:
     }
     Status send(const void* data, Size len, Size& sent) noexcept override {
         if (!active) return Status::Unavailable;
+        if (send_status != Status::Ok) {
+            sent = 7u;
+            return send_status;
+        }
         sent = len;
         last_len = len;
         if (data != nullptr && len > 0u) last_byte = static_cast<const uint8_t*>(data)[len - 1u];
         return Status::Ok;
     }
-    Status recv(void* data, Size cap, Size& got, uint32_t) noexcept override {
+    Status recv(void* data, Size cap, Size& got, uint32_t timeout_ms) noexcept override {
+        recv_timeout_seen = timeout_ms;
         if (!active) return Status::Unavailable;
+        if (recv_status != Status::Ok) {
+            got = 7u;
+            return recv_status;
+        }
         static const char kReply[] = "tls";
         Size n = sizeof(kReply) - 1u;
         if (n > cap) n = cap;
@@ -460,6 +495,9 @@ public:
     void* on_start_ctx = nullptr;
     char host_name[64]{};
     uint32_t timeout_seen = 0u;
+    uint32_t recv_timeout_seen = 0xFFFFFFFFu;
+    Status send_status = Status::Ok;
+    Status recv_status = Status::Ok;
     Size last_len = 0u;
     uint8_t last_byte = 0u;
 };
@@ -511,9 +549,15 @@ public:
     }
     Status resolve(const char* host, net::Endpoint& out) noexcept override {
         if (host == nullptr || host[0] == '\0') return Status::InvalidArg;
-        out.addr[0] = 127; out.addr[1] = 0; out.addr[2] = 0; out.addr[3] = 1;
+        if (fail_host != nullptr && std::strcmp(host, fail_host) == 0) {
+            return Status::NotFound;
+        }
+        out.addr[0] = 127; out.addr[1] = 0; out.addr[2] = 0;
+        out.addr[3] = (distinct_hosts && std::strcmp(host, "b.example") == 0) ? 2u : 1u;
         return Status::Ok;
     }
+    const char* fail_host = nullptr;
+    bool distinct_hosts = false;
     ScriptSocket sockets[kMax];
 };
 
@@ -531,6 +575,14 @@ void test_tls_layer() {
     Socket* s = nullptr;
     check("TLS create", tls.create(Protocol::Tcp, s) == Status::Ok && s != nullptr);
     check("TLS UDP rejected", tls.create(Protocol::Udp, s) == Status::NotSupported);
+    Size zsent = 9u;
+    uint8_t zbuf[2]{};
+    Size zgot = 9u;
+    check("TLS send unconnected zeroes sent",
+          s != nullptr && s->send("abc", 3u, zsent) == Status::Unavailable && zsent == 0u);
+    check("TLS recv unconnected zeroes received",
+          s != nullptr && s->recv(zbuf, sizeof(zbuf), zgot, 0u) == Status::Unavailable &&
+          zgot == 0u);
     check("TLS connect", s != nullptr && s->connect(ep, 100u) == Status::Ok);
     Size sent = 0u;
     check("TLS send", s != nullptr && s->send("abc", 3u, sent) == Status::Ok && sent == 3u);
@@ -538,6 +590,22 @@ void test_tls_layer() {
     Size got = 0u;
     check("TLS recv", s != nullptr && s->recv(buf, sizeof(buf), got, 100u) == Status::Ok &&
           got == 3u && buf[0] == 't' && buf[2] == 's');
+    provider.sessions[0].recv_timeout_seen = 0xFFFFFFFFu;
+    check("TLS recv forwards timeout=0",
+          s != nullptr && provider.sessions[0].recv_timeout_seen == 0xFFFFFFFFu &&
+          s->recv(zbuf, sizeof(zbuf), zgot, 0u) == Status::Ok &&
+          provider.sessions[0].recv_timeout_seen == 0u);
+    provider.sessions[0].send_status = Status::Busy;
+    zsent = 9u;
+    check("TLS send error zeroes sent",
+          s != nullptr && s->send("abc", 3u, zsent) == Status::Busy && zsent == 0u);
+    provider.sessions[0].send_status = Status::Ok;
+    provider.sessions[0].recv_status = Status::Timeout;
+    zgot = 9u;
+    check("TLS recv error zeroes received",
+          s != nullptr && s->recv(zbuf, sizeof(zbuf), zgot, 100u) == Status::Timeout &&
+          zgot == 0u);
+    provider.sessions[0].recv_status = Status::Ok;
     s->close();
     check("TLS released", !provider.any_used());
 }
@@ -626,6 +694,98 @@ void test_tls_slots_and_hosts() {
         if (ctx.b != nullptr) ctx.b->close();
         check("sessions released", !provider.any_used());
     }
+    // Обратный порядок resolve: привязка идёт по Endpoint, а не по номеру слота.
+    {
+        TlsBaseFactory base;
+        base.distinct_hosts = true;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep_a{};
+        Endpoint ep_b{};
+        ep_a.port = 443u;
+        ep_b.port = 443u;
+        Socket* a = nullptr;
+        Socket* b = nullptr;
+        check("reverse create A", tls.create(Protocol::Tcp, a) == Status::Ok && a != nullptr);
+        check("reverse create B", tls.create(Protocol::Tcp, b) == Status::Ok &&
+              b != nullptr && b != a);
+        check("resolve B first", tls.resolve("b.example", ep_b) == Status::Ok &&
+              ep_b.addr[3] == 2u);
+        check("resolve A second", tls.resolve("a.example", ep_a) == Status::Ok &&
+              ep_a.addr[3] == 1u);
+        check("connect A reverse", a != nullptr && a->connect(ep_a, 100u) == Status::Ok);
+        check("connect B reverse", b != nullptr && b->connect(ep_b, 100u) == Status::Ok);
+        check("reverse hostname A", std::strcmp(provider.sessions[0].host_name, "a.example") == 0);
+        check("reverse hostname B", std::strcmp(provider.sessions[1].host_name, "b.example") == 0);
+        a->close();
+        b->close();
+    }
+    // Неудачный resolve не должен оставлять «висящий» hostname ни в слоте,
+    // ни в очереди для следующего create.
+    {
+        TlsBaseFactory base;
+        base.fail_host = "bad.example";
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* a = nullptr;
+        Socket* check_slot = nullptr;
+        check("failed-resolve create A", tls.create(Protocol::Tcp, a) == Status::Ok &&
+              a != nullptr);
+        check("failed resolve", tls.resolve("bad.example", ep) == Status::NotFound);
+        check("connect after failed resolve", a != nullptr &&
+              a->connect(ep, 100u) == Status::Ok);
+        check("failed resolve not bound", !provider.sessions[0].host_seen &&
+              provider.sessions[0].host_name[0] == '\0');
+        a->close();
+
+        // Оба слота заняты, resolve падает, затем слот освобождается и
+        // создаётся новый сокет — старый host не должен «переползти».
+        check("failed-pending create A", tls.create(Protocol::Tcp, a) == Status::Ok);
+        check("failed-pending create B", tls.create(Protocol::Tcp, check_slot) == Status::Ok &&
+              check_slot != nullptr);
+        check("failed pending resolve", tls.resolve("bad.example", ep) == Status::NotFound);
+        a->close();
+        Socket* c = nullptr;
+        check("failed-pending create C", tls.create(Protocol::Tcp, c) == Status::Ok &&
+              c != nullptr);
+        Endpoint remote{};
+        remote.port = 443u;
+        check("connect C after failed pending", c != nullptr &&
+              c->connect(remote, 100u) == Status::Ok);
+        check("failed pending not bound", !provider.sessions[0].host_seen &&
+              provider.sessions[0].host_name[0] == '\0');
+        c->close();
+        check_slot->close();
+    }
+    // Без hostname TLS-слой не должен получать пустую строку.
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint remote{};
+        remote.port = 443u;
+        Socket* s = nullptr;
+        check("no-host create", tls.create(Protocol::Tcp, s) == Status::Ok && s != nullptr);
+        check("no-host connect", s != nullptr && s->connect(remote, 100u) == Status::Ok);
+        check("null hostname not passed as empty string",
+              !provider.sessions[0].host_seen && provider.sessions[0].host_name[0] == '\0');
+        s->close();
+    }
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsSocket sock;
+        TlsConfig cfg{};
+        Endpoint remote{};
+        remote.port = 443u;
+        check("empty-host begin", sock.begin(base, provider, "", cfg) == Status::Ok);
+        check("empty-host connect", sock.connect(remote, 100u) == Status::Ok);
+        check("empty hostname not passed as empty string",
+              !provider.sessions[0].host_seen && provider.sessions[0].host_name[0] == '\0');
+        sock.close();
+    }
 }
 
 void test_tls_deadline() {
@@ -690,6 +850,44 @@ void test_tls_deadline() {
     check("timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
+// NVS-заглушка с большим значением: MockNvs ограничен 32 байтами.
+class BigNvs final : public hal::INvs {
+public:
+    Status init() noexcept override { return Status::Ok; }
+    Status read(const char* key, void* buffer, Size capacity, Size& len) noexcept override {
+        len = 0u;
+        if (key == nullptr || !used_ || std::strcmp(key, key_) != 0) return Status::NotFound;
+        if (buffer == nullptr || capacity < len_) return Status::InvalidArg;
+        auto* out = static_cast<uint8_t*>(buffer);
+        for (Size i = 0u; i < len_; ++i) out[i] = data_[i];
+        len = len_;
+        return Status::Ok;
+    }
+    Status write(const char* key, const void* data, Size len) noexcept override {
+        if (key == nullptr || data == nullptr || len > sizeof(data_)) return Status::InvalidArg;
+        Size i = 0u;
+        while (key[i] != '\0' && i + 1u < sizeof(key_)) { key_[i] = key[i]; ++i; }
+        key_[i] = '\0';
+        const auto* in = static_cast<const uint8_t*>(data);
+        for (Size k = 0u; k < len; ++k) data_[k] = in[k];
+        len_ = len;
+        used_ = true;
+        return Status::Ok;
+    }
+    Status erase(const char* key) noexcept override {
+        if (key == nullptr || !used_ || std::strcmp(key, key_) != 0) return Status::NotFound;
+        used_ = false;
+        len_ = 0u;
+        return Status::Ok;
+    }
+
+private:
+    char key_[16]{};
+    uint8_t data_[8192]{};
+    Size len_ = 0u;
+    bool used_ = false;
+};
+
 void test_ca_store() {
     std::puts("TLS CA store:");
     net::CaStore store;
@@ -703,6 +901,57 @@ void test_ca_store() {
     net::CaStore loaded;
     check("CA load", loaded.load(nvs) == Status::Ok && loaded.bundle_len() == sizeof(ca1));
     check("CA remove", store.remove(1u) == Status::Ok && store.count() == 0u);
+
+    // Несколько DER-сертификатов: load разбирает весь bundle, а не первый 2048-байтный кусок.
+    const uint8_t ca2[] = {0x30, 0x04, 4, 5, 6, 7};
+    uint8_t big1[1100]{};
+    uint8_t big2[1100]{};
+    big1[0] = 0x30; big1[1] = 0x82; big1[2] = 0x04; big1[3] = 0x48;
+    big2[0] = 0x30; big2[1] = 0x82; big2[2] = 0x04; big2[3] = 0x48;
+    for (Size i = 4u; i < sizeof(big1); ++i) {
+        big1[i] = 0x11u;
+        big2[i] = 0x22u;
+    }
+    net::CaStore multi;
+    check("CA multi add 1", multi.add(1u, big1, sizeof(big1)) == Status::Ok);
+    check("CA multi add 2", multi.add(2u, big2, sizeof(big2)) == Status::Ok);
+    BigNvs nvs_multi;
+    check("CA multi save", multi.save(nvs_multi) == Status::Ok);
+    net::CaStore loaded_multi;
+    check("CA multi load full bundle",
+          loaded_multi.load(nvs_multi) == Status::Ok &&
+          loaded_multi.count() == 2u &&
+          loaded_multi.bundle_len() == sizeof(big1) + sizeof(big2));
+    check("CA multi bundle intact",
+          loaded_multi.bundle_len() == sizeof(big1) + sizeof(big2) &&
+          std::memcmp(loaded_multi.bundle(), big1, sizeof(big1)) == 0 &&
+          std::memcmp(loaded_multi.bundle() + sizeof(big1), big2, sizeof(big2)) == 0);
+
+    // Короткие DER-сертификаты.
+    net::CaStore small;
+    check("CA small add 1", small.add(5u, ca1, sizeof(ca1)) == Status::Ok);
+    check("CA small add 2", small.add(6u, ca2, sizeof(ca2)) == Status::Ok);
+    hal::mock::MockNvs nvs_small;
+    check("CA small save", small.save(nvs_small) == Status::Ok);
+    net::CaStore loaded_small;
+    check("CA small load",
+          loaded_small.load(nvs_small) == Status::Ok &&
+          loaded_small.count() == 2u &&
+          loaded_small.bundle_len() == sizeof(ca1) + sizeof(ca2));
+
+    // PEM bundle из нескольких блоков.
+    const char pem1[] = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    const char pem2[] = "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n";
+    net::CaStore pem;
+    check("CA pem add 1", pem.add(7u, pem1, sizeof(pem1) - 1u) == Status::Ok);
+    check("CA pem add 2", pem.add(8u, pem2, sizeof(pem2) - 1u) == Status::Ok);
+    BigNvs nvs_pem;
+    check("CA pem save", pem.save(nvs_pem) == Status::Ok);
+    net::CaStore loaded_pem;
+    check("CA pem multi load",
+          loaded_pem.load(nvs_pem) == Status::Ok &&
+          loaded_pem.count() == 2u &&
+          loaded_pem.bundle_len() == (sizeof(pem1) - 1u) + (sizeof(pem2) - 1u));
 }
 
 void test_listener() {
@@ -1009,6 +1258,26 @@ void test_http() {
 
     check("HTTPS rejected", c.get(f, "https://example.com/", r) == Status::NotSupported);
 
+    // CR/LF и управляющие символы в host/path не должны попадать в запрос.
+    http::Url bad_url{};
+    check("CRLF in host rejected",
+          !http::parse_url("http://evil.example\r\nX-Injected: 1/", bad_url));
+    check("CRLF in path rejected",
+          !http::parse_url("http://example.com/a\r\nX-Injected: 1", bad_url));
+    check("space in host rejected", !http::parse_url("http://exa mple.com/", bad_url));
+    check("space in path rejected", !http::parse_url("http://example.com/a b", bad_url));
+    check("CTL in host rejected", !http::parse_url("http://exa\x01mple.com/", bad_url));
+    check("CTL in path rejected", !http::parse_url("http://example.com/a\x7f", bad_url));
+    check("valid URL with port still parses",
+          http::parse_url("http://example.com:8080/path?q=1", bad_url) &&
+          bad_url.port == 8080u && std::strcmp(bad_url.host, "example.com") == 0 &&
+          std::strcmp(bad_url.path, "/path?q=1") == 0);
+    MockFactory finj;
+    http::Response r_inj{};
+    check("injection request rejected before I/O",
+          c.get(finj, "http://evil.example\r\nX-Injected: 1/", r_inj) == Status::InvalidArg &&
+          finj.tcp.tx_len() == 0u);
+
     MockFactory f2;
     const char chunked[] =
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -1115,6 +1384,67 @@ void test_http() {
     http::Response r11{};
     check("zero content-length is complete body",
           c.get(f11, "http://example.com/", r11, nullptr, nullptr, 100u) == Status::Ok);
+
+    // Content-Length: переполнение, мусор и дубли отвергаются.
+    MockFactory f12;
+    const char cl_overflow[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n";
+    f12.tcp.push(cl_overflow, sizeof(cl_overflow) - 1u);
+    http::Response r12{};
+    check("content-length overflow rejected",
+          c.get(f12, "http://example.com/", r12) == Status::Corruption);
+    MockFactory f13;
+    const char cl_junk[] = "HTTP/1.1 200 OK\r\nContent-Length: 5x\r\n\r\nhello";
+    f13.tcp.push(cl_junk, sizeof(cl_junk) - 1u);
+    http::Response r13{};
+    check("content-length junk rejected",
+          c.get(f13, "http://example.com/", r13) == Status::Corruption);
+    MockFactory f14;
+    const char cl_dup[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello";
+    f14.tcp.push(cl_dup, sizeof(cl_dup) - 1u);
+    http::Response r14{};
+    check("duplicate content-length rejected",
+          c.get(f14, "http://example.com/", r14) == Status::Corruption);
+    MockFactory f15;
+    const char cl_dup_diff[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 1\r\n\r\nhello";
+    f15.tcp.push(cl_dup_diff, sizeof(cl_dup_diff) - 1u);
+    http::Response r15{};
+    check("conflicting content-length rejected",
+          c.get(f15, "http://example.com/", r15) == Status::Corruption);
+
+    // Слишком много заголовков.
+    char many_headers[1024]{};
+    Size mh = 0u;
+    auto append_hdr = [&](const char* s) noexcept {
+        while (*s != '\0' && mh + 1u < sizeof(many_headers)) many_headers[mh++] = *s++;
+    };
+    append_hdr("HTTP/1.1 200 OK\r\n");
+    for (int i = 0; i < 40; ++i) append_hdr("X-A: b\r\n");
+    append_hdr("\r\n");
+    MockFactory f16;
+    f16.tcp.push(many_headers, mh);
+    http::Response r16{};
+    check("too many headers rejected",
+          c.get(f16, "http://example.com/", r16) != Status::Ok);
+
+    // Общий дедлайн запроса: побайтовый медленный ответ не должен длиться вечно.
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1; tc.max_tick_ms = 1000; tc.default_tick_ms = 1;
+    check("HTTP timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("HTTP timer start", config::OsTimer::Start() == Status::Ok);
+    {
+        MockFactory f17;
+        const char slow[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        f17.tcp.push(slow, sizeof(slow) - 1u);
+        f17.tcp.recv_advance_ms = 30u;
+        http::Response r17{};
+        check("overall request deadline enforced",
+              c.get(f17, "http://example.com/", r17, nullptr, nullptr, 100u) ==
+                  Status::Timeout);
+    }
+    check("HTTP timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 Size build_dns_reply(uint8_t* out, Size cap, const uint8_t* query, Size qn,
@@ -1234,6 +1564,49 @@ void test_dns() {
     st = client.resolve(f.udp, dns, "example.com", out, 100u);
     check("DNS wrong source rejected, good accepted", st == Status::Ok &&
           out.addr[0] == 5 && out.addr[3] == 10);
+
+    // A-запись с чужим owner name не принимается; правильная после неё — принимается.
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        const uint16_t xid = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t bad[512]{};
+        uint8_t good[512]{};
+        const uint8_t bad_ip[4] = {6, 6, 6, 6};
+        const uint8_t good_ip[4] = {5, 6, 7, 11};
+        Size bn = build_dns_reply(bad, sizeof(bad), q, n, xid, false, bad_ip);
+        if (bn != 0u) {
+            static const uint8_t other[] = {5, 'o', 't', 'h', 'e', 'r', 0};
+            const Size ans = 12u + (n - 12u);
+            if (ans + 2u <= bn && bn + sizeof(other) - 2u <= sizeof(bad)) {
+                std::memmove(bad + ans + sizeof(other), bad + ans + 2u, bn - (ans + 2u));
+                std::memcpy(bad + ans, other, sizeof(other));
+                bn += sizeof(other) - 2u;
+            }
+        }
+        const Size gn = build_dns_reply(good, sizeof(good), q, n, xid, false, good_ip);
+        s.push(bad, bn);
+        s.push(good, gn);
+    });
+    st = client.resolve(f.udp, dns, "example.com", out, 100u);
+    check("DNS wrong owner rejected, good accepted", st == Status::Ok &&
+          out.addr[0] == 5 && out.addr[3] == 11);
+
+    // Таймаут resolve соблюдается: сокету передаётся оставшееся время, а не 500 мс.
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1;
+    tc.max_tick_ms = 1000;
+    tc.default_tick_ms = 1;
+    check("DNS timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("DNS timer start", config::OsTimer::Start() == Status::Ok);
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.recv_advance = true;
+    const uint64_t t0 = config::OsTimer::NowMs();
+    st = client.resolve(f.udp, dns, "example.com", out, 100u);
+    check("DNS honors overall timeout", st == Status::Timeout &&
+          f.udp.recv_timeout == 100u && config::OsTimer::NowMs() - t0 <= 150u);
+    check("DNS timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 uint32_t get_le32(const uint8_t* p) noexcept {
@@ -1461,6 +1834,59 @@ void test_dhcp() {
     lease = DhcpLease{};
     check("DHCP NAK rejected",
           client.acquire(f.udp, mac, lease, 100u) == Status::Aborted);
+
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1;
+    tc.max_tick_ms = 1000;
+    tc.default_tick_ms = 1;
+    check("DHCP timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("DHCP timer start", config::OsTimer::Start() == Status::Ok);
+
+    fresh();
+    f.udp.recv_advance = true;
+    int discover_sends = 0;
+    int request_sends = 0;
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        const uint8_t msg = dhcp_option_type(req, n);
+        uint8_t resp[340]{};
+        if (msg == 1u) {
+            ++discover_sends;
+            if (discover_sends >= 2) {
+                const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                                 ip, server, mac, true, 0u);
+                s.push(resp, rn);
+            }
+        } else if (msg == 3u) {
+            ++request_sends;
+            if (request_sends >= 2) {
+                const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                                 ip, server, mac, true, 0u);
+                s.push(resp, rn);
+            }
+        }
+    });
+    lease = DhcpLease{};
+    check("DHCP retransmits DISCOVER and REQUEST",
+          client.acquire(f.udp, mac, lease, 1200u) == Status::Ok &&
+          discover_sends == 2 && request_sends == 2 && lease.ip[3] == 7u);
+
+    fresh();
+    f.udp.recv_advance = true;
+    int renew_sends = 0;
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        ++renew_sends;
+        uint8_t resp[340]{};
+        if (renew_sends >= 2) {
+            const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                             ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        }
+    });
+    DhcpLease old = lease;
+    check("DHCP retransmits renew",
+          client.renew(f.udp, mac, old, 1200u) == Status::Ok &&
+          renew_sends == 2);
+    check("DHCP timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 void put_u32(uint8_t* p, uint32_t v) noexcept {
@@ -1589,6 +2015,24 @@ void test_sntp() {
           sntp::sync(f, "pool.ntp.org", 100u, window_out, narrow) == Status::Ok);
     check("clock updated inside window",
           config::OsTimer::NowEpochSeconds() == kEpoch + 1u);
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* req, Size, UdpScriptSocket& s) {
+        uint8_t resp[48]{};
+        build_sntp_reply(resp, req, kGoodFlags, 1u, 6u, kPrecision, 0u, 0u,
+                         kEpoch + 3u, true);
+        put_u32(resp + 44u, 0x80000000u);
+        s.push(resp, sizeof(resp));
+    });
+    sntp::Result frac_out{};
+    check("sync with fraction",
+          sntp::sync(f, "pool.ntp.org", 100u, frac_out) == Status::Ok);
+    uint64_t sec = 0u;
+    uint32_t ms = 0u;
+    check("fraction applied as milliseconds",
+          config::OsTimer::NowEpochMs(sec, ms) == Status::Ok &&
+          sec == kEpoch + 3u && ms == 500u);
 }
 
 }

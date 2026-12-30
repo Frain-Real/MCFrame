@@ -84,7 +84,7 @@ public:
 
         rc = mbedtls_ssl_setup(&ssl_, &conf_);
         if (rc != 0) return fail(rc);
-        if (host != nullptr) {
+        if (host != nullptr && host[0] != '\0') {
             rc = mbedtls_ssl_set_hostname(&ssl_, host);
             if (rc != 0) return fail(rc);
         }
@@ -125,7 +125,8 @@ public:
                 uint32_t timeout_ms) noexcept override {
         got = 0u;
         if (!active_) return Status::Unavailable;
-        if (timeout_ms != 0u) timeout_ms_ = timeout_ms;
+        // 0 — честный неблокирующий опрос, а не «оставить прошлый таймаут».
+        timeout_ms_ = timeout_ms;
         const int rc = mbedtls_ssl_read(&ssl_, static_cast<unsigned char*>(data), cap);
         if (rc == 0) return Status::Unavailable;
         if (rc < 0) return map(rc);

@@ -30,6 +30,64 @@ char ascii_lower(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
+/// Разобрать имя (с поддержкой сжатия) и проверить, что оно совпадает с host.
+bool read_name_matches(const uint8_t* pkt, Size len, Size& pos, const char* host,
+                       bool& matches) noexcept {
+    Size host_pos = 0u;
+    Size p = pos;
+    Size after = pos;
+    bool jumped = false;
+    bool equal = true;
+    uint8_t jumps = 0u;
+    for (;;) {
+        if (p >= len) return false;
+        const uint8_t b = pkt[p++];
+        if (b == 0u) {
+            if (!jumped) after = p;
+            break;
+        }
+        if ((b & 0xC0u) == 0xC0u) {
+            if (p >= len) return false;
+            const uint16_t off = static_cast<uint16_t>(((b & 0x3Fu) << 8u) | pkt[p]);
+            if (!jumped) {
+                after = p + 1u;
+                jumped = true;
+            }
+            if (off >= len || ++jumps > 32u) return false;
+            p = off;
+            continue;
+        }
+        if ((b & 0xC0u) != 0u || b > 63u || p + b > len) return false;
+        if (equal) {
+            if (host[host_pos] == '\0') {
+                equal = false;
+            } else {
+                const Size start = host_pos;
+                while (host[host_pos] != '\0' && host[host_pos] != '.') ++host_pos;
+                if (host_pos - start != b) {
+                    equal = false;
+                } else {
+                    for (Size i = 0u; i < b; ++i) {
+                        if (ascii_lower(static_cast<char>(pkt[p + i])) !=
+                            ascii_lower(host[start + i])) {
+                            equal = false;
+                            break;
+                        }
+                    }
+                }
+                if (equal && host[host_pos] == '.') {
+                    ++host_pos;
+                    if (host[host_pos] == '\0') equal = false;
+                }
+            }
+        }
+        p = static_cast<Size>(p + b);
+    }
+    pos = after;
+    matches = equal && host[host_pos] == '\0';
+    return true;
+}
+
 } // namespace
 
 Size DnsClient::build_query(uint8_t* out, Size cap, const char* host,
@@ -122,13 +180,16 @@ bool DnsClient::parse_answer(const uint8_t* pkt, Size len, const char* host,
     if (qtype != 1u || qclass != 1u) return false;
     pos += 4u;
     for (uint16_t i = 0u; i < an; ++i) {
-        if (!skip_name(pkt, len, pos) || pos + 10u > len) return false;
+        bool owner_ok = false;
+        if (!read_name_matches(pkt, len, pos, host, owner_ok) || pos + 10u > len) {
+            return false;
+        }
         const uint16_t type = static_cast<uint16_t>((pkt[pos] << 8) | pkt[pos + 1u]);
         const uint16_t clazz = static_cast<uint16_t>((pkt[pos + 2u] << 8) | pkt[pos + 3u]);
         const uint16_t rdlen = static_cast<uint16_t>((pkt[pos + 8u] << 8) | pkt[pos + 9u]);
         pos += 10u;
         if (pos + rdlen > len) return false;
-        if (type == 1u && clazz == 1u && rdlen == 4u) {
+        if (owner_ok && type == 1u && clazz == 1u && rdlen == 4u) {
             for (uint8_t k = 0u; k < 4u; ++k) ip[k] = pkt[pos + k];
             return true;
         }
@@ -158,14 +219,20 @@ Status DnsClient::resolve(Socket& sock, const uint8_t dns[4], const char* host,
     const bool timed = config::OsTimer::TimeAvailable();
     const uint64_t start = timed ? config::OsTimer::NowMs() : 0u;
     for (uint8_t attempt = 0u; attempt < 8u; ++attempt) {
+        uint32_t wait_ms = 500u;
+        if (timed) {
+            const uint64_t elapsed = config::OsTimer::NowMs() - start;
+            if (elapsed >= timeout_ms) break;
+            const uint64_t left = timeout_ms - elapsed;
+            if (left < wait_ms) wait_ms = static_cast<uint32_t>(left);
+        } else if (timeout_ms < wait_ms) {
+            wait_ms = timeout_ms;
+        }
         Endpoint from{};
         uint8_t rx[512]{};
         Size got = 0u;
-        st = sock.recv_from(from, rx, sizeof(rx), got, 500u);
-        if (st == Status::Timeout) {
-            if (timed && config::OsTimer::NowMs() - start >= timeout_ms) break;
-            continue;
-        }
+        st = sock.recv_from(from, rx, sizeof(rx), got, wait_ms);
+        if (st == Status::Timeout) continue;
         if (st != Status::Ok) return st;
         if (from.port != server.port) continue;
         bool same_addr = true;

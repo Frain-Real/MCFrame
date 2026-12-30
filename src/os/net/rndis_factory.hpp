@@ -57,6 +57,8 @@ private:
     uint16_t local_port_ = 0u;
     uint32_t seq_ = 0x10000u;
     uint32_t ack_ = 0u;
+    uint32_t snd_una_ = 0u;
+    uint32_t peer_window_ = 0u;
     bool open_ = false;
     uint8_t rx_[kRxWindow]{};
     Size rx_len_ = 0u;
@@ -302,6 +304,8 @@ inline Status RndisSocket::begin(RndisFactory* owner, Protocol proto, uint16_t l
     state_ = State::Closed;
     rx_len_ = 0u; rx_pos_ = 0u; udp_len_ = 0u;
     advised_window_ = 0u;
+    snd_una_ = seq_;
+    peer_window_ = 0u;
     open_ = true;
     return Status::Ok;
 }
@@ -311,7 +315,8 @@ inline uint16_t RndisSocket::alloc_port() noexcept {
     return next;
 }
 inline void RndisSocket::close() noexcept {
-    if (open_ && proto_ == Protocol::Tcp && state_ == State::Established) {
+    if (open_ && proto_ == Protocol::Tcp &&
+        (state_ == State::Established || state_ == State::ClosedByPeer)) {
         (void)send_tcp(0x11u, nullptr, 0u);              // FIN
     }
     open_ = false;
@@ -333,6 +338,8 @@ inline Status RndisSocket::connect(const Endpoint& remote, uint32_t timeout_ms) 
     uint8_t mac[6]{};
     Status st = owner_->resolve_mac(remote.addr, mac, timeout_ms);
     if (st != Status::Ok) return st;
+    snd_una_ = seq_;
+    peer_window_ = 0u;
     st = send_tcp(0x02u, nullptr, 0u);                   // SYN
     if (st != Status::Ok) return st;
     state_ = State::SynSent;
@@ -381,7 +388,7 @@ inline Status RndisSocket::send_tcp(uint8_t flags, const void* data, Size len) n
     for (Size i = 0u; i < seg; ++i) pseudo[12u + i] = tcp[i];
     const uint16_t c = RndisFactory::csum(pseudo, 12u + seg);
     tcp[16] = static_cast<uint8_t>(c >> 8); tcp[17] = static_cast<uint8_t>(c);
-    uint8_t ip[20 + 536]{};
+    uint8_t ip[20 + 20 + 536]{};
     ip[0] = 0x45u;
     const Size ip_total = 20u + seg;
     ip[2] = static_cast<uint8_t>(ip_total >> 8); ip[3] = static_cast<uint8_t>(ip_total);
@@ -423,11 +430,19 @@ inline Status RndisSocket::send(const void* data, Size len, Size& sent) noexcept
         if (st == Status::Ok) sent = len;
         return st;
     }
+    if (state_ != State::Established) return Status::Unavailable;
     Size off = 0u;
     const auto* p = static_cast<const uint8_t*>(data);
     while (off < len) {
+        const uint32_t in_flight = seq_ - snd_una_;
+        const uint32_t window = peer_window_ > in_flight ? peer_window_ - in_flight : 0u;
+        if (window == 0u) {
+            if (off == 0u) return Status::Busy;
+            break;
+        }
         Size n = len - off;
         if (n > 536u) n = 536u;
+        if (n > window) n = window;
         const Status st = send_tcp(0x18u, p + off, n);   // PSH|ACK
         if (st != Status::Ok) return st;
         off += n;
@@ -540,9 +555,12 @@ inline void RndisSocket::on_ip(const uint8_t* ip, Size len) noexcept {
     else if (proto == 17u) on_udp(ip + 12u, 0u, ip, len);
 }
 inline void RndisSocket::on_udp(const uint8_t* src, uint16_t, const uint8_t* data, Size len) noexcept {
+    (void)src;
     if (data == nullptr || len < 20u || proto_ != Protocol::Udp) return;
-    const uint8_t* udp = data + 20u;
-    const Size ulen = len - 20u;
+    const Size ip_ihl = static_cast<Size>(data[0] & 0x0Fu) * 4u;
+    if (ip_ihl < 20u || ip_ihl > len) return;
+    const uint8_t* udp = data + ip_ihl;
+    const Size ulen = len - ip_ihl;
     if (ulen < 8u) return;
     const uint16_t dport = static_cast<uint16_t>((udp[2] << 8) | udp[3]);
     if (dport != local_port_) return;
@@ -555,9 +573,15 @@ inline void RndisSocket::on_udp(const uint8_t* src, uint16_t, const uint8_t* dat
     udp_from_.port = sport;
 }
 inline void RndisSocket::on_tcp(const uint8_t* src, uint16_t, const uint8_t* data, Size len) noexcept {
-    if (data == nullptr || len < 40u || proto_ != Protocol::Tcp) return;
-    const uint8_t* tcp = data + 20u;
-    const Size tlen = len - 20u;
+    if (data == nullptr || len < 20u || proto_ != Protocol::Tcp || owner_ == nullptr) return;
+    if (data[9] != 6u) return;
+    const Size ip_ihl = static_cast<Size>(data[0] & 0x0Fu) * 4u;
+    if (ip_ihl < 20u || ip_ihl > len) return;
+    if (len - ip_ihl < 20u) return;
+    if (src == nullptr || !RndisFactory::same_ip(src, remote_.addr)) return;
+    if (!RndisFactory::same_ip(data + 16u, owner_->cfg_.ip)) return;
+    const uint8_t* tcp = data + ip_ihl;
+    const Size tlen = len - ip_ihl;
     if (tlen < 20u) return;
     const uint16_t dport = static_cast<uint16_t>((tcp[2] << 8) | tcp[3]);
     const uint16_t sport = static_cast<uint16_t>((tcp[0] << 8) | tcp[1]);
@@ -571,14 +595,30 @@ inline void RndisSocket::on_tcp(const uint8_t* src, uint16_t, const uint8_t* dat
     const uint32_t ack = (static_cast<uint32_t>(tcp[8]) << 24) |
                          (static_cast<uint32_t>(tcp[9]) << 16) |
                          (static_cast<uint32_t>(tcp[10]) << 8) | tcp[11];
+    const uint16_t win = static_cast<uint16_t>((tcp[14] << 8) | tcp[15]);
+    if ((flags & 0x04u) != 0u) {                          // RST
+        open_ = false;
+        state_ = State::Closed;
+        rx_len_ = rx_pos_ = 0u;
+        return;
+    }
     if (state_ == State::SynSent && (flags & 0x12u) == 0x12u) {
         if (ack != seq_) return;
         ack_ = seq + 1u;
+        snd_una_ = ack;
+        peer_window_ = win;
         state_ = State::Established;
         (void)send_tcp(0x10u, nullptr, 0u);              // ACK
         return;
     }
     if (state_ != State::Established) return;
+    if ((flags & 0x10u) != 0u) {
+        if (static_cast<int32_t>(ack - snd_una_) >= 0 &&
+            static_cast<int32_t>(seq_ - ack) >= 0) {
+            snd_una_ = ack;
+        }
+        peer_window_ = win;
+    }
     const Size dlen = tlen - ihl;
     if (dlen > 0u) {
         if (seq > ack_) {

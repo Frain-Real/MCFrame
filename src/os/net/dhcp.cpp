@@ -158,17 +158,32 @@ Status DhcpClient::acquire(Socket& sock, const uint8_t mac[6], DhcpLease& lease,
     Status st = sock.send_to(bcast, pkt, n, sent);
     if (st != Status::Ok) return st;
 
+    constexpr uint32_t kRetryMs = 500u;
     const bool timed = config::OsTimer::TimeAvailable();
     const uint64_t start = timed ? config::OsTimer::NowMs() : 0u;
+    uint64_t nominal = 0u;
+    uint64_t last_send = 0u;
     DhcpLease offer{};
     bool got_offer = false;
-    for (uint8_t attempt = 0u; attempt < 8u; ++attempt) {
+    for (uint16_t attempt = 0u; attempt < 64u; ++attempt) {
+        const uint64_t now = timed ? config::OsTimer::NowMs() - start : nominal;
+        if (now >= timeout_ms) break;
+        uint64_t since_send = now - last_send;
+        if (since_send >= kRetryMs) {
+            st = sock.send_to(bcast, pkt, n, sent);
+            if (st != Status::Ok) return st;
+            last_send = now;
+            since_send = 0u;
+        }
+        uint64_t wait = kRetryMs - since_send;
+        const uint64_t left = timeout_ms - now;
+        if (left < wait) wait = left;
         Endpoint from{};
         uint8_t rx[512]{};
         Size got = 0u;
-        st = sock.recv_from(from, rx, sizeof(rx), got, 500u);
+        st = sock.recv_from(from, rx, sizeof(rx), got, static_cast<uint32_t>(wait));
         if (st == Status::Timeout) {
-            if (timed && config::OsTimer::NowMs() - start >= timeout_ms) break;
+            if (!timed) nominal += wait;
             continue;
         }
         if (st != Status::Ok) return st;
@@ -191,13 +206,27 @@ Status DhcpClient::acquire(Socket& sock, const uint8_t mac[6], DhcpLease& lease,
     if (st != Status::Ok) return st;
 
     const uint64_t ack_start = timed ? config::OsTimer::NowMs() : 0u;
-    for (uint8_t attempt = 0u; attempt < 8u; ++attempt) {
+    uint64_t ack_nominal = 0u;
+    uint64_t req_last_send = 0u;
+    for (uint16_t attempt = 0u; attempt < 64u; ++attempt) {
+        const uint64_t now = timed ? config::OsTimer::NowMs() - ack_start : ack_nominal;
+        if (now >= timeout_ms) break;
+        uint64_t since_send = now - req_last_send;
+        if (since_send >= kRetryMs) {
+            st = sock.send_to(bcast, reqpkt, rn, sent);
+            if (st != Status::Ok) return st;
+            req_last_send = now;
+            since_send = 0u;
+        }
+        uint64_t wait = kRetryMs - since_send;
+        const uint64_t left = timeout_ms - now;
+        if (left < wait) wait = left;
         Endpoint from{};
         uint8_t rx[512]{};
         Size got = 0u;
-        st = sock.recv_from(from, rx, sizeof(rx), got, 500u);
+        st = sock.recv_from(from, rx, sizeof(rx), got, static_cast<uint32_t>(wait));
         if (st == Status::Timeout) {
-            if (timed && config::OsTimer::NowMs() - ack_start >= timeout_ms) break;
+            if (!timed) ack_nominal += wait;
             continue;
         }
         if (st != Status::Ok) return st;
@@ -233,15 +262,30 @@ Status DhcpClient::renew(Socket& sock, const uint8_t mac[6], DhcpLease& lease,
     Status st = sock.send_to(bcast, pkt, n, sent);
     if (st != Status::Ok) return st;
 
+    constexpr uint32_t kRetryMs = 500u;
     const bool timed = config::OsTimer::TimeAvailable();
     const uint64_t start = timed ? config::OsTimer::NowMs() : 0u;
-    for (uint8_t attempt = 0u; attempt < 8u; ++attempt) {
+    uint64_t nominal = 0u;
+    uint64_t last_send = 0u;
+    for (uint16_t attempt = 0u; attempt < 64u; ++attempt) {
+        const uint64_t now = timed ? config::OsTimer::NowMs() - start : nominal;
+        if (now >= timeout_ms) break;
+        uint64_t since_send = now - last_send;
+        if (since_send >= kRetryMs) {
+            st = sock.send_to(bcast, pkt, n, sent);
+            if (st != Status::Ok) return st;
+            last_send = now;
+            since_send = 0u;
+        }
+        uint64_t wait = kRetryMs - since_send;
+        const uint64_t left = timeout_ms - now;
+        if (left < wait) wait = left;
         Endpoint from{};
         uint8_t rx[512]{};
         Size got = 0u;
-        st = sock.recv_from(from, rx, sizeof(rx), got, 500u);
+        st = sock.recv_from(from, rx, sizeof(rx), got, static_cast<uint32_t>(wait));
         if (st == Status::Timeout) {
-            if (timed && config::OsTimer::NowMs() - start >= timeout_ms) break;
+            if (!timed) nominal += wait;
             continue;
         }
         if (st != Status::Ok) return st;
