@@ -253,6 +253,20 @@ int main() {
     const ota::LayoutCheck lc = ota::check_layout(big, 16u * 1024u,
                                                    16u * 1024u, so, sc);
     check("F4 layout check", lc.ok && lc.image_limit == 384u * 1024u);
+    // Резервная область метаданных: допустимая вне слотов и отвергаемая при
+    // пересечении со слотом/primary/за пределами носителя.
+    check("F4 layout with backup",
+          ota::check_layout(big, 16u * 1024u, 16u * 1024u, so, sc,
+                            32u * 1024u, 16u * 1024u).ok);
+    check("layout backup over slot rejected",
+          !ota::check_layout(big, 16u * 1024u, 16u * 1024u, so, sc,
+                             so[0], 16u * 1024u).ok);
+    check("layout backup over primary rejected",
+          !ota::check_layout(big, 16u * 1024u, 16u * 1024u, so, sc,
+                             16u * 1024u, 16u * 1024u).ok);
+    check("layout backup outside capacity rejected",
+          !ota::check_layout(big, 16u * 1024u, 16u * 1024u, so, sc,
+                             (1024u * 1024u) - 8u * 1024u, 16u * 1024u).ok);
 
 #if MCFRAME_META_BACKUP
     // Power-loss посреди компакции: primary стёрт, backup записан.

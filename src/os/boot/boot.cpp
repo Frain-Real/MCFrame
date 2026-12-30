@@ -193,7 +193,9 @@ Status Loader::init(const Config& cfg) noexcept {
     // стирание не той страницы, а это уже необратимо.
     const ota::LayoutCheck lc = ota::check_layout(*cfg_.storage, cfg_.layout.meta_offset,
                                                  cfg_.layout.meta_size,
-                                                 cfg_.layout.slot_offset, cfg_.layout.slot_size);
+                                                 cfg_.layout.slot_offset, cfg_.layout.slot_size,
+                                                 cfg_.layout.meta_backup_offset,
+                                                 cfg_.layout.meta_backup_size);
     if (!lc.ok) return lc.status;
     layout_check_ = lc;
 

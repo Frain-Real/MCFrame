@@ -554,6 +554,24 @@ void test_info_and_layout() {
     bad.slot_offset[0] = kMetaOffset + kPage;      // слот залез на метаданные
     check("слот перекрывает метаданные -> InvalidArg", S().init(bad) == Status::InvalidArg);
 
+    // Резервная область метаданных не должна налезать на слоты: иначе
+    // компакция журнала стирала бы принятый образ.
+    bad = make_config(&wire);
+    bad.meta_backup_offset = kSlotAOffset;
+    bad.meta_backup_size = kPage;
+    check("meta backup внутри слота -> InvalidArg", S().init(bad) == Status::InvalidArg);
+
+    bad = make_config(&wire);
+    bad.meta_backup_offset = kMetaOffset;
+    bad.meta_backup_size = kPage;
+    check("meta backup поверх метаданных -> InvalidArg", S().init(bad) == Status::InvalidArg);
+
+    bad = make_config(&wire);
+    bad.meta_backup_offset = 0xFFFFFF00u;
+    bad.meta_backup_size = kPage;
+    check("meta backup за пределами носителя -> InvalidArg",
+          S().init(bad) == Status::InvalidArg);
+
     check("корректная раскладка -> Ok", S().init(make_config(&wire)) == Status::Ok);
 
     Host host(wire);

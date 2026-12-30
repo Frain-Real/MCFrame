@@ -646,7 +646,9 @@ inline LayoutCheck check_layout(const Storage& storage,
                                uint32_t meta_offset,
                                uint32_t meta_size,
                                const uint32_t slot_offset[2],
-                               const uint32_t slot_capacity[2]) noexcept {
+                               const uint32_t slot_capacity[2],
+                               uint32_t meta_backup_offset = 0u,
+                               uint32_t meta_backup_size = 0u) noexcept {
     LayoutCheck out{};
     const uint32_t page = storage.page_size();
     const uint32_t cap  = storage.capacity();
@@ -658,6 +660,26 @@ inline LayoutCheck check_layout(const Storage& storage,
     if ((meta_len % page) != 0u) return out;
     if (meta_len < kSlotRecordSize * 2u) return out;
     if (meta_offset > cap || meta_len > cap - meta_offset) return out;
+
+    // Резервная область метаданных (если используется) проверяется теми же
+    // правилами: выровнена, помещается в носитель и не пересекается ни с
+    // первичной областью, ни со слотами. Журнал метаданных сам знает только
+    // про primary/backup, поэтому пересечение backup со слотом иначе
+    // проявилось бы стиранием образа при компакции метаданных.
+    uint32_t backup_len = 0u;
+    if (meta_backup_size != 0u) {
+        if ((meta_backup_offset % page) != 0u) return out;
+        if ((meta_backup_size % page) != 0u) return out;
+        if (meta_backup_size < kSlotRecordSize * 2u) return out;
+        if (meta_backup_offset > cap || meta_backup_size > cap - meta_backup_offset) {
+            return out;
+        }
+        if (meta_backup_offset < meta_offset + meta_len &&
+            meta_offset < meta_backup_offset + meta_backup_size) {
+            return out;
+        }
+        backup_len = meta_backup_size;
+    }
 
     for (uint32_t s = 0u; s < 2u; ++s) {
         if (slot_capacity[s] == 0u) continue;
@@ -675,6 +697,12 @@ inline LayoutCheck check_layout(const Storage& storage,
         // Перекрытие с метаданными.
         if (slot_offset[s] < meta_offset + meta_len &&
             meta_offset < slot_offset[s] + slot_capacity[s]) {
+            return out;
+        }
+        // Перекрытие с резервной областью метаданных.
+        if (backup_len != 0u &&
+            slot_offset[s] < meta_backup_offset + backup_len &&
+            meta_backup_offset < slot_offset[s] + slot_capacity[s]) {
             return out;
         }
         // Перекрытие слотов друг с другом.

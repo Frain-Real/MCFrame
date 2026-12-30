@@ -143,7 +143,9 @@ Status Service::init(const Config& cfg) noexcept {
     // Раскладка: метаданные не пересекаются со слотами, образ влезает в слот.
     const LayoutCheck lc = check_layout(*cfg_.storage, cfg_.meta_offset,
                                        cfg_.meta_size, cfg_.slot_offset,
-                                       cfg_.slot_capacity);
+                                       cfg_.slot_capacity,
+                                       cfg_.meta_backup_offset,
+                                       cfg_.meta_backup_size);
     if (!lc.ok) return fail(lc.status);
     page_        = page;
     image_limit_ = lc.image_limit;
