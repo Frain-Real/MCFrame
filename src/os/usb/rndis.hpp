@@ -77,15 +77,20 @@ public:
             data_len > kMaxFrame) {
             return Status::Corruption;
         }
+        const uint32_t data_pos = 8u + data_off;
+        // Приёмник кадров (lwIP/netif) забирает кадр сразу: кольцо не копим,
+        // иначе после kRxDepth кадров приём навсегда упирается в NoMemory.
+        if (sink_ != nullptr) {
+            sink_(sink_ctx_, data + data_pos, data_len);
+            return Status::Ok;
+        }
         if (rx_count_ >= kRxDepth) { ++rx_dropped_; return Status::NoMemory; }
         const Size slot = (rx_head_ + rx_count_) % kRxDepth;
-        const uint32_t data_pos = 8u + data_off;
         for (uint32_t i = 0u; i < data_len; ++i) {
             rx_[slot][i] = data[data_pos + i];
         }
         rx_len_[slot] = data_len;
         ++rx_count_;
-        if (sink_ != nullptr) sink_(sink_ctx_, rx_[slot], data_len);
         return Status::Ok;
     }
 

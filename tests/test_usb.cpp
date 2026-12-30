@@ -151,6 +151,24 @@ private:
     };
 };
 
+struct RndisSinkState {
+    uint32_t calls = 0u;
+    Size last_len = 0u;
+    uint8_t first = 0xFFu;
+    uint8_t last = 0xFFu;
+};
+
+void rndis_sink(void* ctx, const uint8_t* frame, Size len) noexcept {
+    auto* s = static_cast<RndisSinkState*>(ctx);
+    if (s == nullptr || frame == nullptr) return;
+    ++s->calls;
+    s->last_len = len;
+    if (len > 0u) {
+        s->first = frame[0];
+        s->last = frame[len - 1u];
+    }
+}
+
 void test_core_cdc() {
     std::puts("USB core + CDC-ACM:");
     MockHal hal;
@@ -432,6 +450,18 @@ void test_rndis() {
     for (uint8_t i = 0u; i < 4u; ++i) (void)rndis.receive(pkt, sizeof(pkt));
     check("RNDIS backpressure", rndis.receive(pkt, sizeof(pkt)) == Status::NoMemory &&
           rndis.rx_dropped() == 1u && rndis.rx_count() == 4u);
+
+    usb::rndis::Rndis sink_rndis;
+    RndisSinkState ss{};
+    sink_rndis.set_sink(&rndis_sink, &ss);
+    bool sink_ok = true;
+    for (uint8_t i = 0u; i < 8u; ++i) {
+        if (sink_rndis.receive(pkt, sizeof(pkt)) != Status::Ok) sink_ok = false;
+    }
+    check("RNDIS sink drains frames without ring",
+          sink_ok && ss.calls == 8u && ss.last_len == 14u && ss.first == 0u &&
+          ss.last == 13u && sink_rndis.rx_count() == 0u &&
+          sink_rndis.rx_dropped() == 0u);
 }
 
 void test_msc() {
