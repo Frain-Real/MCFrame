@@ -11,6 +11,15 @@ set(MCU_TARGET "mock" CACHE STRING
 set_property(CACHE MCU_TARGET PROPERTY STRINGS
     mock stm32 stm32f4 stm32g4 esp32c3)
 
+# 32-битная сборка host-тестов: ловит переполнения и ошибки разрядности
+# (например, в заголовках аллокатора), которых нет в 64-битной сборке.
+# Требует g++-multilib (или аналог) в системе.
+option(MCFRAME_32BIT "Собирать mock 32-битным (-m32)" OFF)
+if(MCFRAME_32BIT AND NOT MCU_TARGET STREQUAL "mock")
+    message(FATAL_ERROR
+        "MCFRAME_32BIT поддерживается только для MCU_TARGET=mock")
+endif()
+
 set(_toolchain "${CMAKE_CURRENT_SOURCE_DIR}/cmake/toolchain-${MCU_TARGET}.cmake")
 if(NOT EXISTS "${_toolchain}")
     message(FATAL_ERROR

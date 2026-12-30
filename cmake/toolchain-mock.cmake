@@ -9,6 +9,11 @@ set(MCU_C_FLAGS   -Wall -Wextra -Wshadow -Wconversion -Werror=return-type)
 set(MCU_CXX_FLAGS -Wall -Wextra -Wshadow -Wconversion -Werror=return-type)
 set(MCU_DEFINES   -DMCFRAME_TEST_HOOKS=1)
 
+if(MCFRAME_32BIT)
+    set(CMAKE_SYSTEM_PROCESSOR i386)
+    list(APPEND MCU_ARCH_FLAGS -m32)
+endif()
+
 # Санитайзеры ловят порчу памяти и UB, которые на MCU проявляются
 # как «загадочные» HardFault.
 set(MCFRAME_SANITIZE ON CACHE BOOL "Включить ASan/UBSan для mock-сборки")
