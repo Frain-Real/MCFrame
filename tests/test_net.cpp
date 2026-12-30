@@ -452,6 +452,34 @@ void test_http() {
     http::Response r2{};
     check("chunked GET", c.get(f2, "http://example.com/", r2, sink, &st2, 100u) == Status::Ok);
     check("chunked body", n2 == 5u && std::strcmp(body2, "hello") == 0);
+
+    // Имена заголовков регистронезависимы (RFC 7230), включая chunked.
+    MockFactory f3;
+    const char lower[] =
+        "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nCONTENT-TYPE: text/plain\r\n\r\nhello";
+    f3.tcp.push(lower, sizeof(lower) - 1u);
+    char body3[16]{};
+    Size n3 = 0u;
+    std::pair<char*, Size*> st3{body3, &n3};
+    http::Response r3{};
+    check("case-insensitive headers",
+          c.get(f3, "http://example.com/", r3, sink, &st3, 100u) == Status::Ok);
+    check("case-insensitive content-length", r3.content_length == 5u);
+    check("case-insensitive content-type", std::strcmp(r3.content_type, "text/plain") == 0);
+    check("case-insensitive headers body", n3 == 5u && std::strcmp(body3, "hello") == 0);
+
+    MockFactory f4;
+    const char lower_chunked[] =
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"
+        "5\r\nhello\r\n0\r\n\r\n";
+    f4.tcp.push(lower_chunked, sizeof(lower_chunked) - 1u);
+    char body4[16]{};
+    Size n4 = 0u;
+    std::pair<char*, Size*> st4{body4, &n4};
+    http::Response r4{};
+    check("case-insensitive chunked",
+          c.get(f4, "http://example.com/", r4, sink, &st4, 100u) == Status::Ok);
+    check("case-insensitive chunked body", n4 == 5u && std::strcmp(body4, "hello") == 0);
 }
 
 void test_sntp() {
