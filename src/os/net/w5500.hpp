@@ -304,34 +304,48 @@ public:
         return Status::Ok;
     }
 
-    Status recv(void* data, Size cap, Size& received, uint32_t) noexcept override {
+    Status recv(void* data, Size cap, Size& received, uint32_t timeout_ms) noexcept override {
         received = 0u;
         if (!open_ || core_ == nullptr) return Status::Unavailable;
-        uint16_t rsr = 0u;
-        Status st = core_->read16(W5500Core::kSock(idx_), 0x0026u, rsr);
-        if (st != Status::Ok) return st;
-        if (rsr == 0u) {
+        if (cap == 0u) return Status::Ok;
+        const bool timed = config::OsTimer::TimeAvailable();
+        const uint64_t start = timed ? config::OsTimer::NowMs() : 0u;
+        uint32_t guard = (timeout_ms > 0u) ? timeout_ms : 1u;
+        for (;;) {
+            uint16_t rsr = 0u;
+            Status st = core_->read16(W5500Core::kSock(idx_), 0x0026u, rsr);
+            if (st != Status::Ok) return st;
+            if (rsr != 0u) {
+                Size n = (rsr > cap) ? cap : rsr;
+                uint16_t rd = 0u;
+                st = core_->read16(W5500Core::kSock(idx_), 0x0028u, rd);
+                if (st != Status::Ok) return st;
+                st = core_->read(W5500Core::kRx(idx_), rd, data, n);
+                if (st != Status::Ok) return st;
+                st = core_->write16(W5500Core::kSock(idx_), 0x0028u,
+                                    static_cast<uint16_t>(rd + n));
+                if (st != Status::Ok) return st;
+                st = command(0x40u);                // RECV
+                if (st != Status::Ok) return st;
+                received = n;
+                return Status::Ok;
+            }
             uint8_t sr = 0u;
-            if (core_->read8(W5500Core::kSock(idx_), 0x0003u, sr) == Status::Ok &&
-                (sr == 0x00u || sr == 0x1Cu)) {
+            st = core_->read8(W5500Core::kSock(idx_), 0x0003u, sr);
+            if (st != Status::Ok) return st;
+            if (sr == 0x00u || sr == 0x1Cu) {
                 open_ = false;
                 return Status::Unavailable;
             }
-            return Status::Timeout;
+            if (timeout_ms == 0u) return Status::Timeout;
+            if (timed) {
+                if (config::OsTimer::NowMs() - start >= timeout_ms) {
+                    return Status::Timeout;
+                }
+            } else if (--guard == 0u) {
+                return Status::Timeout;
+            }
         }
-        Size n = (rsr > cap) ? cap : rsr;
-        uint16_t rd = 0u;
-        st = core_->read16(W5500Core::kSock(idx_), 0x0028u, rd);
-        if (st != Status::Ok) return st;
-        st = core_->read(W5500Core::kRx(idx_), rd, data, n);
-        if (st != Status::Ok) return st;
-        st = core_->write16(W5500Core::kSock(idx_), 0x0028u,
-                            static_cast<uint16_t>(rd + n));
-        if (st != Status::Ok) return st;
-        st = command(0x40u);                        // RECV
-        if (st != Status::Ok) return st;
-        received = n;
-        return Status::Ok;
     }
 
     Status send_to(const Endpoint& remote, const void* data, Size len,
