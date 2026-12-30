@@ -14,7 +14,6 @@ constexpr uint32_t kKeyReload   = 0x0000AAAAu;   // перезагрузить �
 constexpr uint32_t kKeyEnable   = 0x00005555u;   // разрешить запись PR/RLR
 constexpr uint32_t kKeyStart    = 0x0000CCCCu;   // запустить таймер
 
-constexpr uint32_t kLsiHzTypical = 40000u;
 // Для расчёта таймаута берём максимум: срок — гарантированный минимум.
 constexpr uint32_t kLsiHzMax     = 60000u;
 
