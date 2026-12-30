@@ -34,19 +34,43 @@ public:
     static constexpr Size kMaxTables = 4;
 
 private:
+    static constexpr Size kHistoryMax = 4;
+
     char         line_[kLineMax] = {};
     Size         len_ = 0u;
+    Size         cursor_ = 0u;
     bool         overflow_ = false;
     bool         swallow_lf_ = false;
     bool         restricted_ = false;
+    bool         echo_ = true;
+    bool         in_history_ = false;
+    uint8_t      escape_ = 0u;
+    uint32_t     csi_param_ = 0u;
     Writer       write_ = nullptr;
     void*        write_ctx_ = nullptr;
+
+    char         draft_[kLineMax] = {};
+    Size         draft_len_ = 0u;
+    char         history_[kHistoryMax][kLineMax] = {};
+    Size         history_count_ = 0u;
+    Size         history_index_ = 0u;
 
     const Command* tables_[kMaxTables] = {};
     Size           table_counts_[kMaxTables] = {};
     Size           table_count_ = 0u;
 
     const Command* find(const char* name, Size name_len) const noexcept;
+    void reset_line() noexcept;
+    void redraw() noexcept;
+    void insert_char(char c) noexcept;
+    void erase_before_cursor() noexcept;
+    void delete_at_cursor() noexcept;
+    void history_load(Size index) noexcept;
+    void history_add() noexcept;
+    void history_prev() noexcept;
+    void history_next() noexcept;
+    void complete() noexcept;
+    void handle_escape(char c) noexcept;
 
 public:
     Console() noexcept = default;
@@ -63,9 +87,10 @@ public:
     /// Подать один принятый символ.
     ///
     /// Строку завершает '\r' или '\n' (пара CRLF воспринимается как один
-    /// перевод строки). '\b' и DEL стирают последний символ. Если строка
-    /// длиннее kLineMax - 1, консоль сообщает о переполнении и отбрасывает
-    /// её целиком, а не исполняет усечённую команду.
+    /// перевод строки). Поддерживаются эхо ввода, '\b'/DEL, стрелки влево/
+    /// вправо, стрелки вверх/вниз (история), Tab (имена команд), Home/End,
+    /// Delete и Ctrl+C. Если строка длиннее kLineMax - 1, консоль сообщает
+    /// о переполнении и отбрасывает её целиком, а не исполняет усечённую.
     void feed(char c) noexcept;
 
     /// Исполнить готовую строку (без завершающего перевода).
@@ -87,6 +112,11 @@ public:
     Writer writer() const noexcept { return write_; }
     void* writer_ctx() const noexcept { return write_ctx_; }
 
+    /// Эхо ввода и перерисовка строки. По умолчанию включено; выключайте,
+    /// только если терминал сам делает локальное эхо и редактирование.
+    void set_echo(bool enabled) noexcept { echo_ = enabled; }
+    bool echo() const noexcept { return echo_; }
+
     /// Ограниченная консоль не исполняет команды с kCommandDangerous.
     /// Нужна для консолей, доступных удалённо или без подтверждения.
     void set_restricted(bool restricted) noexcept { restricted_ = restricted; }
@@ -98,6 +128,9 @@ public:
 
     /// Сбросить набранную, но не исполненную строку.
     void reset_input() noexcept;
+
+    /// Очистить историю команд (например, при новом TCP-подключении).
+    void clear_history() noexcept;
 };
 
 /// Статическая таблица встроенных команд (определена в shell_builtins.cpp).
