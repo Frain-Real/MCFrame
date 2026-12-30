@@ -77,11 +77,43 @@ Status Uart::close() noexcept {
 Status Uart::read(void* buffer, Size capacity, Size& bytes_read, Timeout timeout) noexcept {
     bytes_read = 0u;
     if (buffer == nullptr || capacity == 0u) return Status::InvalidArg;
-    const TickType_t t = (timeout == 0u) ? portMAX_DELAY : pdMS_TO_TICKS(timeout);
-    const int n = uart_read_bytes(port_, buffer, capacity, t);
-    if (n < 0) return Status::HardwareError;
-    if (n == 0) return Status::Timeout;
-    bytes_read = static_cast<Size>(n);
+
+    auto* out = static_cast<uint8_t*>(buffer);
+
+    // Ноль — не «ждать вечно», а опрос без ожидания; вечное ожидание
+    // передаётся отдельным сентинелом WaitForever (см. iuart.hpp).
+    if (timeout == 0u) {
+        size_t available = 0u;
+        if (uart_get_buffered_data_len(port_, &available) != ESP_OK) {
+            return Status::HardwareError;
+        }
+        if (available == 0u) return Status::Timeout;
+        const Size want = (available < capacity) ? static_cast<Size>(available) : capacity;
+        const int n = uart_read_bytes(port_, out, want, 0);
+        if (n < 0) return Status::HardwareError;
+        if (n == 0) return Status::Timeout;
+        bytes_read = static_cast<Size>(n);
+        return Status::Ok;
+    }
+
+    const TickType_t wait = (timeout == WaitForever) ? portMAX_DELAY : pdMS_TO_TICKS(timeout);
+    // Ждём первый байт; остаток буфера забираем без ожидания, чтобы не
+    // задерживать вызывающего до заполнения всего capacity.
+    const int first = uart_read_bytes(port_, out, 1u, wait);
+    if (first < 0) return Status::HardwareError;
+    if (first == 0) return Status::Timeout;
+
+    Size got = static_cast<Size>(first);
+    if (got < capacity) {
+        size_t available = 0u;
+        if (uart_get_buffered_data_len(port_, &available) == ESP_OK && available > 0u) {
+            const Size rest = capacity - got;
+            const Size want = (available < rest) ? static_cast<Size>(available) : rest;
+            const int more = uart_read_bytes(port_, out + got, want, 0);
+            if (more > 0) got += static_cast<Size>(more);
+        }
+    }
+    bytes_read = got;
     return Status::Ok;
 }
 Status Uart::write(const void* data, Size len, Size& written, Timeout) noexcept {
