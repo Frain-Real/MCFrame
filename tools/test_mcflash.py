@@ -310,6 +310,7 @@ class FlashCliTests(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("end: code=0 state=3 slot=1", text)
         self.assertIn("detail=77", text)
+        self.assertIn("done: code=0 state=3 slot=1", text)
         self.assertIn("readback: 20 байт совпали", text)
         self.assertEqual(fake.verify_slot, 1)
 

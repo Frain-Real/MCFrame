@@ -628,7 +628,8 @@ def cmd_flash(args: argparse.Namespace) -> int:
         r = client.end(img.image)
         if not r.ok:
             raise RuntimeError(f"END: {r.text}")
-        print(f"end: {r.text}")
+        end_text = r.text
+        print(f"end: {end_text}")
         if sig:
             r = client.sign(sig)
             if not r.ok:
@@ -649,7 +650,7 @@ def cmd_flash(args: argparse.Namespace) -> int:
             r = client.activate()
             if not r.ok:
                 raise RuntimeError(f"ACTIVATE: {r.text}")
-        print(f"done: {r.text}")
+        print(f"done: {end_text}")
         return 0
     finally:
         client.t.close()
