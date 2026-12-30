@@ -383,6 +383,45 @@ int main() {
         check("remove отменяет оставшиеся отложенные callback'и",
               config::OsTimer::RunPendingCallbacks() == 0u);
         while (g_timer_wq.run_one()) {}
+
+        // Переполнение pending-очереди не должно оставлять уже due-таймеры
+        // «зависшими» до следующего дренажа: остальные таймеры того же тика
+        // обязаны синхронизироваться, как и обработанные.
+        {
+            config::OsTimer::TimerHandle ov[4]{};
+            unsigned ov_created = 0u;
+            // Период 2000 мс > max_tick_ms: тик станет 1000 мс, а срабатывания
+            // будут раз в 2 тика — так удобно накопить очередь и затем сравнить
+            // поведение остальных due-таймеров на следующем тике после дренажа.
+            for (unsigned i = 0u; i < 4u; ++i) {
+                if (config::OsTimer::CreateTimer(2000u, true, &timer_cb,
+                                                 nullptr, ov[i]) == Status::Ok &&
+                    config::OsTimer::StartTimer(ov[i]) == Status::Ok) {
+                    ++ov_created;
+                }
+            }
+            check("созданы 4 медленных периодических таймера", ov_created == 4u);
+            check_eq<unsigned>("тик подстроен под период (1000 мс)",
+                               config::OsTimer::TickMs(), 1000u);
+            // 4 срабатывания на 4 таймерах = 16 записей без переполнения.
+            for (unsigned k = 0u; k < 8u; ++k) config::OsTimer::TickIsr();
+            check_eq<unsigned>("перед переполнением 16 записей",
+                               config::OsTimer::PendingCount(), 16u);
+            for (unsigned k = 0u; k < 2u && config::OsTimer::PendingCount() < cap; ++k) {
+                config::OsTimer::TickIsr();
+            }
+            check_eq<unsigned>("пятый due-тик упирается в очередь",
+                               config::OsTimer::PendingCount(), cap);
+            check_eq<unsigned>("дренаж очереди",
+                               config::OsTimer::RunPendingCallbacks(), cap);
+            config::OsTimer::TickIsr();
+            check_eq<unsigned>("после переполнения остальные due-таймеры синхронизированы",
+                               config::OsTimer::PendingCount(), 0u);
+            for (unsigned i = 0u; i < ov_created; ++i) {
+                (void)config::OsTimer::RemoveTimer(ov[i]);
+            }
+            while (g_timer_wq.run_one()) {}
+        }
         config::OsTimer::SetCallbackNotifier(nullptr, nullptr);
     }
 

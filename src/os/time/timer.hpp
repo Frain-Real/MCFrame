@@ -985,7 +985,9 @@ private:
                 uint16_t seq = timers_[i].seq;
                 if (deferred) {
                     if (cb != nullptr && !PendingHasSpaceLocked()) {
-                    return;   // очередь заполнена
+                        // Очередь заполнена: не выходим из ProcessTimers,
+                        // иначе остальные due-таймеры останутся несинхронизированными.
+                        break;
                     }
                     fired++;
                     if (!periodic) {
@@ -1055,7 +1057,9 @@ private:
             uint16_t seq = alarms_[i].seq;
             if (deferred) {
                 if (cb != nullptr && !PendingHasSpaceLocked()) {
-                    return;
+                    // Пропускаем только этот будильник, остальные due-алармы
+                    // должны быть обработаны в этом же тике.
+                    continue;
                 }
                 if (repeat == Repeat::Once) {
                     alarms_[i].active = false;
