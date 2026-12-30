@@ -178,7 +178,8 @@ private:
                 put32(response_ + 12u, 0u);
                 put32(response_ + 16u, 1u);
                 put32(response_ + 20u, 0u);
-                put32(response_ + 24u, 0u);
+                // DeviceFlags: RNDIS_DF_CONNECTIONLESS (1); Medium: 802.3 (0).
+                put32(response_ + 24u, 1u);
                 put32(response_ + 28u, 0u);
                 // MaxPacketsPerTransfer=1, MaxTransferSize — с запасом на
                 // заголовок RNDIS+Ethernet (>= MTU+44), выравнивание 0.
@@ -194,7 +195,7 @@ private:
                 if (msg_len < 20u) return Status::Corruption;
                 const uint32_t req_id = rd32(data + 8u);
                 const uint32_t oid = rd32(data + 12u);
-                uint8_t value[16]{};
+                uint8_t value[64]{};
                 uint32_t vlen = 0u;
                 query_oid(oid, value, vlen);
                 put32(response_, 0x80000004u);
@@ -256,21 +257,37 @@ private:
 
     void query_oid(uint32_t oid, uint8_t* out, uint32_t& len) const noexcept {
         switch (oid) {
-            case 0x00010101u:
-                put32(out, 0x00010106u); put32(out + 4u, 0x00010114u);
-                put32(out + 8u, 0x01010102u); len = 12u; break;
-            case 0x00010102u: put32(out, 0u); len = 4u; break;
+            case 0x00010101u: {                 // OID_GEN_SUPPORTED_LIST
+                static constexpr uint32_t kOids[] = {
+                    0x00010101u, 0x00010102u, 0x00010103u, 0x00010104u,
+                    0x00010106u, 0x00010107u, 0x0001010Au, 0x0001010Bu,
+                    0x0001010Eu, 0x00010111u, 0x00010114u, 0x01010101u,
+                    0x01010102u, 0x01010103u, 0x01010104u
+                };
+                len = static_cast<uint32_t>(sizeof(kOids));
+                for (Size i = 0u; i < sizeof(kOids) / sizeof(kOids[0]); ++i) {
+                    put32(out + i * 4u, kOids[i]);
+                }
+                break;
+            }
+            case 0x00010102u: put32(out, 0u); len = 4u; break;   // hardware status: ready
             case 0x00010103u:
-            case 0x00010104u: put32(out, 0u); len = 4u; break;
-            case 0x00010106u: put32(out, cfg_.mtu); len = 4u; break;
-            case 0x00010107u: put32(out, 100000000u); len = 4u; break;
+            case 0x00010104u: put32(out, 0u); len = 4u; break;   // medium: 802.3
+            case 0x00010106u:
+            case 0x0001010Au:
+            case 0x0001010Bu: put32(out, cfg_.mtu); len = 4u; break;
+            case 0x00010107u:
+                // OID_GEN_LINK_SPEED в единицах 100 бит/с: 12 Мбит/с = 120000.
+                put32(out, 120000u); len = 4u; break;
+            case 0x00010111u: put32(out, cfg_.mtu + 14u); len = 4u; break;
             case 0x00010114u: put32(out, link_up_ ? 0u : 1u); len = 4u; break;
             case 0x0001010Eu: put32(out, filter_); len = 4u; break;
             case 0x01010101u:
             case 0x01010102u:
                 for (uint8_t i = 0u; i < 6u; ++i) out[i] = cfg_.mac[i];
                 len = 6u; break;
-            case 0x01010103u: put32(out, 1u); len = 4u; break;
+            case 0x01010103u: len = 0u; break;                   // multicast list: пуст
+            case 0x01010104u: put32(out, 1u); len = 4u; break;   // max multicast list size
             default: put32(out, 0u); len = 4u; break;
         }
     }
@@ -278,7 +295,7 @@ private:
     Config cfg_{};
     bool link_up_ = true;
     uint8_t filter_ = 0u;
-    uint8_t response_[64]{};
+    uint8_t response_[128]{};
     Size response_len_ = 0u;
     FrameSink sink_ = nullptr;
     void* sink_ctx_ = nullptr;

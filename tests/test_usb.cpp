@@ -613,6 +613,42 @@ void test_rndis() {
     check("RNDIS INIT_CMPLT transfer parameters",
           get_le32(hal.ep0 + 32u) == 1u && get_le32(hal.ep0 + 36u) >= 1558u &&
           get_le32(hal.ep0 + 36u) <= 65536u && get_le32(hal.ep0 + 40u) <= 7u);
+    check("RNDIS INIT_CMPLT DeviceFlags/medium",
+          get_le32(hal.ep0 + 24u) == 1u && get_le32(hal.ep0 + 28u) == 0u);
+    {
+        uint8_t q[28]{};
+        put_le32(q, 4u); put_le32(q + 4u, 28u); put_le32(q + 8u, 7u);
+        put_le32(q + 12u, 0x00010101u);
+        check("RNDIS QUERY supported OID list",
+              dev.setup(mk(0x21, 0, 0, 0, sizeof(q)), q, sizeof(q)) == Status::Ok &&
+              dev.setup(mk(0xA1, 1, 0, 0, 128)) == Status::Ok &&
+              hal.ep0_len == 84u && get_le32(hal.ep0) == 0x80000004u &&
+              get_le32(hal.ep0 + 16u) == 60u &&
+              get_le32(hal.ep0 + 24u) == 0x00010101u &&
+              get_le32(hal.ep0 + 24u + 5u * 4u) == 0x00010107u &&
+              get_le32(hal.ep0 + 24u + 14u * 4u) == 0x01010104u);
+        put_le32(q + 12u, 0x00010107u);
+        check("RNDIS QUERY link speed 12 Mbps",
+              dev.setup(mk(0x21, 0, 0, 0, sizeof(q)), q, sizeof(q)) == Status::Ok &&
+              dev.setup(mk(0xA1, 1, 0, 0, 64)) == Status::Ok &&
+              hal.ep0_len == 28u && get_le32(hal.ep0 + 16u) == 4u &&
+              get_le32(hal.ep0 + 24u) == 120000u);
+        put_le32(q + 12u, 0x00010111u);
+        check("RNDIS QUERY maximum total size",
+              dev.setup(mk(0x21, 0, 0, 0, sizeof(q)), q, sizeof(q)) == Status::Ok &&
+              dev.setup(mk(0xA1, 1, 0, 0, 64)) == Status::Ok &&
+              hal.ep0_len == 28u && get_le32(hal.ep0 + 24u) == 1514u);
+        put_le32(q + 12u, 0x01010103u);
+        check("RNDIS QUERY empty multicast list",
+              dev.setup(mk(0x21, 0, 0, 0, sizeof(q)), q, sizeof(q)) == Status::Ok &&
+              dev.setup(mk(0xA1, 1, 0, 0, 64)) == Status::Ok &&
+              hal.ep0_len == 24u && get_le32(hal.ep0 + 16u) == 0u);
+        put_le32(q + 12u, 0x01010104u);
+        check("RNDIS QUERY multicast list size",
+              dev.setup(mk(0x21, 0, 0, 0, sizeof(q)), q, sizeof(q)) == Status::Ok &&
+              dev.setup(mk(0xA1, 1, 0, 0, 64)) == Status::Ok &&
+              hal.ep0_len == 28u && get_le32(hal.ep0 + 24u) == 1u);
+    }
 
     uint8_t query[28]{};
     put_le32(query, 4u); put_le32(query + 4u, 28u);
