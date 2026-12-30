@@ -213,9 +213,12 @@ public:
     bool fireAlarm() noexcept;
     /// Продвинуть счётчик (тест управляет временем сам).
     void advanceSeconds(uint32_t seconds) noexcept { counter_ += seconds; }
+    /// Задать фазу внутри секунды: значение, которое читается из RTC_DIV.
+    void setDivider(uint32_t divider) noexcept { divider_ = divider & 0xFFFFFu; }
 
     uint32_t counter() const noexcept { return counter_; }
     uint32_t alarm() const noexcept { return alarm_; }
+    uint32_t divider() const noexcept { return divider_; }
     bool     alarm_programmed() const noexcept { return alarm_programmed_; }
     bool     alarm_fired() const noexcept { return alarm_fired_; }
     bool     config_mode() const noexcept { return config_mode_; }
@@ -228,6 +231,7 @@ private:
     uint32_t counter_ = 0u;
     uint32_t alarm_ = 0u;
     uint32_t prescaler_ = 0u;
+    uint32_t divider_ = 0u;
     bool     prescaler_set_ = false;
     bool     alarm_programmed_ = false;
     bool     alarm_fired_ = false;

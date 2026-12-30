@@ -211,6 +211,36 @@ uint32_t rtc_counter() noexcept {
     return (h1 << 16) | l;
 }
 
+/// Момент времени RTC с учётом фазы прескалера.
+struct RtcMoment {
+    uint32_t seconds;
+    uint32_t phase_ticks;   ///< тиков RTCCLK, прошедших с начала текущей секунды
+};
+
+/// Согласованно прочитать счётчик и делитель. CNTH/CNTL и DIVH/DIVL — разные
+/// регистры, поэтому проверяем, что за время чтения они не изменились, и
+/// повторяем при гонке на границе секунды.
+bool rtc_read_moment(RtcMoment& out) noexcept {
+    for (uint32_t i = 0u; i < kSpinLimit; ++i) {
+        const uint32_t h1  = RTC->CNTH;
+        const uint32_t dh1 = RTC->DIVH;
+        const uint32_t dl1 = RTC->DIVL;
+        const uint32_t l   = RTC->CNTL;
+        const uint32_t h2  = RTC->CNTH;
+        const uint32_t dh2 = RTC->DIVH;
+        const uint32_t dl2 = RTC->DIVL;
+        if (h1 != h2 || dh1 != dh2 || dl1 != dl2) continue;
+
+        uint32_t divider = ((dh1 & RTC_DIVH_RTC_DIV) << 16) | (dl1 & RTC_DIVL_RTC_DIV);
+        if (divider > g_rtc_prescaler) divider = g_rtc_prescaler;
+        out.seconds     = (h1 << 16) | l;
+        // Делитель считает вниз от PRL до 0: в начале секунды он равен PRL.
+        out.phase_ticks = g_rtc_prescaler - divider;
+        return true;
+    }
+    return false;
+}
+
 bool rtc_write_counter(uint32_t value) noexcept {
     if (!rtc_config_begin()) return false;
     RTC->CNTH = value >> 16;
@@ -272,12 +302,13 @@ void nvic_disable(uint32_t irqn) noexcept {
 uint32_t systick_freeze() noexcept {
     const uint32_t ctrl = SysTick->CTRL;
     SysTick->CTRL = 0u;
-    SysTick->VAL  = 0u;
     return ctrl;
 }
 
 void systick_restore(uint32_t ctrl) noexcept {
-    SysTick->VAL  = 0u;
+    // Запись в VAL на Cortex-M сбрасывает счётчик в 0, а не загружает значение,
+    // поэтому остаток тика сохраняется: VAL не трогаем ни при остановке, ни
+    // при возобновлении.
     SysTick->CTRL = ctrl;
 }
 
@@ -424,8 +455,14 @@ uint32_t deep_sleep(uint32_t max_ms) noexcept {
     uint32_t seconds = static_cast<uint32_t>((want_ms + 999u) / 1000u);
     if (seconds == 0u) seconds = 1u;
 
-    const uint32_t before = rtc_counter();
-    if (!rtc_set_alarm(before + seconds)) {
+    RtcMoment before{};
+    if (!rtc_read_moment(before)) {
+        ++g_failures;
+        g_last_error = Status::Timeout;
+        return 0u;
+    }
+    const uint32_t before_counter = before.seconds;
+    if (!rtc_set_alarm(before_counter + seconds)) {
         ++g_failures;
         g_last_error = Status::HardwareError;
         return 0u;
@@ -476,13 +513,28 @@ uint32_t deep_sleep(uint32_t max_ms) noexcept {
     systick_restore(systick_ctrl);
 
     // ── 6. Измеренное время сна ──
-    const uint32_t after = rtc_counter();
-    const uint32_t seconds_slept = (after >= before) ? (after - before) : 0u;
-    const uint32_t slept_ms = seconds_slept * 1000u;
+    RtcMoment after{};
+    if (!rtc_read_moment(after)) {
+        ++g_failures;
+        g_last_error = Status::Timeout;
+        return 0u;
+    }
 
-    if (seconds_slept == 0u) {
-        // Проснулись не по будильнику (внешнее прерывание) или RTC не успел
-        // отсчитать секунду — честно сообщаем «спали неизвестно сколько».
+    // Сравниваем полное время RTC в тиках, включая фазу прескалера. Это
+    // убирает переоценку на 0..1 с: будильник срабатывает на границе секунды,
+    // а запрос мог начаться в середине секунды.
+    const uint64_t period = static_cast<uint64_t>(g_rtc_prescaler) + 1u;
+    const uint64_t before_total =
+        static_cast<uint64_t>(before.seconds) * period + before.phase_ticks;
+    const uint64_t after_total =
+        static_cast<uint64_t>(after.seconds) * period + after.phase_ticks;
+    const uint64_t elapsed_ticks =
+        (after_total >= before_total) ? (after_total - before_total) : 0u;
+    const uint32_t slept_ms = static_cast<uint32_t>((elapsed_ticks * 1000u) / period);
+
+    if (slept_ms == 0u) {
+        // Проснулись мгновенно (pending-прерывание) — честно сообщаем
+        // «спали неизвестно сколько».
         ++g_failures;
         g_last_error = Status::Timeout;
         return 0u;

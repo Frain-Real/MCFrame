@@ -135,8 +135,10 @@ void test_deep_sleep_sequence() {
     g_systick.regs.CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk |
                           SysTick_CTRL_ENABLE_Msk;
     g_systick.regs.LOAD = 72000u - 1u;
+    g_systick.regs.VAL  = 12345u;             // остаток текущего тика
 
     g_rtc.advanceSeconds(3u);                 // «прошло время» до сна
+    g_rtc.setDivider(10000u);                 // фаза внутри секунды (PRL = 39999)
     const uint32_t before = g_rtc.counter();
     const uint32_t wfi_before = g_core.wfi_calls;
     test::g_scb.regs.VTOR = 0x08020000u;      // приложение из OTA-слота
@@ -162,8 +164,10 @@ void test_deep_sleep_sequence() {
     check("прерывание будильника запрещено после выхода",
           !test::g_nvic.enabled(static_cast<uint32_t>(RTCAlarm_IRQn)));
 
-    check_eq<unsigned long long>("время сна измерено по RTC, мс", slept,
-          (g_rtc.counter() - before) * 1000ull);
+    // Реально проспано: 4 секунды RTC минус 29999 тиков фазы (0.75 с).
+    check_eq<unsigned long long>("время сна измерено с учётом фазы RTC, мс", slept,
+          ((4ull * 40000ull) - 29999ull) * 1000ull / 40000ull);
+    check("время сна не переоценено по границе секунды", slept < 4000u);
     check("измеренное время >= запрошенного (гранулярность секунды)",
           slept >= 2000u);
 
@@ -175,6 +179,8 @@ void test_deep_sleep_sequence() {
     check("SysTick снова работает после выхода", g_systick.running());
     check_eq<unsigned long long>("период тика сохранён",
           g_systick.regs.LOAD, 72000ull - 1ull);
+    check_eq<unsigned long long>("остаток тика сохранён",
+          g_systick.regs.VAL, 12345ull);
 
     check("линия EXTI17 снята с маски после выхода", !g_exti.masked(kExtiRtcLine));
     check("флаг EXTI снят", !g_exti.pending(kExtiRtcLine));

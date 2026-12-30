@@ -241,6 +241,7 @@ void RtcModel::reset() noexcept {
     counter_ = 0u;
     alarm_ = 0u;
     prescaler_ = 0u;
+    divider_ = 0u;
     prescaler_set_ = false;
     alarm_programmed_ = false;
     alarm_fired_ = false;
@@ -263,6 +264,8 @@ uint32_t RtcModel::onRegRead(uint8_t index) noexcept {
         case kAlrl: return alarm_ & 0xFFFFu;
         case kPrlh: return (prescaler_ >> 16) & 0xFFFFu;
         case kPrll: return prescaler_ & 0xFFFFu;
+        case kDivh:  return (divider_ >> 16) & 0xFu;
+        case kDivl:  return divider_ & 0xFFFFu;
         default:    return val_[index];
     }
 }
@@ -314,6 +317,8 @@ bool RtcModel::fireAlarm() noexcept {
     if (!alarm_programmed_) return false;
     // Будильник срабатывает при достижении счётчиком запрограммированного значения.
     if (counter_ < alarm_) counter_ = alarm_;
+    // Будильник срабатывает на границе секунды: делитель перезагружен.
+    divider_ = prescaler_;
     alarm_fired_ = true;
     return true;
 }
