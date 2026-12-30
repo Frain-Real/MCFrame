@@ -5,7 +5,9 @@
 // Ожидаемые значения приходят из CMake отдельными макросами
 // MCFRAME_EXPECTED_*, а не из тех же MCFRAME_* определений: иначе
 // дублирующий -D из toolchain-файла (раньше mock жёстко задавал
-// MCFRAME_MAX_CORES=2) не был бы замечен — сравнивать было бы не с чем.
+// собственное значение) не был бы замечен — сравнивать было бы не с чем.
+// MCFRAME_MAX_CORES > 1 запрещён на этапе configure, поэтому SMP-проверок
+// здесь нет: допустимо только одно ядро.
 // ---------------------------------------------------------------------------
 #include <cstdint>
 
@@ -46,6 +48,8 @@ void expect(const char* name, uint32_t actual, uint32_t expected) {
 } // namespace
 
 int main() {
+    static_assert(embed::config::kMaxCores == 1u,
+                  "SMP-планировщик не поддерживается: допустимо только 1 ядро");
     static_assert(embed::config::kMaxCores ==
                       static_cast<uint32_t>(MCFRAME_EXPECTED_MAX_CORES),
                   "MCFRAME_MAX_CORES в сборке не совпал с опцией CMake");

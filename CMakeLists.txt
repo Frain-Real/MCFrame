@@ -139,16 +139,16 @@ if(NOT DEFINED MCFRAME_LOG_LEVEL)
     endif()
 endif()
 
-# Сколько ядер планировщика компилируется в код. На одноядерных MCU
-# значение 1: очереди и поиск наименее загруженного ядра тогда не нужны.
-# Для многоядерных платформ (или host-тестов) поднимите до числа ядер.
+# Сколько ядер планировщика компилируется в код. SMP-планировщик не имеет
+# межъядерной синхронизации, поэтому допустимо только одно ядро (см. также
+# static_assert в src/os/config/os_config.hpp для прямого -D в тулчейне).
 set(MCFRAME_MAX_CORES "1" CACHE STRING
-    "Максимум ядер планировщика (1..16)")
-set_property(CACHE MCFRAME_MAX_CORES PROPERTY STRINGS 1 2 4 8 16)
-if(NOT MCFRAME_MAX_CORES MATCHES "^[0-9]+$" OR
-   MCFRAME_MAX_CORES LESS 1 OR MCFRAME_MAX_CORES GREATER 16)
+    "Максимум ядер планировщика (поддерживается только 1)")
+set_property(CACHE MCFRAME_MAX_CORES PROPERTY STRINGS 1)
+if(NOT MCFRAME_MAX_CORES STREQUAL "1")
     message(FATAL_ERROR
-        "MCFRAME_MAX_CORES: ожидается целое 1..16, получено '${MCFRAME_MAX_CORES}'")
+        "MCFRAME_MAX_CORES=${MCFRAME_MAX_CORES}: SMP не поддерживается, "
+        "допустимо только 1")
 endif()
 message(STATUS "MCFrame: ядер планировщика=${MCFRAME_MAX_CORES}")
 
