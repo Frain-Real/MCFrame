@@ -63,6 +63,30 @@ usb::Setup mk(uint8_t type, uint8_t req, uint16_t value = 0u,
     return s;
 }
 
+// Сверяет bNumEndpoints каждого интерфейса с числом его endpoint-дескрипторов.
+bool interface_ep_counts_match(const uint8_t* d, Size n) {
+    if (d == nullptr || n < 9u) return false;
+    Size pos = 9u;
+    uint8_t expected = 0u;
+    uint8_t actual = 0u;
+    bool seen = false;
+    while (pos + 2u <= n) {
+        const uint8_t blen = d[pos];
+        if (blen < 2u || pos + blen > n) return false;
+        const uint8_t type = d[pos + 1u];
+        if (type == 4u && blen >= 9u) {
+            if (seen && actual != expected) return false;
+            expected = d[pos + 4u];
+            actual = 0u;
+            seen = true;
+        } else if (type == 5u && blen >= 7u) {
+            ++actual;
+        }
+        pos += blen;
+    }
+    return seen && actual == expected;
+}
+
 class RamBlock final : public usb::msc::BlockDevice {
 public:
     uint32_t block_count() const noexcept override { return 128u; }
@@ -97,6 +121,10 @@ void test_core_cdc() {
     check("GET_DESCRIPTOR config",
           dev.setup(mk(0x80, 6, 0x0200, 0, 67)) == Status::Ok && hal.ep0_len == 67u &&
           hal.ep0[1] == 2u && hal.ep0[2] == 67u);
+    check("CDC interface 0 advertises 1 endpoint", hal.ep0[13] == 1u);
+    check("CDC interface 1 advertises 2 endpoints", hal.ep0[48] == 2u);
+    check("CDC interface bNumEndpoints match descriptors",
+          interface_ep_counts_match(hal.ep0, hal.ep0_len));
     check("GET_DESCRIPTOR string manufacturer",
           dev.setup(mk(0x80, 6, 0x0301, 0x0409, 64)) == Status::Ok &&
           hal.ep0_len == 16u && hal.ep0[2] == 'M');
