@@ -424,6 +424,14 @@ void test_mqtt() {
     check("reconnect", c.reconnect(100u) == Status::Ok && c.connected());
     check("reconnect sends CONNECT", f.tcp.tx_len() > 2u && f.tcp.tx()[0] == 0x10u);
     check("disconnect sends DISCONNECT", c.disconnect(100u) == Status::Ok && !c.connected());
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1; tc.max_tick_ms = 1000; tc.default_tick_ms = 1;
+    check("MQTT timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("MQTT timer start", config::OsTimer::Start() == Status::Ok);
+    f.tcp.clear_tx();
+    check("disconnect disables auto-reconnect",
+          c.poll(100u) == Status::Unavailable && f.tcp.tx_len() == 0u);
+    check("MQTT timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 class FakeTlsSession final : public TlsSession {

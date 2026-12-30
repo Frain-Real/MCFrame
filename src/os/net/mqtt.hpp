@@ -281,6 +281,9 @@ public:
 
     Status disconnect(uint32_t timeout_ms = 1000u) noexcept {
         (void)timeout_ms;
+        // Явный disconnect отключает автоматическое переподключение до нового init/connect.
+        cfg_.auto_reconnect = false;
+        next_reconnect_ms_ = 0u;
         if (!connected_) return Status::Ok;
         const uint8_t pkt[2] = {0xE0u, 0x00u};
         (void)send_all(pkt, sizeof(pkt));
