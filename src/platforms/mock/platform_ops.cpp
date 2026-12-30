@@ -9,6 +9,7 @@
 #include "../../os/core/memory/memory_manager.hpp"
 #include "boot_mock.hpp"                  // модель перехода к другой прошивке
 #include "flash_mock.hpp"                 // модели Flash/внешней памяти + FlashOps
+#include "mock_core.hpp"
 #include "platform_power_mock.hpp"
 
 #include <cstdint>
@@ -31,6 +32,22 @@ alignas(16) static uint32_t g_stack_pool[kStackPoolWords];
 // ── Критическая секция: считаем уровень вложенности ─────────────────────────
 static uint32_t g_crit_nest = 0u;
 
+#if MCFRAME_TEST_HOOKS
+static uint32_t g_core_count = 1u;
+#endif
+
+} // namespace embed::mock_platform
+
+namespace embed::mock_platform {
+
+#if MCFRAME_TEST_HOOKS
+void set_core_count(uint32_t cores) noexcept {
+    g_core_count = (cores == 0u) ? 1u : cores;
+}
+
+uint32_t core_count() noexcept { return g_core_count; }
+#endif
+
 } // namespace embed::mock_platform
 
 namespace embed::platform {
@@ -44,7 +61,13 @@ static void mock_critical_exit(uint32_t /*state*/) OS_PLATFORM_FN {
 }
 
 // ───────────────────────────────── Ядра ─────────────────────────────────────
-static uint32_t mock_core_count() OS_PLATFORM_FN { return 1u; }
+static uint32_t mock_core_count() OS_PLATFORM_FN {
+#if MCFRAME_TEST_HOOKS
+    return mock_platform::g_core_count;
+#else
+    return 1u;
+#endif
+}
 static uint32_t mock_current_core() OS_PLATFORM_FN { return 0u; }
 
 // ──────────────────────────────── Контекст ──────────────────────────────────

@@ -281,6 +281,7 @@ target_include_directories(MCFrame PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/os/fs>)
 target_compile_definitions(MCFrame PUBLIC
     MCFRAME_FAULT_REPORT=$<BOOL:${MCFRAME_FAULT_REPORT}>
+    MCFRAME_MAX_CORES=${MCFRAME_MAX_CORES}
     MCFRAME_TIME_SLICE_TICKS=${MCFRAME_TIME_SLICE_TICKS}
     MCFRAME_LOG_ENTRIES=${MCFRAME_LOG_ENTRIES}
     MCFRAME_RNDIS_RX_DEPTH=${MCFRAME_RNDIS_RX_DEPTH}
@@ -304,11 +305,17 @@ endif()
 target_compile_definitions(MCFrame PUBLIC
     MCFRAME_BOOT_VERIFY_HASH=${MCFRAME_BOOT_VERIFY_HASH}
     MCFRAME_BOOT_REQUIRE_SIGNATURE=${MCFRAME_BOOT_REQUIRE_SIGNATURE})
-if(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4" OR MCU_TARGET STREQUAL "mock")
-    target_compile_definitions(MCFrame PUBLIC MCFRAME_META_BACKUP=1)
+if(_mcframe_meta_backup_mode STREQUAL "ON")
+    set(_mcframe_meta_backup 1)
+elseif(_mcframe_meta_backup_mode STREQUAL "OFF")
+    set(_mcframe_meta_backup 0)
+elseif(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4"
+       OR MCU_TARGET STREQUAL "mock")
+    set(_mcframe_meta_backup 1)
 else()
-    target_compile_definitions(MCFrame PUBLIC MCFRAME_META_BACKUP=0)
+    set(_mcframe_meta_backup 0)
 endif()
+target_compile_definitions(MCFrame PUBLIC MCFRAME_META_BACKUP=${_mcframe_meta_backup})
 if(MCU_TARGET STREQUAL "stm32f4")
     # 16-КБ bootloader: таблица CRC32 (1 КБ) не помещается с запасом.
     target_compile_definitions(MCFrame PUBLIC MCFRAME_CRC_SMALL=1)

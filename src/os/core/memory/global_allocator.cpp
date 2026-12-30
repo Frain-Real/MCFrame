@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 
 namespace {
 
@@ -121,10 +122,10 @@ void* _sbrk(std::ptrdiff_t /*incr*/) noexcept {
 // При -fno-exceptions бросать bad_alloc нельзя: это std::terminate.
 // Возвращаем nullptr, а проверку оставляем вызывающему (как в embedded-коде).
 
-void* operator new(std::size_t size) noexcept {
+void* operator new(std::size_t size) {
     return malloc(size);
 }
-void* operator new[](std::size_t size) noexcept {
+void* operator new[](std::size_t size) {
     return malloc(size);
 }
 void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
