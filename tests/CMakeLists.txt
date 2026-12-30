@@ -18,6 +18,11 @@ add_executable(mc_tests_fault test_fault.cpp)
 target_link_libraries(mc_tests_fault PRIVATE MCFrame::MCFrame)
 target_include_directories(mc_tests_fault PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
+# SMP: межъядерный контракт (IPI) и удаление задачи на другом ядре.
+add_executable(mc_tests_smp test_smp.cpp)
+target_link_libraries(mc_tests_smp PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_smp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
 # P1: IPC, WorkQueue, log, shell, статистика и round-robin.
 add_executable(mc_tests_ipc test_ipc.cpp)
 target_link_libraries(mc_tests_ipc PRIVATE MCFrame::MCFrame)
@@ -334,6 +339,10 @@ if(BUILD_TESTING)
 
     add_test(NAME fault_and_wait COMMAND mc_tests_fault)
     set_tests_properties(fault_and_wait PROPERTIES
+        FAIL_REGULAR_EXPRESSION "FAIL")
+
+    add_test(NAME smp_ipi COMMAND mc_tests_smp)
+    set_tests_properties(smp_ipi PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL")
 
     add_test(NAME ipc_shell COMMAND mc_tests_ipc)

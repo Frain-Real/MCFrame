@@ -10,6 +10,7 @@
 #include "boot_mock.hpp"                  // модель перехода к другой прошивке
 #include "flash_mock.hpp"                 // модели Flash/внешней памяти + FlashOps
 #include "platform_power_mock.hpp"
+#include "platform_core_mock.hpp"
 
 #include <cstdint>
 #include <cstddef>
@@ -31,6 +32,42 @@ alignas(16) static uint32_t g_stack_pool[kStackPoolWords];
 // ── Критическая секция: считаем уровень вложенности ─────────────────────────
 static uint32_t g_crit_nest = 0u;
 
+#if MCFRAME_TEST_HOOKS
+// ── Модель ядер для SMP-тестов ──────────────────────────────────────────────
+// По умолчанию mock одноядерный, как и настоящая плата. Тест поднимает
+// больше ядер, чтобы пройти межъядерные ветви планировщика без настоящего SMP.
+static uint32_t g_core_count = 1u;
+static uint32_t g_current_core = 0u;
+static uint32_t g_ipi_counts[config::kMaxCores] = {};
+
+void set_core_count(uint32_t cores) noexcept {
+    if (cores == 0u) cores = 1u;
+    if (cores > config::kMaxCores) cores = config::kMaxCores;
+    g_core_count = cores;
+    if (g_current_core >= g_core_count) g_current_core = 0u;
+}
+
+uint32_t core_count() noexcept { return g_core_count; }
+
+void set_current_core(uint32_t core) noexcept {
+    if (core < g_core_count) g_current_core = core;
+}
+
+uint32_t ipi_count(uint32_t core) noexcept {
+    return core < config::kMaxCores ? g_ipi_counts[core] : 0u;
+}
+
+void reset_ipi_counters() noexcept {
+    for (uint32_t i = 0u; i < config::kMaxCores; ++i) g_ipi_counts[i] = 0u;
+}
+
+static bool record_ipi(uint32_t core) noexcept {
+    if (core >= g_core_count || core >= config::kMaxCores) return false;
+    ++g_ipi_counts[core];
+    return true;
+}
+#endif
+
 } // namespace embed::mock_platform
 
 namespace embed::platform {
@@ -44,8 +81,28 @@ static void mock_critical_exit(uint32_t /*state*/) OS_PLATFORM_FN {
 }
 
 // ───────────────────────────────── Ядра ─────────────────────────────────────
-static uint32_t mock_core_count() OS_PLATFORM_FN { return 1u; }
-static uint32_t mock_current_core() OS_PLATFORM_FN { return 0u; }
+static uint32_t mock_core_count() OS_PLATFORM_FN {
+#if MCFRAME_TEST_HOOKS
+    return mock_platform::core_count();
+#else
+    return 1u;
+#endif
+}
+static uint32_t mock_current_core() OS_PLATFORM_FN {
+#if MCFRAME_TEST_HOOKS
+    return mock_platform::g_current_core;
+#else
+    return 0u;
+#endif
+}
+static bool mock_send_ipi(uint32_t core) OS_PLATFORM_FN {
+#if MCFRAME_TEST_HOOKS
+    return mock_platform::record_ipi(core);
+#else
+    (void)core;
+    return false;
+#endif
+}
 
 // ──────────────────────────────── Контекст ──────────────────────────────────
 // На хосте переключение контекста невозможно без ассемблера, поэтому
@@ -155,6 +212,7 @@ static const Ops kOps{
     /* critical_exit         */ &mock_critical_exit,
     /* core_count            */ &mock_core_count,
     /* current_core          */ &mock_current_core,
+    /* send_ipi              */ &mock_send_ipi,
     /* start_first_task      */ &mock_start_first_task,
     /* trigger_context_switch*/ &mock_trigger_context_switch,
     /* save_context          */ &mock_save_context,
@@ -193,6 +251,13 @@ static const Ops kOps{
 const Ops& ops() OS_PLATFORM_FN { return kOps; }
 
 bool validate() OS_PLATFORM_FN {
+    // Многоядерной платформе без IPI нечем разбудить второе ядро,
+    // когда его текущую задачу снимают с другого ядра.
+    if (kOps.core_count != nullptr && kOps.core_count() > 1u &&
+        kOps.send_ipi == nullptr) {
+        return false;
+    }
+
     // Единственное, что нельзя проверить компилятором: заполнена ли таблица
     // энергосбережения. Её отсутствие проявилось бы разыменованием nullptr
     // в idle-задаче — то есть падением в простое.
