@@ -13,16 +13,15 @@ namespace {
 
 namespace d = embed::stm32::dma;
 
-// NVS: два 16-КБ сектора сразу за загрузчиком (см. firmware_layout.cmake).
-// Это FlashSectorStorage, а не InternalFlashStorage: у F4 секторы 16/64/128K,
-// и «страница платформы» 128K не даёт стереть один 16-КБ банк.
+// NVS: два 16-КБ сектора сразу за загрузчиком; FlashSectorStorage, а не
+// InternalFlashStorage: секторы F4 16/64/128K, «страница» 128K не стирает 16K-банк.
 embed::nvs::HalNvs g_nvs;
 #if MCFRAME_NVS_SIZE > 0
 embed::nvs::FlashSectorStorage g_nvs_flash{MCFRAME_NVS_OFFSET, MCFRAME_NVS_SIZE, 16u * 1024u};
 embed::nvs::Store              g_nvs_store;
 #endif
 
-// Все пины — ИЗ КАРТЫ. Ни одного «PA9» в конструкторе драйвера.
+// Все пины — ИЗ КАРТЫ (ни одного «PA9» в конструкторе драйвера).
 embed::stm32::Uart1 g_uart1{board::kPins.pin(board::Signal::UartTx, 1u),
                             board::kPins.pin(board::Signal::UartRx, 1u),
                             board::kPins.alternate(board::Signal::UartTx, 1u)};
@@ -95,8 +94,7 @@ void init_peripherals() noexcept {
     (void)g_uart1.configure(uc);
     (void)g_uart1.open();
 
-    // ADC-пины — в аналоговый режим. Драйвер ADC каналы не конфигурирует:
-    // он не знает, на какой ноге какой канал (это знает карта платы).
+    // ADC-пины — в аналоговый режим: драйвер не знает, на какой ноге какой канал.
     for (const auto& use : board::kPins.uses) {
         if (use.signal == board::Signal::Adc) {
             (void)embed::stm32::configure_pin(use.pin, embed::hal::GpioMode::Analog);

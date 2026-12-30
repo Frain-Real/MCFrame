@@ -1,4 +1,3 @@
-// hal/IFlash.hpp
 #pragma once
 
 #include "os/common.hpp"

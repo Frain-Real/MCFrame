@@ -1,8 +1,4 @@
-// boards/f103_generic/board.hpp
-// ---------------------------------------------------------------------------
-// Generic-плата на STM32F103: USART1/2/3, SPI1/2, I2C1, ADC1, PWM TIM2_CH1,
-// LED PC13. Карта пинов — boards/f103_generic/pins.hpp.
-// ---------------------------------------------------------------------------
+// Generic-плата STM32F103 (карта пинов — boards/f103_generic/pins.hpp).
 #pragma once
 
 #include "boards/f103_generic/pins.hpp"

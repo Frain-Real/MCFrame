@@ -1,4 +1,3 @@
-// boards/f103_generic/board.cpp
 #include "boards/f103_generic/board.hpp"
 #include "os/nvs/nvs.hpp"
 #include "platforms/stm32/rtc_stm32.hpp"
@@ -52,9 +51,8 @@ private:
 
 BoardUart      g_console{board::Uart::instance()};
 
-// NVS: внутренняя область в конце Flash (flat-образ) либо внешнее
-// хранилище, которое приложение подключает через hal::INvs. Для slot-образа
-// на 128 КБ внутренней области нет — MCFRAME_NVS_SIZE=0.
+// NVS: внутренняя область в конце Flash (flat) либо внешнее через hal::INvs.
+// Для slot-образа на 128 КБ внутренней области нет — MCFRAME_NVS_SIZE=0.
 embed::nvs::HalNvs g_nvs;
 #if MCFRAME_NVS_SIZE > 0
 embed::ota::InternalFlashStorage g_nvs_flash{MCFRAME_NVS_OFFSET, MCFRAME_NVS_SIZE};
@@ -94,9 +92,8 @@ Pwm& pwm1() noexcept { return g_pwm; }
 
 void init() noexcept {
     embed::rtc::WallClock::instance().attach(&embed::stm32::rtc::backend());
-    // Пины UART — из карты платы. На F1 альтернативная функция задаётся
-    // режимом GPIO (AF push-pull), а не полем AFR: TX — Alternate, RX —
-    // вход. Драйвер USART не трогает GPIO, чтобы не завязываться на плату.
+    // Пины UART — из карты: на F1 AF задаётся режимом GPIO (TX Alternate, RX Input).
+    // Драйвер USART не трогает GPIO, чтобы не завязываться на плату.
     auto uart_pins = [](board::Signal sig, uint8_t instance, embed::hal::GpioMode mode) {
         const board::Pin pin = board::kPins.pin(sig, instance);
         if (!pin.valid()) return;

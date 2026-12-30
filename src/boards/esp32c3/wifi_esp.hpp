@@ -1,4 +1,3 @@
-// boards/esp32c3/wifi_esp.hpp
 #pragma once
 #include "hal/INetwork.hpp"
 #include "freertos/FreeRTOS.h"

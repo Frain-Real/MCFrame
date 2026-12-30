@@ -1,12 +1,5 @@
-// hal/IBle.hpp
-// ---------------------------------------------------------------------------
-// BLE как интерфейс. Режим выбирается приложением:
-//   Peripheral  — GATT-server + advertising;
-//   Observer    — сканирование эфира;
-//   Broadcaster — non-connectable advertising;
-//   Central     — подключение к чужому peripheral (заготовка).
-// NimBLE на ESP32-C3.
-// ---------------------------------------------------------------------------
+// BLE как интерфейс (NimBLE на ESP32-C3): роль выбирает приложение —
+// Peripheral, Central, Observer или Broadcaster.
 #pragma once
 
 #include "os/common.hpp"
@@ -146,8 +139,7 @@ public:
         (void)cb; (void)ctx;
         return Status::NotSupported;
     }
-    /// Включить/выключить notify через CCCD (0x2902). Колбэк получает кадры
-    /// BLE_GAP_EVENT_NOTIFY_RX; discovery CCCD выполняется асинхронно.
+    /// Включить notify через CCCD (0x2902); discovery асинхронно, колбэк — кадры NOTIFY_RX.
     virtual Status subscribe_notify(uint16_t conn, uint16_t char_handle,
                                     bool enable, BleGattNotifyCallback cb,
                                     void* ctx) noexcept {
