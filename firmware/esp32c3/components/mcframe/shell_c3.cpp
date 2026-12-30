@@ -409,6 +409,11 @@ void cmd_ble(Console& c, const char* args) noexcept {
         c.write("ble: status=");
         c.write(board::ble().provisioning_status());
         c.write("\n");
+        if (provisioning_window_open()) {
+            c.write("ble: provisioning window is open; write SSID/password via BLE\n");
+        } else {
+            c.write("ble: provisioning window is closed; run 'ble prov 120' to open it\n");
+        }
         c.write("usage: ble scan | ble adv | ble stop | ble prov [seconds]\n");
         return;
     }
@@ -478,6 +483,8 @@ void cmd_ble(Console& c, const char* args) noexcept {
 void cmd_status(Console& c, const char*) noexcept {
     c.write("wifi: init=");
     c.write(status_name(g_wifi_init));
+    c.write(" creds=");
+    c.write(current_credentials().ssid[0] != '\0' ? "set" : "missing");
     c.write(" state=");
     c.write(net_state_name(board::wifi().state()));
     c.write(" ap=");
@@ -502,7 +509,7 @@ void cmd_status(Console& c, const char*) noexcept {
     }
     c.write("\nble: status=");
     c.write(board::ble().provisioning_status());
-    c.write("\nonboarding: run 'wifi' (serial) or 'ble prov 120' (BLE), then write SSID/password\n");
+    c.write("\n");
 }
 
 void cmd_heap(Console& c, const char*) noexcept {
@@ -555,7 +562,11 @@ void cmd_power(Console& c, const char*) noexcept {
 }
 
 void cmd_ota(Console& c, const char* args) noexcept {
-    if (args == nullptr || *args == '\0') { c.write("usage: ota <https-url>\n"); return; }
+    if (args == nullptr || *args == '\0') {
+        c.write("usage: ota <https-url>\n");
+        c.write("hint: ota https://host/mcframe_c3.bin\n");
+        return;
+    }
     if (!starts_with(args, "https://")) { c.write("ota: url must start with https://\n"); return; }
     const Size len = std::strlen(args);
     if (len >= kOtaUrlMax) { c.write("ota: url too long\n"); return; }
@@ -599,25 +610,7 @@ const Command kBuiltins[] = {
 } // namespace
 
 const char* status_name(Status st) noexcept {
-    switch (st) {
-        case Status::Ok: return "ok";
-        case Status::InvalidArg: return "invalid argument";
-        case Status::NoMemory: return "out of memory";
-        case Status::Busy: return "busy";
-        case Status::Timeout: return "timeout";
-        case Status::NotFound: return "not found";
-        case Status::AlreadyExists: return "already exists";
-        case Status::PermissionDenied: return "permission denied";
-        case Status::NotSupported: return "not supported";
-        case Status::HardwareError: return "hardware error";
-        case Status::Unavailable: return "unavailable";
-        case Status::Fault: return "fault";
-        case Status::Aborted: return "aborted";
-        case Status::TimeNotSynced: return "time not synced";
-        case Status::Overflow: return "overflow";
-        case Status::Corruption: return "corruption";
-    }
-    return "unknown error";
+    return status_text(st);
 }
 
 void set_init_status(Status wifi, Status ble) noexcept {
