@@ -96,6 +96,11 @@ void put_le32(uint8_t* p, uint32_t v) {
     p[3] = static_cast<uint8_t>(v >> 24);
 }
 
+uint32_t get_be32(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
 uint32_t get_le32(const uint8_t* p) {
     return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
@@ -919,9 +924,19 @@ void test_msc() {
     hal.writes = 0u;
     check("READ CAPACITY(16)", msc.handle_cbw(cbw_rc16, sizeof(cbw_rc16), hal) == Status::Ok &&
           hal.writes == 2u && msc.last_status() == 0u && hal.prev_len == 32u &&
-          hal.prev_ep == 0x82u && get_le32(hal.prev + 4u) == 127u &&
-          get_le32(hal.prev + 8u) == 512u && hal.prev[12] == 0u &&
-          hal.prev[31] == 0u);
+          hal.prev_ep == 0x82u && get_be32(hal.prev) == 0u &&
+          get_be32(hal.prev + 4u) == 127u && get_be32(hal.prev + 8u) == 512u &&
+          hal.prev[12] == 0u && hal.prev[31] == 0u);
+
+    uint8_t cbw_rc10[31]{};
+    std::memcpy(cbw_rc10, cbw2, sizeof(cbw2));
+    cbw_rc10[15] = 0x25u; cbw_rc10[14] = 10u;     // READ CAPACITY(10)
+    cbw_rc10[8] = 8u; cbw_rc10[9] = 0u; cbw_rc10[10] = 0u; cbw_rc10[11] = 0u;
+    hal.writes = 0u;
+    check("READ CAPACITY(10) big-endian",
+          msc.handle_cbw(cbw_rc10, sizeof(cbw_rc10), hal) == Status::Ok &&
+          hal.writes == 2u && hal.prev_len == 8u && get_be32(hal.prev) == 127u &&
+          get_be32(hal.prev + 4u) == 512u);
 
     uint8_t cbw_prev[31]{};
     std::memcpy(cbw_prev, cbw2, sizeof(cbw2));

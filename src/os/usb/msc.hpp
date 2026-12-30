@@ -83,8 +83,8 @@ public:
             st = send_data(hal, inquiry_, sizeof(inquiry_), dlen, residue);
         } else if (op == 0x25u) {            // READ CAPACITY(10)
             const uint32_t last = (dev_->block_count() == 0u) ? 0u : dev_->block_count() - 1u;
-            put32(cap_, last);
-            put32(cap_ + 4u, dev_->block_size());
+            put32be(cap_, last);
+            put32be(cap_ + 4u, dev_->block_size());
             st = send_data(hal, cap_, 8u, dlen, residue);
         } else if (op == 0x9Eu) {            // READ CAPACITY(16), service action 0x10
             if (cblen < 16u || (cbw[16] & 0x1Fu) != 0x10u) st = Status::InvalidArg;
@@ -94,9 +94,9 @@ public:
                 // SCSI READ CAPACITY(16): 32 байта — 64-битный последний LBA,
                 // длина блока (4 байта) и 20 зарезервированных байт.
                 for (Size i = 0u; i < sizeof(cap_); ++i) cap_[i] = 0u;
-                put32(cap_, 0u);
-                put32(cap_ + 4u, last);
-                put32(cap_ + 8u, dev_->block_size());
+                put32be(cap_, 0u);
+                put32be(cap_ + 4u, last);
+                put32be(cap_ + 8u, dev_->block_size());
                 st = send_data(hal, cap_, 32u, dlen, residue);
             }
         } else if (op == 0x1Eu) {            // PREVENT ALLOW MEDIUM REMOVAL
@@ -227,6 +227,12 @@ private:
         p[1] = static_cast<uint8_t>(v >> 8);
         p[2] = static_cast<uint8_t>(v >> 16);
         p[3] = static_cast<uint8_t>(v >> 24);
+    }
+    static void put32be(uint8_t* p, uint32_t v) noexcept {
+        p[0] = static_cast<uint8_t>(v >> 24);
+        p[1] = static_cast<uint8_t>(v >> 16);
+        p[2] = static_cast<uint8_t>(v >> 8);
+        p[3] = static_cast<uint8_t>(v);
     }
 
     uint8_t config_[32]{};
