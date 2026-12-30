@@ -88,6 +88,41 @@ bool read_name_matches(const uint8_t* pkt, Size len, Size& pos, const char* host
     return true;
 }
 
+/// Развернуть имя (с поддержкой сжатия) в строку в нижнем регистре.
+bool read_name_to_string(const uint8_t* pkt, Size len, Size pos, char* out,
+                         Size cap) noexcept {
+    Size out_len = 0u;
+    Size p = pos;
+    uint8_t jumps = 0u;
+    bool first = true;
+    for (;;) {
+        if (p >= len) return false;
+        const uint8_t b = pkt[p++];
+        if (b == 0u) break;
+        if ((b & 0xC0u) == 0xC0u) {
+            if (p >= len) return false;
+            const uint16_t off = static_cast<uint16_t>(((b & 0x3Fu) << 8u) | pkt[p]);
+            if (off >= len || ++jumps > 32u) return false;
+            p = off;
+            continue;
+        }
+        if ((b & 0xC0u) != 0u || b > 63u || p + b > len) return false;
+        if (!first) {
+            if (out_len + 1u >= cap) return false;
+            out[out_len++] = '.';
+        }
+        first = false;
+        if (out_len + b >= cap) return false;
+        for (Size i = 0u; i < b; ++i) {
+            out[out_len++] = ascii_lower(static_cast<char>(pkt[p + i]));
+        }
+        p = static_cast<Size>(p + b);
+    }
+    if (out_len >= cap) return false;
+    out[out_len] = '\0';
+    return true;
+}
+
 } // namespace
 
 Size DnsClient::build_query(uint8_t* out, Size cap, const char* host,
@@ -179,21 +214,63 @@ bool DnsClient::parse_answer(const uint8_t* pkt, Size len, const char* host,
     const uint16_t qclass = static_cast<uint16_t>((pkt[pos + 2u] << 8) | pkt[pos + 3u]);
     if (qtype != 1u || qclass != 1u) return false;
     pos += 4u;
-    for (uint16_t i = 0u; i < an; ++i) {
-        bool owner_ok = false;
-        if (!read_name_matches(pkt, len, pos, host, owner_ok) || pos + 10u > len) {
-            return false;
+    const Size first_answer = pos;
+
+    // CNAME может переименовать запрошенное имя; помним текущее имя цепочки
+    // и принимаем A только с owner-name из этой цепочки.
+    static constexpr Size kNameCap = 256u;
+    static constexpr uint8_t kMaxCnameChain = 8u;
+    char current[kNameCap]{};
+    Size hlen = 0u;
+    while (host[hlen] != '\0') {
+        if (hlen + 1u >= kNameCap) return false;
+        current[hlen] = ascii_lower(host[hlen]);
+        ++hlen;
+    }
+    current[hlen] = '\0';
+
+    for (uint8_t depth = 0u; depth <= kMaxCnameChain; ++depth) {
+        bool have_a = false;
+        uint8_t aip[4]{};
+        bool have_cname = false;
+        char next[kNameCap]{};
+        Size p = first_answer;
+        for (uint16_t i = 0u; i < an; ++i) {
+            bool owner_ok = false;
+            if (!read_name_matches(pkt, len, p, current, owner_ok) || p + 10u > len) {
+                return false;
+            }
+            const uint16_t type = static_cast<uint16_t>((pkt[p] << 8) | pkt[p + 1u]);
+            const uint16_t clazz = static_cast<uint16_t>((pkt[p + 2u] << 8) | pkt[p + 3u]);
+            const uint16_t rdlen = static_cast<uint16_t>((pkt[p + 8u] << 8) | pkt[p + 9u]);
+            p += 10u;
+            if (p + rdlen > len) return false;
+            if (owner_ok && clazz == 1u) {
+                if (type == 1u && rdlen == 4u && !have_a) {
+                    for (uint8_t k = 0u; k < 4u; ++k) aip[k] = pkt[p + k];
+                    have_a = true;
+                } else if (type == 5u && !have_cname) {
+                    if (!read_name_to_string(pkt, len, p, next, kNameCap)) return false;
+                    have_cname = true;
+                }
+            }
+            p = static_cast<Size>(p + rdlen);
         }
-        const uint16_t type = static_cast<uint16_t>((pkt[pos] << 8) | pkt[pos + 1u]);
-        const uint16_t clazz = static_cast<uint16_t>((pkt[pos + 2u] << 8) | pkt[pos + 3u]);
-        const uint16_t rdlen = static_cast<uint16_t>((pkt[pos + 8u] << 8) | pkt[pos + 9u]);
-        pos += 10u;
-        if (pos + rdlen > len) return false;
-        if (owner_ok && type == 1u && clazz == 1u && rdlen == 4u) {
-            for (uint8_t k = 0u; k < 4u; ++k) ip[k] = pkt[pos + k];
+        if (have_a) {
+            for (uint8_t k = 0u; k < 4u; ++k) ip[k] = aip[k];
             return true;
         }
-        pos = static_cast<Size>(pos + rdlen);
+        if (!have_cname) return false;
+        bool same = true;
+        for (Size i = 0u;; ++i) {
+            if (next[i] != current[i]) {
+                same = false;
+                break;
+            }
+            if (next[i] == '\0') break;
+        }
+        if (same) return false;  // петля CNAME
+        for (Size i = 0u; i < kNameCap; ++i) current[i] = next[i];
     }
     return false;
 }

@@ -1865,6 +1865,66 @@ Size build_dns_reply(uint8_t* out, Size cap, const uint8_t* query, Size qn,
     return pos;
 }
 
+// Ответ с цепочкой CNAME (owner ссылается на rdata предыдущей записи) и A на конец цепочки.
+Size build_dns_cname_reply(uint8_t* out, Size cap, const uint8_t* query, Size qn,
+                           uint16_t xid, uint8_t chain_len,
+                           const uint8_t ip[4]) noexcept {
+    if (out == nullptr || query == nullptr || qn < 18u) return 0u;
+    const Size qlen = qn - 12u;
+    if (12u + qlen + 16u > cap) return 0u;
+    out[0] = static_cast<uint8_t>(xid >> 8u);
+    out[1] = static_cast<uint8_t>(xid);
+    out[2] = 0x81u; out[3] = 0x80u;
+    out[4] = 0x00u; out[5] = 0x01u;
+    out[6] = 0x00u; out[7] = static_cast<uint8_t>(chain_len + 1u);
+    out[8] = 0x00u; out[9] = 0x00u; out[10] = 0x00u; out[11] = 0x00u;
+    for (Size i = 0u; i < qlen; ++i) out[12u + i] = query[12u + i];
+    Size pos = 12u + qlen;
+    Size owner_ptr = 12u;
+    for (uint8_t i = 0u; i < chain_len; ++i) {
+        char name[32]{};
+        const int written = std::snprintf(name, sizeof(name), "c%u.example.com",
+                                          static_cast<unsigned>(i));
+        if (written <= 0 || static_cast<Size>(written) >= sizeof(name)) return 0u;
+        if (owner_ptr >= 0x4000u || pos + 2u + 10u + static_cast<Size>(written) + 2u > cap) {
+            return 0u;
+        }
+        out[pos++] = static_cast<uint8_t>(0xC0u | (owner_ptr >> 8u));
+        out[pos++] = static_cast<uint8_t>(owner_ptr & 0xFFu);
+        out[pos++] = 0x00u; out[pos++] = 0x05u;   // type CNAME
+        out[pos++] = 0x00u; out[pos++] = 0x01u;   // class IN
+        out[pos++] = 0x00u; out[pos++] = 0x00u; out[pos++] = 0x00u; out[pos++] = 0x00u;
+        const Size rdlen_off = pos;
+        out[pos++] = 0x00u; out[pos++] = 0x00u;
+        const Size data_off = pos;
+        const char* p = name;
+        while (*p != '\0') {
+            const char* dot = p;
+            while (*dot != '\0' && *dot != '.') ++dot;
+            const Size label = static_cast<Size>(dot - p);
+            if (label == 0u || label > 63u || pos + 1u + label > cap) return 0u;
+            out[pos++] = static_cast<uint8_t>(label);
+            for (Size k = 0u; k < label; ++k) out[pos++] = static_cast<uint8_t>(p[k]);
+            p = (*dot == '.') ? dot + 1 : dot;
+        }
+        if (pos + 1u > cap) return 0u;
+        out[pos++] = 0x00u;
+        const Size rdlen = pos - data_off;
+        out[rdlen_off] = static_cast<uint8_t>(rdlen >> 8u);
+        out[rdlen_off + 1u] = static_cast<uint8_t>(rdlen & 0xFFu);
+        owner_ptr = data_off;
+    }
+    if (owner_ptr >= 0x4000u || pos + 2u + 10u + 4u > cap) return 0u;
+    out[pos++] = static_cast<uint8_t>(0xC0u | (owner_ptr >> 8u));
+    out[pos++] = static_cast<uint8_t>(owner_ptr & 0xFFu);
+    out[pos++] = 0x00u; out[pos++] = 0x01u;   // type A
+    out[pos++] = 0x00u; out[pos++] = 0x01u;   // class IN
+    out[pos++] = 0x00u; out[pos++] = 0x00u; out[pos++] = 0x00u; out[pos++] = 0x00u;
+    out[pos++] = 0x00u; out[pos++] = 0x04u;
+    for (uint8_t k = 0u; k < 4u; ++k) out[pos++] = ip[k];
+    return pos;
+}
+
 void test_dns() {
     std::puts("DNS:");
     MockFactory f;
@@ -1984,6 +2044,47 @@ void test_dns() {
     st = client.resolve(f.udp, dns, "example.com", out, 100u);
     check("DNS wrong owner rejected, good accepted", st == Status::Ok &&
           out.addr[0] == 5 && out.addr[3] == 11);
+
+    // CNAME: A-запись с owner-name из цепочки CNAME принимается.
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        const uint16_t xid = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t reply[512]{};
+        const uint8_t ip[4] = {10, 9, 8, 7};
+        const Size rn = build_dns_cname_reply(reply, sizeof(reply), q, n, xid, 1u, ip);
+        s.push(reply, rn);
+    });
+    st = client.resolve(f.udp, dns, "alias.example.com", out, 100u);
+    check("DNS CNAME target owner accepted", st == Status::Ok &&
+          out.addr[0] == 10 && out.addr[3] == 7);
+
+    // Цепочка из двух CNAME до A.
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        const uint16_t xid = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t reply[512]{};
+        const uint8_t ip[4] = {10, 9, 8, 6};
+        const Size rn = build_dns_cname_reply(reply, sizeof(reply), q, n, xid, 2u, ip);
+        s.push(reply, rn);
+    });
+    st = client.resolve(f.udp, dns, "alias.example.com", out, 100u);
+    check("DNS CNAME chain accepted", st == Status::Ok &&
+          out.addr[0] == 10 && out.addr[3] == 6);
+
+    // Слишком длинная цепочка CNAME отвергается (лимит), а не принимается за бесконечный цикл.
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        const uint16_t xid = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t reply[512]{};
+        const uint8_t ip[4] = {10, 9, 8, 5};
+        const Size rn = build_dns_cname_reply(reply, sizeof(reply), q, n, xid, 9u, ip);
+        s.push(reply, rn);
+    });
+    st = client.resolve(f.udp, dns, "alias.example.com", out, 100u);
+    check("DNS overlong CNAME chain rejected", st == Status::Timeout);
 
     // Таймаут resolve соблюдается: сокету передаётся оставшееся время, а не 500 мс.
     config::OsTimer::Config tc{};
