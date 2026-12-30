@@ -53,7 +53,21 @@ namespace embed {
         static constexpr Size kHeapAlign =
             (alignof(std::max_align_t) < 8u) ? 8u
                                              : static_cast<Size>(alignof(std::max_align_t));
-        static constexpr Size kHeapMinBlock = 16u;
+        /// Смещение пользовательских данных от начала блока: заголовок,
+        /// дополненный до kHeapAlign. sizeof(heap_block) равен 12 на 32-бит
+        /// и 24 на 64-бит, но отступ обязан быть кратен kHeapAlign — иначе
+        /// heap_alloc() вернул бы невыровненный указатель. Это ЕДИНОЕ место,
+        /// откуда смещение берут и heap_alloc()/heap_free(), и глобальный
+        /// аллокатор: прежде выделение отступало на 16 байт, а header_of()
+        /// вычитал sizeof(heap_block), и заголовок читался из середины блока.
+        static constexpr Size kHeapHeader =
+            (sizeof(heap_block) + kHeapAlign - 1u) & ~(kHeapAlign - 1u);
+        static_assert(kHeapHeader >= sizeof(heap_block),
+                      "смещение данных меньше заголовка блока");
+        static_assert((kHeapHeader % kHeapAlign) == 0u,
+                      "смещение данных должно сохранять выравнивание");
+        /// Минимальный размер блока (заголовок входит в размер).
+        static constexpr Size kHeapMinBlock = kHeapHeader;
 
         /// Учёт задачи и её стека.
         ///
@@ -197,6 +211,10 @@ namespace embed {
         Size heap_used()        const noexcept { return heap_size_ - heap_free_; }
         Size heap_faults()      const noexcept { return heap_faults_; }
         Size heap_largest_free() const noexcept;
+        /// Сколько байт доступно пользователю в блоке (без заголовка и
+        /// выравнивающего отступа). 0 — для nullptr, чужого/порченого
+        /// указателя или уже освобождённого блока.
+        Size heap_usable_size(const void* ptr) const noexcept;
 
         Size stack_pool_total() const noexcept { return stack_pool_size_; }
         Size stack_pool_used()  const noexcept { return stack_pool_used_; }

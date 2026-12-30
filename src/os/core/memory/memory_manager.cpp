@@ -110,9 +110,9 @@ void* embed::memory_manager::heap_alloc(Size bytes) noexcept {
     if (!initialized_ || bytes == 0u) return nullptr;
 
     // Заголовок + выравнивание, с защитой от переполнения.
-    if (bytes > 0xFFFFFFFFu - kHeapMinBlock - kHeapAlign) return nullptr;
+    if (bytes > 0xFFFFFFFFu - kHeapHeader - kHeapAlign) return nullptr;
 
-    const Size needed = align_up(bytes + kHeapMinBlock, kHeapAlign);
+    const Size needed = align_up(bytes + kHeapHeader, kHeapAlign);
 
     heap_block* prev = nullptr;
     heap_block* cur  = heap_free_list_;
@@ -151,7 +151,7 @@ void* embed::memory_manager::heap_alloc(Size bytes) noexcept {
                 heap_free_ -= avail;
             }
 
-            return reinterpret_cast<uint8_t*>(cur) + kHeapMinBlock;
+            return reinterpret_cast<uint8_t*>(cur) + kHeapHeader;
         }
 
         prev = cur;
@@ -166,13 +166,13 @@ void embed::memory_manager::heap_free(void* ptr) noexcept {
 
     // Проверяем, что указатель вообще принадлежит нашей куче.
     auto* raw = static_cast<uint8_t*>(ptr);
-    if (raw < heap_start_ + kHeapMinBlock ||
+    if (raw < heap_start_ + kHeapHeader ||
         raw >= heap_start_ + heap_size_) {
         ++heap_faults_;
         return;
     }
 
-    auto* b = reinterpret_cast<heap_block*>(raw - kHeapMinBlock);
+    auto* b = reinterpret_cast<heap_block*>(raw - kHeapHeader);
     if (b->magic != kHeapMagic) {          // чужой указатель или порча
         ++heap_faults_;
         return;
@@ -201,6 +201,21 @@ embed::Size embed::memory_manager::heap_largest_free() const noexcept {
         if (cur->real_size() > best) best = cur->real_size();
     }
     return best;
+}
+
+embed::Size embed::memory_manager::heap_usable_size(const void* ptr) const noexcept {
+    if (ptr == nullptr || !initialized_) return 0u;
+
+    const auto* raw = static_cast<const uint8_t*>(ptr);
+    if (raw < heap_start_ + kHeapHeader ||
+        raw >= heap_start_ + heap_size_) {
+        return 0u;
+    }
+
+    const auto* b = reinterpret_cast<const heap_block*>(raw - kHeapHeader);
+    if (b->magic != kHeapMagic || b->is_free()) return 0u;
+    const Size total = b->real_size();
+    return (total > kHeapHeader) ? (total - kHeapHeader) : 0u;
 }
 
 bool embed::memory_manager::heap_check() const noexcept {
