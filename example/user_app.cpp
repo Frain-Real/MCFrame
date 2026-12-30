@@ -358,8 +358,9 @@ embed::atomic_t<uint32_t> g_ota_polls{0u};
 embed::boot::Config& boot_cfg() noexcept {
     static embed::boot::Config cfg = [] {
         embed::boot::Config c{};
-        c.storage = &g_ota_flash;
-        c.layout  = kLayout;
+        c.storage    = &g_ota_flash;
+        c.layout     = kLayout;
+        c.fw_version = kFirmwareVersion;
         return c;
     }();
     return cfg;
@@ -469,9 +470,9 @@ embed::Status user_app_ota_init() noexcept {
 #else
     cfg.transport        = &g_ota_transport;   // ПО ЧЕМУ принимается
 #endif
-    cfg.fw_version       = kFirmwareVersion;
-
-    // Стирание идёт десятки мс: обновление не должно мешать сторожу и уходить в сон.
+    // Приложение занято обменом и датчиками: обновление не должно мешать
+    // сторожу (стирание страницы идёт десятки миллисекунд) и не должно
+    // уходить в глубокий сон посреди передачи.
     cfg.erase_stall_ms     = 1000u;
     cfg.use_watchdog_stall = true;
     cfg.keep_awake         = true;

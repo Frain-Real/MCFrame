@@ -26,6 +26,7 @@ Status fill_ota_config(ota::Config& ota_cfg, const Config& boot_cfg) noexcept {
     ota_cfg.require_signature = boot_cfg.require_signature;
     ota_cfg.verify_signature  = boot_cfg.verify_signature;
     ota_cfg.signature_ctx     = boot_cfg.signature_ctx;
+    ota_cfg.fw_version        = boot_cfg.fw_version;
 
     // Активный слот — тот, из которого СЕЙЧАС исполняется код (VTOR), а не
     // константа сборки: приложение, собранное для слота A и запущенное из слота

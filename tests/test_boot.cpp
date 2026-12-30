@@ -127,7 +127,8 @@ uint32_t place_image(uint8_t slot, uint8_t seed) {
 /// Записать метку слота (то, что оставило бы приложение или загрузчик).
 void put_record(uint8_t slot, ota::proto::State state, uint32_t crc,
                 uint32_t size = kImageSize, uint32_t attempts = 0u,
-                uint8_t hash_kind = 0u, const uint8_t* sha = nullptr) {
+                uint8_t hash_kind = 0u, const uint8_t* sha = nullptr,
+                uint32_t fw_version = 0u) {
     ota::SlotRecord rec{};
     rec.slot = slot;
     rec.state = static_cast<uint8_t>(state);
@@ -137,6 +138,7 @@ void put_record(uint8_t slot, ota::proto::State state, uint32_t crc,
     rec.crc_at_stored = crc;
     rec.boot_attempts = attempts;
     rec.hash_kind = hash_kind;
+    rec.fw_version = fw_version;
     if (sha != nullptr) std::memcpy(rec.sha256, sha, 32u);
     if (ota::proto::state_is_loadable(state)) rec.flags = ota::kRecFlagCrcOk;
     (void)g_store.store(slot, rec);
@@ -835,6 +837,38 @@ void test_signature_wiring() {
     ota::Service::instance().shutdown();
 }
 
+void test_version_wiring() {
+    (void)std::puts("версия прошивки: порог отката и версия установленного образа:");
+
+    Config base = make_cfg();
+    reset_world(base);
+    simulate_running_from(0u);
+
+    Config version_cfg = base;
+    version_cfg.fw_version = 0x00020003u;
+    ota::Config ocfg{};
+    check("fill_ota_config с версией",
+          fill_ota_config(ocfg, version_cfg) == Status::Ok);
+    check_eq<uint32_t>("fw_version перенесён", ocfg.fw_version, 0x00020003u);
+
+    // Версия установленного образа — максимум среди годных записей слотов.
+    reset_world(base);
+    const uint32_t crc0 = place_image(0u, 31u);
+    const uint32_t crc1 = place_image(1u, 32u);
+    put_record(0u, ota::proto::State::Running, crc0, kImageSize, 0u, 0u,
+               nullptr, 5u);
+    put_record(1u, ota::proto::State::Activated, crc1, kImageSize, 0u, 0u,
+               nullptr, 9u);
+    check_eq<uint32_t>("installed_version = максимум из меток",
+                       L().installed_version(), 9u);
+
+    // Негодная запись не должна поднимать порог отката.
+    put_record(1u, ota::proto::State::Failed, crc1, kImageSize, 0u, 0u,
+               nullptr, 100u);
+    check_eq<uint32_t>("негодная запись не влияет на версию",
+                       L().installed_version(), 5u);
+}
+
 } // namespace
 
 int main() {
@@ -865,6 +899,7 @@ int main() {
     test_signature_policy();
     test_meta_backup_fallback();
     test_signature_wiring();
+    test_version_wiring();
 
     (void)std::printf("\nвсего проверок: %d, провалов: %d\n", g_total, g_failed);
     if (g_failed != 0) (void)std::puts("FAIL");
