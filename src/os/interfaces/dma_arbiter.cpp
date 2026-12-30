@@ -1,12 +1,12 @@
-// Состояние очереди меняют задача и ISR — все переходы под критической секцией.
-// dispatching_ защищает от рекурсии, если job.start() завершил работу синхронно.
+// Все переходы состояния — под критической секцией (задача и ISR);
+// dispatching_ защищает от рекурсии при синхронном завершении из job.start().
 #include "dma_arbiter.hpp"
-#include "../async/async_kernel.hpp"   // kernel::has_time/time_ms — для замеров
+#include "../async/async_kernel.hpp"
 
 namespace embed {
 
 DmaArbiter& DmaArbiter::instance() noexcept {
-// Статический POD: Meyers-singleton требует __cxa_guard_*, которых нет при -nostdlib.
+// Meyers-singleton требует __cxa_guard_*, которых нет при -nostdlib.
     static DmaArbiter arbiter;
     return arbiter;
 }
@@ -23,7 +23,6 @@ Status DmaArbiter::run(const DmaJob& job, uint32_t timeout_ms, Size& transferred
     const Status st = submitLocked(job, timeout_ms, t);
     if (st != Status::Ok) return st;
 
-// Ждём завершения (или таймаута).
     slots_[t.slot].done.wait();
 
     const Status result = slots_[t.slot].result;
@@ -121,7 +120,6 @@ Status DmaArbiter::cancel(DmaTicket t) noexcept {
     if (s == nullptr) return Status::InvalidArg;
 
     if (s->state == State::Queued) {
-// Ещё не начинали: снимаем из очереди.
         s->result = Status::Aborted;
         s->state  = State::Done;
         ++stats_.cancelled;
@@ -131,17 +129,15 @@ Status DmaArbiter::cancel(DmaTicket t) noexcept {
     }
 
     if (s->state == State::Running) {
-// Работу снимает драйвер; он вызовет завершение, которое освободит каналы.
         if (s->job.cancel != nullptr) s->job.cancel(s->job.ctx);
 
         if (s->state == State::Running) {
-// Драйвер не завершил сам — отпускаем каналы и закрываем работу.
             settle(*s, Status::Aborted, s->transferred);
         }
         return Status::Ok;
     }
 
-    return Status::Ok;      // уже завершена
+    return Status::Ok;
 }
 
 void DmaArbiter::release(DmaTicket t) noexcept {
@@ -151,12 +147,11 @@ void DmaArbiter::release(DmaTicket t) noexcept {
     if (s == nullptr) return;
 
     if (s->state == State::Running) {
-// Сначала cancel() и дождаться, нельзя забывать работу на середине.
+// Сначала cancel() и дождаться: нельзя забывать работу на середине.
         return;
     }
 
     if (s->state == State::Queued) {
-// Ещё не начинали: каналов не держит.
         ++stats_.cancelled;
     }
 
@@ -165,14 +160,13 @@ void DmaArbiter::release(DmaTicket t) noexcept {
     s->transferred = 0u;
     s->started     = false;
     s->wait_ms     = 0u;
-    ++s->seq;                      // поколение: старый билет больше не действителен
+    ++s->seq;
     s->state       = State::Free;
 }
 
 
 void DmaArbiter::dispatchLocked() noexcept {
     if (dispatching_) {
-// Мы внутри запуска работы: следующий проход сделает внешний цикл.
         need_dispatch_ = true;
         return;
     }
@@ -180,7 +174,7 @@ void DmaArbiter::dispatchLocked() noexcept {
     dispatching_ = true;
     do {
         need_dispatch_ = false;
-        while (startNextLocked()) { /* запускаем, пока есть готовые */ }
+        while (startNextLocked()) { }
     } while (need_dispatch_);
     dispatching_ = false;
 }
@@ -201,7 +195,6 @@ bool DmaArbiter::ownerBusy(const void* owner) const noexcept {
 }
 
 bool DmaArbiter::startNextLocked() noexcept {
-// Берём самую раннюю работу; занятость одного канала не блокирует остальные.
     Slot* best = nullptr;
     for (auto& s : slots_) {
         if (s.state != State::Queued) continue;
@@ -221,7 +214,7 @@ bool DmaArbiter::acquireChannels(Slot& s) noexcept {
     }
     if (s.job.rx != config::DmaRequest::None) {
         if (mgr.acquire(s.job.rx, s.rx_ch) != Status::Ok) {
-// Второй канал не дали — отпускаем первый, работа остаётся в очереди целой.
+// Второй канал не дали — отпускаем первый, работа остаётся в очереди.
             if (s.tx_ch.valid()) (void)mgr.release(s.tx_ch);
             s.tx_ch = DmaChannel{};
             return false;
@@ -244,7 +237,6 @@ bool DmaArbiter::startSlotLocked(Slot& s) noexcept {
     s.started = true;
     ++stats_.started;
 
-// Сколько работа ждала канал.
     if (async::kernel::has_time()) {
         s.wait_ms = static_cast<uint32_t>(async::kernel::time_ms()) - s.queued_ms;
         if (s.wait_ms > stats_.max_wait_ms) stats_.max_wait_ms = s.wait_ms;
@@ -252,7 +244,7 @@ bool DmaArbiter::startSlotLocked(Slot& s) noexcept {
 
     const Status st = s.job.start(s.job.ctx, s.done);
 
-// Работа могла завершиться внутри start() (например NACK) — её уже закрыл settle().
+// Работа могла завершиться внутри start() — её уже закрыл settle().
     if (s.state != State::Running) return true;
 
     if (st != Status::Ok) {
@@ -281,7 +273,7 @@ void DmaArbiter::settle(Slot& s, Status st, Size n) noexcept {
     s.transferred = n;
 
     if (s.started) {
-// Таймаут: снять обмен должен драйвер. Aborted приходит от драйвера — повторно cancel() не звать.
+// Таймаут: снять обмен должен драйвер. Aborted приходит от драйвера — cancel() не звать.
         if (st == Status::Timeout && s.job.cancel != nullptr) {
             s.job.cancel(s.job.ctx);
         }

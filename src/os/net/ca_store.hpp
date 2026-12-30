@@ -1,9 +1,3 @@
-// os/net/ca_store.hpp
-// ---------------------------------------------------------------------------
-// Статический CA-store для TLS и provisioning через NVS.
-// Хранит несколько DER/PEM-сертификатов в одном contiguous bundle, который
-// передаётся в TlsConfig::ca. Без malloc; размеры фиксированы.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "tls.hpp"
@@ -67,7 +61,6 @@ public:
         if (st != Status::Ok) return st;
         if (got == 0u) return Status::NotFound;
         count_ = 0u;
-        // Сохраняем как один bundle; отдельные cert id не восстанавливаем.
         Cert& c = certs_[0];
         c.id = 0u;
         c.len = static_cast<uint16_t>(got > kMaxCert ? kMaxCert : got);

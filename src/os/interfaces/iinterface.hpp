@@ -1,10 +1,9 @@
 #pragma once
 #include "../common.hpp"
-#include "../async/async_kernel.hpp"   // время и уступка для линейных методов
+#include "../async/async_kernel.hpp"
 
 namespace embed {
 
-/// Дескриптор аппаратного интерфейса; наследник задаёт static constexpr kDescriptor.
   struct InterfaceDescriptor
   {
       const char* name;

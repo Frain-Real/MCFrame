@@ -1,12 +1,11 @@
 #pragma once
 #include "iinterface.hpp"
 #include "../async/async_completion.hpp"
-#include "../async/async_strategy.hpp"   // async::Strategy, DriverStrategy
+#include "../async/async_strategy.hpp"
 
 namespace embed {
 
-/// Интерфейс UART: наследник даёт примитивы и хуки прерываний; приложение использует
-/// линейный API (AsyncPort или блокирующие методы ниже). Завершение — по стратегии.
+/// Интерфейс UART: приложение использует линейный API, завершение — по стратегии.
 template<typename Impl>
 class IUart : public IHwInterface<Impl>
 {
@@ -21,7 +20,6 @@ public:
         unsigned dataBits = 8u;
         Parity   parity   = Parity::None;
         StopBits stopBits = StopBits::One;
-/// Включить аппаратный поток (RTS/CTS), если есть.
         bool     flowControl = false;
     };
 
@@ -32,10 +30,8 @@ public:
         return self().configure(config);
     }
 
-// Асинхронный запуск для AsyncPort: setCompletion(&token), startWrite/startRead,
-// завершение из ISR/DMA через token->post_ok()/post_error(); порт ждёт и просыпается.
-
-/// Отправить строку с CRLF.
+// Асинхронный запуск: setCompletion, startWrite/Read; завершение из ISR/DMA
+// через token->post_ok()/post_error(), порт ждёт и просыпается.
     Status setCompletion(async::completion& token) noexcept {
         return self().setCompletion(token);
     }
@@ -45,21 +41,15 @@ public:
         return self().startWrite(data, len);
     }
 
-/// Запустить приём и вернуться сразу.
     Status startRead(void* buffer, Size capacity) noexcept {
         return self().startRead(buffer, capacity);
     }
 
-/// Привязать объект завершения к текущей операции.
     Status abort() noexcept { return self().abort(); }
 
-/// Включить/выключить приём.
     static constexpr bool hasDma() noexcept { return Impl::kHasDma; }
 
-// Линейные методы ждут completion напрямую, поэтому в Polling вооружают его
-// опросом (armPoll): иначе драйвер опроса не завершит операцию.
-
-// Приём/передача в прерывании не должны перетирать друг друга.
+// Линейные методы ждут completion; в Polling нужен armPoll, иначе опрос не завершит операцию.
     static void armPoll(async::completion& token) noexcept {
         if (async::DriverStrategy<Impl>::get() == async::Strategy::Polling) {
             token.set_poll(&poll_once, nullptr);
@@ -71,7 +61,6 @@ public:
         if (self().pendingCompletion() == &token) (void)self().abort();
     }
 
-/// Проверить достижимость скорости (без обязательства её применить).
     Status write(const void* data, Size len, Size& written,
                  Timeout timeout = WaitForever) noexcept {
         written = 0u;
@@ -98,7 +87,6 @@ public:
         return token.status();
     }
 
-/// Прочитать данные.
     Status read(void* buffer, Size capacity, Size& bytesRead,
                 Timeout timeout = WaitForever) noexcept {
         bytesRead = 0u;
@@ -125,7 +113,6 @@ public:
         return token.status();
     }
 
-/// Отправить буфер (в режиме вызова приём отправленных байт игнорируется).
     Status writeLine(const char* text) noexcept {
         if (text == nullptr) return Status::InvalidArg;
         Size n = 0u;
@@ -138,7 +125,6 @@ public:
         return st;
     }
 
-/// Отправить строку (без завершающего нуля).
     Status readLine(void* buffer, Size capacity, Size& bytesRead,
                     uint32_t timeout = 1000u) noexcept {
         if (buffer == nullptr || capacity == 0u) return Status::InvalidArg;
@@ -178,21 +164,15 @@ public:
         }
     }
 
-// Точки входа для драйвера (из его обработчиков); приложение их не трогает.
-
-/// Вызывается из обработчика приёма.
+// Точки входа для драйвера; приложение их не трогает.
     void onRxIrq() noexcept { self().onRxIrq(); }
-/// Вызывается из обработчика передачи.
     void onTxIrq() noexcept { self().onTxIrq(); }
-/// Вызывается из обработчика DMA (HT или TC).
     void onErrorIrq(Status st) noexcept { self().onErrorIrq(st); }
 
-/// Вызывается при ошибке линии/переполнении/четности.
     async::completion* pendingCompletion() noexcept {
         return self().pendingCompletion();
     }
 
-/// Обслуживание без прерываний: опрос регистров.
     void pollOnIrq() noexcept { self().pollOnIrq(); }
 
 protected:
@@ -202,7 +182,6 @@ private:
     Impl&       self()       noexcept { return *static_cast<Impl*>(this); }
     const Impl& self() const noexcept { return *static_cast<const Impl*>(this); }
 
-    /// Опрос интерфейса вместо прерывания — для стратегии Polling.
     static void poll_once(async::completion& /*c*/, void* /*arg*/) noexcept {
         Impl::instance().pollOnIrq();
     }

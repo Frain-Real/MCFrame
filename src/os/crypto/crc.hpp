@@ -12,10 +12,8 @@
 namespace embed {
 namespace crypto {
 
-// Табличный CRC, таблица считается на этапе компиляции.
-// Poly — в неотражённой записи (CRC-32: 0x04C11DB7, не 0xEDB88320);
-// Reflected включает refin=refout, полином разворачивается внутри.
-// Init/XorOut маскируются по ширине Word.
+// Табличный CRC, таблица на этапе компиляции. Poly — в неотражённой записи (CRC-32: 0x04C11DB7, не 0xEDB88320);
+// Reflected включает refin=refout, Init/XorOut маскируются по ширине Word.
 template <typename Word, uint32_t Poly, uint32_t Init, uint32_t XorOut,
           bool Reflected = false>
 struct Crc {
@@ -24,7 +22,6 @@ struct Crc {
 
     static constexpr uint32_t width_bits = static_cast<uint32_t>(8u * sizeof(Word));
 
-    /// Маска ширины: 0xFF, 0xFFFF или 0xFFFFFFFF.
     static constexpr uint32_t mask() noexcept {
         return (width_bits >= 32u) ? 0xFFFFFFFFu : ((1u << width_bits) - 1u);
     }
@@ -49,9 +46,6 @@ private:
         return (width_bits >= 32u) ? 0x80000000u : (1u << (width_bits - 1u));
     }
 
-    /// Один шаг сдвига по байту (8 тактов) для значения таблицы.
-    /// Для неотражённого варианта индекс сдвигается в СТАРШИЕ биты ширины
-    /// (для CRC-8 сдвиг нулевой).
     static constexpr uint32_t table_entry(uint32_t index) noexcept {
         uint32_t t = Reflected ? index : (index << (width_bits - 8u));
         for (int i = 0; i < 8; ++i) {
@@ -86,7 +80,6 @@ public:
         return static_cast<Word>(static_cast<uint32_t>(crc) ^ xor_out_raw());
     }
 
-    /// Продолжить вычисление: crc — «сырое» состояние из init().
     static Word update(Word crc, const void* data, Size len) noexcept {
         uint32_t c = static_cast<uint32_t>(crc) & mask();
         if (data == nullptr) {
@@ -126,7 +119,7 @@ public:
         return static_cast<Word>(c);
     }
 
-    /// Status::InvalidArg при result == nullptr или data == nullptr и len > 0.
+    /// InvalidArg при result == nullptr или data == nullptr и len > 0.
     static Status calculate(Word* result, Size len, const void* data) noexcept {
         if (result == nullptr) {
             return Status::InvalidArg;
@@ -143,31 +136,24 @@ public:
     }
 };
 
-// Пресеты. Значения Init/XorOut — из каталога CRC (reveng).
+// Пресеты (Init/XorOut — из каталога CRC, reveng).
 
-/// CRC-8/SMBUS: poly 0x07, init 0x00, xorout 0x00. «123456789» = 0xF4.
 using Crc8SMBus = Crc<uint8_t, 0x07u, 0x00u, 0x00u>;
 
-/// CRC-8/ROHC: отражённый, poly 0x07, init 0xFF. «123456789» = 0xD0.
 using Crc8Rohc = Crc<uint8_t, 0x07u, 0xFFu, 0x00u, true>;
 
-/// CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF. «123456789» = 0x29B1.
 using Crc16CcittFalse = Crc<uint16_t, 0x1021u, 0xFFFFu, 0x0000u>;
 
-/// CRC-16/MODBUS: отражённый, poly 0x8005. «123456789» = 0x4B37.
 using Crc16Modbus = Crc<uint16_t, 0x8005u, 0xFFFFu, 0x0000u, true>;
 
-/// CRC-16/ARC: отражённый, poly 0x8005, init 0. «123456789» = 0xBB3D.
 using Crc16Arc = Crc<uint16_t, 0x8005u, 0x0000u, 0x0000u, true>;
 
-/// CRC-32/MPEG-2 — то, что считает аппаратный CRC STM32; «123456789» = 0x0376E6E7.
+/// CRC-32/MPEG-2 — то, что считает аппаратный CRC STM32.
 using Crc32Mpeg2 = Crc<uint32_t, 0x04C11DB7u, 0xFFFFFFFFu, 0x00000000u>;
 
-/// Псевдоним аппаратного CRC32 STM32F1.
 using Crc32Stm32 = Crc32Mpeg2;
 
-/// CRC-32/ISO-HDLC (zlib/PNG/gzip/Ethernet); «123456789» = 0xCBF43926.
 using Crc32Zlib = Crc<uint32_t, 0x04C11DB7u, 0xFFFFFFFFu, 0xFFFFFFFFu, true>;
 
-} // namespace crypto
-} // namespace embed
+}
+}

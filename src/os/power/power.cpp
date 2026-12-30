@@ -1,10 +1,3 @@
-// power.cpp
-// ---------------------------------------------------------------------------
-// Реализация супервизора энергосбережения. Политика целиком здесь; всё, что
-// зависит от железа (остановка ядра, STOP, источник пробуждения, частота),
-// приходит через platform::Ops::power — поэтому политика проверяется на ПК
-// на модельной платформе (tests/test_power.cpp).
-// ---------------------------------------------------------------------------
 #include "power.hpp"
 #include "../log/log.hpp"
 
@@ -25,21 +18,16 @@ inline constexpr uint32_t cap(platform::PowerCaps c) noexcept {
 uint32_t project_load_percent(uint32_t load_percent,
                               uint32_t from_hz,
                               uint32_t to_hz) noexcept {
-    // Нулевая частота — «неизвестно»: честнее вернуть вход, чем выдумать число.
+    // Нулевая частота — «неизвестно»: вернуть вход.
     if (from_hz == 0u || to_hz == 0u || load_percent == 0u) return load_percent;
 
-    // 64-битная арифметика: load_percent * from_hz на 32 битах переполняется
-    // (100 * 72 000 000 > 2^32) и дал бы «легко уложимся» вместо «не влезаем».
+    // 64 бита: load_percent * from_hz переполняет 32-битный тип.
     const uint64_t projected = (static_cast<uint64_t>(load_percent) * from_hz) / to_hz;
     return (projected > 1000u) ? 1000u : static_cast<uint32_t>(projected);
 }
 
-// ─────────────────────────────── Инициализация ──────────────────────────────
-
 Status Supervisor::apply_config(const Config& cfg) noexcept {
     const platform::PowerOps* pw = P().power;
-    // Контракт требует непустую таблицу, но проверка остаётся: цена ошибки —
-    // разыменование nullptr в idle-задаче, то есть падение в простое.
     if (pw == nullptr || pw->caps == nullptr) return Status::NotSupported;
 
     Config c = cfg;
@@ -49,27 +37,22 @@ Status Supervisor::apply_config(const Config& cfg) noexcept {
     const uint32_t caps = pw->caps();
 
     if (c.allow_deep_sleep && (caps & cap(platform::PowerCaps::DeepSleep)) == 0u) {
-        // Платформа не умеет глубокий сон: молча выключить его значило бы
-        // соврать приложению в отчёте «почему не спим».
+        // Не поддерживаемый платформой DeepSleep нельзя тихо выключить.
         return Status::NotSupported;
     }
 
     if (c.profile != profile_) {
-        // Смена частоты допустима ТОЛЬКО до старта системного тика: SysTick,
-        // делители USART/I2C и прескалер АЦП настроены под текущую частоту.
+        // Смена частоты — только до старта системного тика.
         if (config::OsTimer::TimeAvailable()) return Status::Busy;
 
         if ((caps & cap(platform::PowerCaps::StaticProfile)) == 0u) {
             return Status::NotSupported;
         }
-        // set_profile обязан быть идемпотентным: «привести к профилю» при
-        // уже установленном профиле — это no-op, а не перезапуск PLL.
         const uint32_t hz = pw->set_profile(static_cast<uint32_t>(c.profile));
         if (hz == 0u) return Status::NotSupported;
         sysclk_hz_ = hz;
         profile_   = c.profile;
     } else if (sysclk_hz_ == 0u) {
-        // Профиль уже тот, что нужен: частоту достаточно узнать, а не менять.
         sysclk_hz_ = (pw->sysclk_hz != nullptr) ? pw->sysclk_hz() : 0u;
     }
 
@@ -112,12 +95,9 @@ Status Supervisor::init(const Config& cfg) noexcept {
 
 Status Supervisor::configure(const Config& cfg) noexcept {
     if (!inited_) return Status::Unavailable;
-    // Статистику не сбрасываем: приложение меняет ПОЛИТИКУ, а не начинает
-    // измерение заново — иначе «почему не спали» потеряло бы историю.
+    // Статистику не сбрасываем: меняется политика, а не измерение.
     return apply_config(cfg);
 }
-
-// ──────────────────────────────── Удержание ─────────────────────────────────
 
 Supervisor::Lease Supervisor::keep_awake() noexcept {
     if (!inited_) return Lease(false);
@@ -157,9 +137,7 @@ Status Supervisor::add_sleep_limit(const SleepLimit& limit, void* ctx) noexcept 
 }
 
 void Supervisor::notify_slept(uint32_t slept_ms) noexcept {
-    // Снимок таблицы под критической секцией, вызовы — уже без неё: обработчик
-    // источника может быть сколь угодно «тяжёлым» (пересчёт сроков, кормление
-    // сторожевого таймера) и не должен выполняться с выключенными прерываниями.
+    // Снимок таблицы под Lock, вызовы — без него: обработчик может быть тяжёлым.
     const SleepLimit* fn[kMaxSleepLimits]{};
     void*             ctx[kMaxSleepLimits]{};
     uint32_t          n = 0u;
@@ -178,22 +156,18 @@ void Supervisor::notify_slept(uint32_t slept_ms) noexcept {
     }
 }
 
-// ───────────────────────────────── Горизонт ─────────────────────────────────
-
 uint32_t Supervisor::horizon_ms() noexcept {
     Lock lock;
     return horizon_locked();
 }
 
 uint32_t Supervisor::horizon_locked() const noexcept {
-    // Известных сроков нет — «можно спать сколько угодно»; ограничение
-    // наложит платформа (гарантия источника пробуждения).
     uint32_t h = kNoDeadline;
 
     const uint32_t timer_ms = config::OsTimer::NextDeadlineMs();
     if (timer_ms < h) h = timer_ms;
 
-    // Спящие задачи: их срок измеряется в тиках ОС.
+    // Спящие задачи измеряют срок в тиках ОС.
     const uint32_t ticks = scheduler::instance().next_sleep_ticks();
     if (ticks != kNoDeadline) {
         uint32_t tick_ms = config::OsTimer::TickMs();
@@ -206,8 +180,7 @@ uint32_t Supervisor::horizon_locked() const noexcept {
 
     if (wake_hint_ms_ != 0u && wake_hint_ms_ < h) h = wake_hint_ms_;
 
-    // Источники, у которых свой срок, невидимый ядру (сторожевой таймер:
-    // он считает и в STOP, а кормить его там некому).
+    // Источники со своим сроком, невидимым ядру.
     for (uint32_t i = 0u; i < limit_count_; ++i) {
         const SleepLimit* l = limit_[i];
         if (l == nullptr || l->limit_ms == nullptr) continue;
@@ -216,8 +189,6 @@ uint32_t Supervisor::horizon_locked() const noexcept {
     }
     return h;
 }
-
-// ────────────────────────────────── Учёт ────────────────────────────────────
 
 void Supervisor::close_window_locked() noexcept {
     const uint32_t total = window_ms_;
@@ -241,14 +212,12 @@ void Supervisor::on_tick() noexcept {
     const uint32_t tick_ms = config::OsTimer::TickMs();
     if (tick_ms == 0u) return;
 
-    // Единственное измерение загрузки: исполнялась ли в момент прерывания
-    // idle-задача. Дёшево (сравнение указателя) и не зависит от того, сколько
-    // тактов занял сам обработчик.
+    // Исполнялась ли в момент прерывания idle-задача.
     const bool idle = scheduler::instance().idle_running();
 
     Lock lock;
     if (window_ms_ > kNoDeadline - tick_ms) {
-        // Счётчик окон не должен переполняться, если окно очень длинное.
+        // Защита счётчика окон от переполнения.
         close_window_locked();
     }
     window_ms_ += tick_ms;
@@ -266,38 +235,29 @@ void Supervisor::account_deep_sleep(uint32_t slept_ms) noexcept {
         last_mode_  = Mode::DeepSleep;
     }
 
-    // SysTick в глубоком сне не считал: монотонное время ОС продвигаем на
-    // ИЗМЕРЕННОЕ платформой время, а не на запрошенное (будильник может
-    // сработать позже из-за гранулярности).
+    // SysTick в STOP не считал: сдвигаем время на измеренное платформой.
     const uint32_t tick_ms = config::OsTimer::TickMs();
     (void)config::OsTimer::AdvanceMs(slept_ms);
 
     if (tick_ms != 0u) {
-        // Спящие задачи измеряют срок в тиках: без этого «догона» задача,
-        // чей срок истёк внутри сна, ждала бы ещё столько же тиков.
+        // Спящие задачи измеряют срок в тиках: без «догона» ждали бы столько же.
         scheduler::instance().advance_ticks(slept_ms / tick_ms);
     }
 
-    // Источники со своим сроком (сторожевой таймер) узнают о сне ПОСЛЕ
-    // продвижения времени: им нужно пересчитать сроки от текущего момента.
+    // Источники со своим сроком узнают о сне после продвижения времени.
     notify_slept(slept_ms);
 }
-
-// ────────────────────────────────── Простой ─────────────────────────────────
 
 Supervisor::Plan Supervisor::plan_idle() noexcept {
     const platform::PowerOps* pw = P().power;
     Plan plan{};
 
-    // Sleep доступен всегда, когда платформа его заявила: будит любое
-    // прерывание (в том числе системный тик).
     plan.mode = ((pw->caps() & cap(platform::PowerCaps::Sleep)) != 0u) ? Mode::Sleep
                                                                       : Mode::Run;
 
     if (!cfg_.allow_deep_sleep) return plan;
 
-    // Гарантия пробуждения: сколько платформа обещает проспать при текущем
-    // вооружённом источнике. 0 — источник не готов, спать нельзя.
+    // 0 — источник пробуждения не вооружён.
     const uint32_t plat_horizon = (pw->deep_sleep_horizon_ms != nullptr)
                                 ? pw->deep_sleep_horizon_ms() : 0u;
     if (plat_horizon == 0u) {
@@ -318,10 +278,7 @@ Supervisor::Plan Supervisor::plan_idle() noexcept {
         h = cfg_.deep_sleep_max_ms;
     }
 
-    // Окупаемость: вход/выход из STOP стоит так же, как несколько
-    // миллисекунд работы, поэтому короткий простой в STOP не экономнее WFI.
-    // Гранулярность добавляется к порогу: при секундном будильнике спать
-    // «на 10 мс» физически невозможно.
+    // Окупаемость STOP: гранулярность добавляется к порогу.
     const uint32_t granularity = (pw->deep_sleep_granularity_ms != nullptr)
                                ? pw->deep_sleep_granularity_ms() : 0u;
     if (h < cfg_.deep_sleep_min_ms + granularity) {
@@ -337,7 +294,7 @@ Supervisor::Plan Supervisor::plan_idle() noexcept {
 void Supervisor::on_idle() noexcept {
     const platform::Ops& p = P();
 
-    // До init() супервизор не управляет ничем: прежнее поведение платформы.
+    // До init() — платформенный idle.
     if (!inited_ || p.power == nullptr) {
         if (p.idle) p.idle();
         return;
@@ -382,8 +339,6 @@ void Supervisor::on_idle() noexcept {
     if (p.idle) p.idle();
 }
 
-// ──────────────────────────────── Наблюдение ────────────────────────────────
-
 Stats Supervisor::stats() noexcept {
     Lock lock;
 
@@ -394,8 +349,6 @@ Stats Supervisor::stats() noexcept {
     s.idle_ms           = window_idle_ms_;
     s.load_percent      = last_load_;
     s.peak_load_percent = peak_load_;
-    // 64-битное деление — сотни тактов на Cortex-M3, но stats() вызывается
-    // из отчёта/диагностики, а не в горячем пути.
     s.avg_load_percent  = (windows_ == 0u)
                         ? static_cast<uint8_t>(0u)
                         : static_cast<uint8_t>(load_sum_ / windows_);

@@ -1,5 +1,4 @@
-// Учебный RSA на 16/32-битных целых: n < 2^32 не даёт стойкости (модуль
-// разлагается за секунды), только отладка и учебные задачи.
+// Учебный RSA на 16/32-битных целых: n < 2^32 не даёт стойкости, только отладка.
 #pragma once
 
 #include "crypto_utils.hpp"
@@ -23,7 +22,6 @@ public:
 
     Rsa() noexcept : n_(0), e_(0), d_(0) {}
 
-    /// Открытый ключ (n, e) — для шифрования/проверки.
     bool set_public_key(Uint n, Uint e) noexcept {
         if (n < 3u || e < 2u || e >= n) {
             return false;
@@ -34,7 +32,6 @@ public:
         return true;
     }
 
-    /// Закрытый ключ (n, d) — для расшифрования.
     bool set_private_key(Uint n, Uint d) noexcept {
         if (n < 3u || d < 2u || d >= n) {
             return false;
@@ -45,7 +42,6 @@ public:
         return true;
     }
 
-    /// Полная пара (n, e, d).
     bool set_key_pair(Uint n, Uint e, Uint d) noexcept {
         if (!set_public_key(n, e)) {
             return false;
@@ -59,8 +55,7 @@ public:
         return true;
     }
 
-    /// Простые p, q из [min_prime, max_prime]. rng — только crypto::Rng:
-    /// по выходам xorshift восстанавливается состояние, а значит и ключ.
+    /// rng — только crypto::Rng: по выходам xorshift восстанавливается состояние, а значит и ключ.
     bool generate_keys(Uint min_prime, Uint max_prime, Rng& rng) noexcept {
         if (min_prime < 3u || max_prime < min_prime || !rng.ready()) {
             return false;
@@ -70,7 +65,6 @@ public:
         Uint q = 0u;
 
         if (!find_prime(min_prime, max_prime, rng, p)) return false;
-        // q должно отличаться от p, иначе n = p^2 разлагается мгновенно.
         for (int attempt = 0; attempt < 32; ++attempt) {
             Uint candidate = 0u;
             if (!find_prime(min_prime, max_prime, rng, candidate)) break;
@@ -83,7 +77,7 @@ public:
 
         const WideUint n_wide = static_cast<WideUint>(p) * static_cast<WideUint>(q);
         if (n_wide > static_cast<WideUint>(~static_cast<Uint>(0))) {
-            return false;   // переполнение модуля: ключ был бы нерабочим
+            return false;
         }
         const WideUint phi = static_cast<WideUint>(p - 1u) *
                              static_cast<WideUint>(q - 1u);
@@ -98,7 +92,7 @@ public:
 
         const WideUint d = mod_inverse(e, phi);
         if (d == 0u) {
-            return false;   // обратного элемента нет (не должно случиться)
+            return false;
         }
 
         n_ = static_cast<Uint>(n_wide);
@@ -113,7 +107,7 @@ public:
             return false;
         }
         if (message >= n_) {
-            return false;   // иначе результат «свернётся» и не восстановится
+            return false;
         }
         *output = power_mod(message, e_, n_);
         return true;
@@ -163,7 +157,6 @@ private:
         return a;
     }
 
-    /// Модульное возведение в степень (square-and-multiply).
     static constexpr Uint power_mod(Uint base, Uint exp, Uint mod) noexcept {
         if (mod == 1u) {
             return 0u;
@@ -181,12 +174,12 @@ private:
         return static_cast<Uint>(result);
     }
 
-    /// Обратный элемент по модулю (расширенный Евклид); 0, если gcd(a, m) != 1.
+    /// Обратный элемент по модулю; 0, если gcd(a, m) != 1.
     static constexpr WideUint mod_inverse(WideUint a_in, WideUint m) noexcept {
         if (m <= 1u) {
             return 0u;
         }
-        const int64_t m0 = static_cast<int64_t>(m);   // m < 2^32: int64 хватает
+        const int64_t m0 = static_cast<int64_t>(m);
         int64_t r0 = m0;
         int64_t r1 = static_cast<int64_t>(a_in);
         int64_t t0 = 0;
@@ -203,7 +196,7 @@ private:
         }
 
         if (r0 != 1) {
-            return 0u;                     // gcd(a, m) != 1
+            return 0u;
         }
         if (t0 < 0) {
             t0 += m0;
@@ -211,7 +204,6 @@ private:
         return static_cast<WideUint>(t0);
     }
 
-    /// Вероятностная проверка простоты (Миллер–Рабин, k раундов).
     static bool is_prime(WideUint n, int rounds, Rng& rng) noexcept {
         if (n < 2u) return false;
         if (n == 2u || n == 3u) return true;
@@ -225,7 +217,6 @@ private:
         }
 
         for (int i = 0; i < rounds; ++i) {
-            // Свидетель из [2, n-2].
             uint32_t witness = 0u;
             if (!rng.next_range(2u, static_cast<uint32_t>(n - 2u), &witness)) {
                 return false;
@@ -251,7 +242,7 @@ private:
                     break;
                 }
                 if (x == 1u) {
-                    return false;   // нетривиальный корень из 1 — составное
+                    return false;
                 }
             }
             if (composite) {
@@ -261,7 +252,6 @@ private:
         return true;
     }
 
-    /// Найти простое в [min_val, max_val].
     static bool find_prime(Uint min_val, Uint max_val, Rng& rng, Uint& out) noexcept {
         if (min_val > max_val) {
             return false;
@@ -275,7 +265,6 @@ private:
             }
             WideUint candidate = picked;
 
-            // Чётные (кроме 2) не бывают простыми — берём следующее нечётное.
             if (candidate > 2u && (candidate & 1u) == 0u) {
                 candidate += 1u;
                 if (candidate > max_val) {
@@ -293,8 +282,7 @@ private:
         return false;
     }
 
-    /// Экспонента: 65537, если применима, иначе случайная нечётная, взаимно
-    /// простая с phi.
+    /// Экспонента: 65537, если применима, иначе случайная нечётная, взаимно простая с phi.
     static bool choose_exponent(WideUint phi, Rng& rng, WideUint& out) noexcept {
         constexpr WideUint preferred = 65537u;
         if (preferred < phi && gcd(preferred, phi) == 1u) {
@@ -324,5 +312,5 @@ private:
     }
 };
 
-} // namespace crypto
-} // namespace embed
+}
+}

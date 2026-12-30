@@ -1,4 +1,3 @@
-// os/usb/dfu.hpp
 #pragma once
 #include "usb.hpp"
 

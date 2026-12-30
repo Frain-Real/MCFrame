@@ -14,8 +14,7 @@ struct BigInt {
     size_t   len;   // число значащих слов (0 ⇒ значение 0)
     bool     neg;   // знак (для нуля всегда false)
 
-    /// Статус последней значащей операции (Overflow/InvalidArg).
-    /// mutable — операторы арифметики константны по сигнатуре.
+    /// Статус последней операции; mutable — операторы константны.
     mutable Status status_ = Status::Ok;
 
     constexpr BigInt() : d{}, len(0), neg(false) {}
@@ -35,13 +34,8 @@ struct BigInt {
         if (v) { d[0] = v; len = 1; }
     }
 
-    /// Целое ЛЮБОГО другого целочисленного типа.
-    ///
-    /// Зачем: на 32-битном ARM `uint32_t` — это `unsigned long`, поэтому
-    /// литерал `BigInt<8>(7u)` (`unsigned int`) оказывался неоднозначен между
-    /// конструкторами int32_t и uint32_t и не компилировался. На x86-64 таких
-    /// проблем нет (`uint32_t` == `unsigned int`), поэтому дефект проявлялся
-    /// только при сборке прошивки.
+    /// Целое любого другого типа: на ARM `uint32_t` == `unsigned long`, поэтому
+    /// литерал `7u` иначе неоднозначен между конструкторами int32_t/uint32_t.
     template <typename T,
               typename std::enable_if_t<
                   std::is_integral_v<T> &&
@@ -52,7 +46,6 @@ struct BigInt {
         if constexpr (std::is_signed_v<T>) {
             if (v < T(0)) {
                 neg = true;
-                // -(v + 1) + 1 — безопасно и для минимального значения типа.
                 const uint64_t magnitude =
                     static_cast<uint64_t>(-(static_cast<int64_t>(v) + 1)) + 1u;
                 assign_u64(magnitude);
@@ -83,15 +76,11 @@ struct BigInt {
         if (is_zero()) neg = false;
     }
 
-// ── Нормализация (убрать ведущие нули) ───
-
     constexpr void normalize() {
         while (len > 0 && d[len - 1] == 0) --len;
         if (len == 0) neg = false;
     }
 
-    /// Записать неотрицательное 64-битное значение (вспомогательное для
-    /// конструктора из произвольного целого типа).
     constexpr void assign_u64(uint64_t v) {
         size_t i = 0;
         while (v != 0u && i < N) {
@@ -105,8 +94,6 @@ struct BigInt {
 
     constexpr bool is_zero() const { return len == 0; }
 
-    //  Внутренние операции над модулями
-
     // Сравнение модулей: -1 / 0 / +1
     static constexpr int cmp_abs(const BigInt& a, const BigInt& b) {
         if (a.len != b.len) return a.len > b.len ? 1 : -1;
@@ -117,10 +104,7 @@ struct BigInt {
         return 0;
     }
 
-    // Сложение модулей: out = |a| + |b|.
-    // Возвращает Status::Overflow, если результат не помещается в N слов:
-    // прежде перенос молча терялся (max+1 давало 0), что для криптографии
-    // недопустимо.
+    // Сложение модулей; Overflow, если результат не помещается в N слов.
     static constexpr Status add_abs(const BigInt& a, const BigInt& b, BigInt& out) {
         BigInt tmp{};                       // локальный: out может совпадать с a или b
         uint32_t carry = 0;
@@ -146,10 +130,8 @@ struct BigInt {
         return Status::Ok;
     }
 
-    // Вычитание модулей: out = |a| - |b|, при условии |a| >= |b|.
-    // Возвращает Status::InvalidArg, если условие нарушено.
-    // Локальная переменная устраняет самоприсваивание out == a, из-за
-    // которого divmod_abs() давал неверный результат (100/7 == 8).
+    // Вычитание модулей; InvalidArg, если |a| < |b|. Локальный tmp устраняет
+    // самоприсваивание out == a.
     static constexpr Status sub_abs(const BigInt& a, const BigInt& b, BigInt& out) {
         BigInt tmp{};
         uint32_t borrow = 0;
@@ -158,7 +140,6 @@ struct BigInt {
             if (i < b.len) diff -= b.d[i];
             if (i >= N) return Status::Overflow;
             tmp.d[i] = static_cast<uint32_t>(diff);
-            // Заём — бит 32: результат вычитания лежит в 33 битах.
             borrow   = static_cast<uint32_t>((diff >> 32) & 1u);
         }
         if (borrow != 0u) return Status::InvalidArg;   // |a| < |b|
@@ -168,7 +149,6 @@ struct BigInt {
         return Status::Ok;
     }
 
-    // Сдвиг влево на 1 бит (in-place)
     static constexpr void shl1(BigInt& a) {
         uint32_t carry = 0;
         for (size_t i = 0; i < a.len; ++i) {
@@ -179,9 +159,7 @@ struct BigInt {
         if (carry && a.len < N) { a.d[a.len++] = carry; }
     }
 
-    // Умножение модулей (школьный O(n²)).
-    // Возвращает Status::Overflow при переполнении: прежде перенос в старшее
-    // слово не распространялся, и произведение молча становилось неверным.
+    // Умножение модулей (школьный O(n²)); Overflow при переполнении.
     static constexpr Status mul_abs(const BigInt& a, const BigInt& b, BigInt& out) {
         BigInt tmp{};
         for (size_t i = 0; i < a.len; ++i) {
@@ -194,7 +172,6 @@ struct BigInt {
                 tmp.d[k] = static_cast<uint32_t>(p);
                 carry    = p >> 32;
             }
-            // Распространение переноса ЦИКЛОМ, а не однократным сложением.
             for (size_t k = i + b.len; carry != 0u; ++k) {
                 if (k >= N) return Status::Overflow;
                 const uint64_t sum = static_cast<uint64_t>(tmp.d[k]) + carry;
@@ -210,7 +187,7 @@ struct BigInt {
         return Status::Ok;
     }
 
-    // Деление модулей (побитовый алгоритм): |a| = q·|b| + r
+    // Деление модулей (побитовый алгоритм): |a| = q·|b| + r.
     static constexpr Status divmod_abs(const BigInt& a, const BigInt& b,
                                 BigInt& q, BigInt& r)
     {
@@ -242,8 +219,6 @@ struct BigInt {
         q.normalize();
         return Status::Ok;
     }
-
-    //  Арифметические операторы
 
     constexpr Status last_status() const { return status_; }
 
@@ -290,8 +265,6 @@ struct BigInt {
         return r;
     }
 
-    //  Битовые операторы (над модулями)
-
     constexpr BigInt operator|(const BigInt& b) const {
         BigInt r;
         size_t mx = len > b.len ? len : b.len;
@@ -330,8 +303,6 @@ struct BigInt {
         r.normalize();
         return r;
     }
-
-    //  Операторы сравнения
 
     constexpr bool operator!=(const BigInt& b) const { return !(*this == b); }
     constexpr bool operator==(const BigInt& b) const {

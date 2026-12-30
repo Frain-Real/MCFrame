@@ -1,21 +1,6 @@
-// global_allocator.cpp
-// ---------------------------------------------------------------------------
-// Перехват стандартного распределения памяти кучей MCFrame.
-//
-// ВНИМАНИЕ: этот файл переопределяет malloc/calloc/realloc/free/operator new
-// ГЛОБАЛЬНО. Он включается в сборку только при
-//   -DMCFRAME_OVERRIDE_GLOBAL_ALLOCATOR=ON
-// потому что на mock-сборке libstdc++ (std::cout, std::string) тоже ходит
-// через эти функции: неинициализированная куча ОС приводит к std::terminate.
-//
-// Исправлено относительно прежней версии:
-//  * добавлен realloc — без него libc/libstdc++ уходили в чужую кучу и
-//    портили память (malloc перехвачен, а realloc нет);
-//  * calloc действительно зануляет весь блок (прежде utilities::fill()
-//    выводил T = void и занулял ровно ОДИН байт);
-//  * operator new не бросает при -fno-exceptions (возвращает nullptr);
-//  * добавлены aligned_alloc/posix_memalign и nothrow-варианты new.
-// ---------------------------------------------------------------------------
+// Глобальная подмена malloc/calloc/realloc/free/operator new кучей MCFrame;
+// включается только при -DMCFRAME_OVERRIDE_GLOBAL_ALLOCATOR=ON (на mock libstdc++
+// тоже ходит сюда — неинициализированная куча даёт std::terminate).
 #include "memory_manager.hpp"
 #include "global_allocator_core.hpp"
 
@@ -27,8 +12,7 @@ namespace {
 
 using embed::Size;
 
-/// Байтовое обнуление. НЕ через utilities::fill(): шаблонный fill(ptr, 0)
-/// выводит T = void, sizeof(T) == 1, и обнуляет только первый байт.
+/// Не через utilities::fill(): fill(ptr, 0) выводит T = void и зануляет один байт.
 inline void zero_bytes(void* dst, Size n) noexcept {
     volatile uint8_t* p = static_cast<volatile uint8_t*>(dst);
     for (Size i = 0; i < n; ++i) p[i] = 0u;
@@ -63,8 +47,7 @@ void* realloc(void* ptr, std::size_t size) noexcept {
 }
 
 void* aligned_alloc(std::size_t alignment, std::size_t size) noexcept {
-    // Куча выровнена по kHeapAlign для всех блоков, поэтому более строгое
-    // выравнивание честно отклоняем вместо тихой выдачи неверного адреса.
+    // Куча выровнена по kHeapAlign, поэтому более строгое выравнивание отклоняем.
     if (alignment > embed::memory_manager::kHeapAlign) return nullptr;
     return malloc(size);
 }
@@ -77,17 +60,14 @@ int posix_memalign(void** memptr, std::size_t alignment, std::size_t size) noexc
     return 0;
 }
 
-/// _sbrk нужен newlib, если какая-то часть libc всё же вызовет malloc.
-/// Отдаём память из кучи ОС, чтобы не было двух независимых куч.
+/// _sbrk для newlib: отдаём nullptr, чтобы не было двух независимых куч.
 void* _sbrk(std::ptrdiff_t /*incr*/) noexcept {
     return nullptr;
 }
 
 } // extern "C"
 
-// ─────────────────────────────── operator new ───────────────────────────────
-// При -fno-exceptions бросать bad_alloc нельзя: это std::terminate.
-// Возвращаем nullptr, а проверку оставляем вызывающему (как в embedded-коде).
+// При -fno-exceptions бросать bad_alloc нельзя (std::terminate): возвращаем nullptr.
 
 void* operator new(std::size_t size) {
     return malloc(size);

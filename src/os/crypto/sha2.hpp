@@ -9,7 +9,6 @@
 namespace embed {
 namespace crypto {
 
-/// Варианты SHA-2 (различаются размером дайджеста и блоком).
 enum class Sha2Variant {
     Sha224,
     Sha256,
@@ -154,7 +153,6 @@ struct Sha2Traits<Sha2Variant::Sha512> {
     };
 };
 
-// SHA-512/224 и SHA-512/256 используют те же K, что SHA-512.
 template <>
 struct Sha2Traits<Sha2Variant::Sha512_224> : Sha2Traits<Sha2Variant::Sha512> {
     static constexpr Size DigestSize = 28u;
@@ -173,8 +171,7 @@ struct Sha2Traits<Sha2Variant::Sha512_256> : Sha2Traits<Sha2Variant::Sha512> {
     };
 };
 
-/// SHA-2 выбранного варианта. Дайджест пишется ровно DigestSize байт;
-/// после finalize() объект сброшен и пригоден для следующего сообщения.
+/// Дайджест пишется ровно DigestSize байт; после finalize() объект сброшен и пригоден для нового сообщения.
 template <Sha2Variant V>
 class Sha2 {
 public:
@@ -186,7 +183,6 @@ public:
 
     Sha2() noexcept { reset(); }
 
-    /// Вернуть начальное состояние.
     void reset() noexcept {
         for (int i = 0; i < 8; ++i) {
             h_[i] = Traits::H[i];
@@ -196,14 +192,13 @@ public:
         bytes_hi_    = 0u;
     }
 
-    /// Добавить данные. data == nullptr при len > 0 игнорируется.
+    /// data == nullptr при len > 0 игнорируется.
     void update(const void* data, Size len) noexcept {
         if (data == nullptr || len == 0u) {
             return;
         }
         const uint8_t* p = static_cast<const uint8_t*>(data);
 
-        // 128-битный счётчик байт (младшая и старшая половины).
         const uint64_t prev_lo = bytes_lo_;
         bytes_lo_ += static_cast<uint64_t>(len);
         if (bytes_lo_ < prev_lo) {
@@ -235,7 +230,6 @@ public:
         }
     }
 
-    /// Записать дайджест (DigestSize байт) и сбросить состояние.
     void finalize(uint8_t* digest) noexcept {
         if (digest == nullptr) {
             return;
@@ -243,7 +237,6 @@ public:
         const uint64_t bits_lo = bytes_lo_ << 3;
         const uint64_t bits_hi = (bytes_hi_ << 3) | (bytes_lo_ >> 61);
 
-        // Бит '1' + нули; если места под длину не осталось — ещё блок.
         buffer_[buffer_fill_++] = 0x80u;
         const Size length_field = Traits::Is64Bit ? 16u : 8u;
         if (buffer_fill_ > BlockSize - length_field) {
@@ -254,7 +247,6 @@ public:
         utilities::fast_memset(buffer_ + buffer_fill_, 0,
                                BlockSize - length_field - buffer_fill_);
 
-        // Длина в битах big-endian; у SHA-512 поле 128-битное (обе половины).
         if (Traits::Is64Bit) {
             store_be64(bits_hi, buffer_ + BlockSize - 16u);
         }
@@ -262,7 +254,6 @@ public:
 
         transform(buffer_);
 
-        // Дайджест — старшие DigestSize байт состояния, big-endian.
         uint8_t full[64];
         for (int i = 0; i < 8; ++i) {
             if constexpr (Traits::Is64Bit) {
@@ -397,5 +388,5 @@ inline void sha512(const void* data, Size len, uint8_t digest[64]) noexcept {
     Sha512::hash(data, len, digest);
 }
 
-} // namespace crypto
-} // namespace embed
+}
+}

@@ -1,4 +1,3 @@
-// CSPRNG на ChaCha20 (RFC 8439).
 #include "random.hpp"
 
 namespace embed {
@@ -9,7 +8,7 @@ constexpr uint32_t kSigma[4] = {
     0x61707865u, 0x3320646eu, 0x79622d32u, 0x6b206574u   // "expand 32-byte k"
 };
 
-constexpr int kDoubleRounds = 10;   // 20 раундов ChaCha20
+constexpr int kDoubleRounds = 10;
 
 inline uint32_t rotl32(uint32_t x, uint32_t n) noexcept {
     return (x << n) | (x >> (32u - n));
@@ -23,7 +22,6 @@ inline void quarter_round(uint32_t& a, uint32_t& b,
     c += d; b ^= c; b = rotl32(b, 7u);
 }
 
-/// Блок ChaCha20: out = 20 раундов(in) + in.
 void chacha20_block(uint32_t out[16], const uint32_t in[16]) noexcept {
     uint32_t x[16];
     for (int i = 0; i < 16; ++i) {
@@ -64,7 +62,7 @@ void Rng::seed(const uint8_t key[KeySize],
         state_[4 + i] = load_le32(key + i * 4);
     }
 
-    state_[12] = 0u;    // счётчик блока
+    state_[12] = 0u;
 
     for (int i = 0; i < 3; ++i) {
         state_[13 + i] = (nonce != nullptr) ? load_le32(nonce + i * 4) : 0u;
@@ -104,7 +102,7 @@ void Rng::refill() noexcept {
     // Рабочий блок не оставляем на стеке.
     wipe(block, sizeof(block));
 
-    state_[12] += 1u;   // счётчик 32-битный по RFC 8439
+    state_[12] += 1u;
     available_ = BlockSize;
 }
 
@@ -115,7 +113,6 @@ void Rng::fill(void* out, Size len) noexcept {
     uint8_t* dst = static_cast<uint8_t*>(out);
 
     if (!ready_) {
-        // Не засеян: отдаём нули.
         for (Size i = 0; i < len; ++i) {
             dst[i] = 0u;
         }
@@ -195,5 +192,5 @@ bool Rng::next_range(uint32_t min, uint32_t max, uint32_t* out) noexcept {
     return true;
 }
 
-} // namespace crypto
-} // namespace embed
+}
+}

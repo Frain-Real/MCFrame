@@ -1,4 +1,3 @@
-// os/usb/dfu_storage.hpp
 #pragma once
 
 #include "dfu.hpp"
@@ -6,8 +5,7 @@
 
 namespace embed::usb::dfu {
 
-/// DFU Target поверх ota::Storage: erase при первом DNLOAD, запись по
-/// смещению, чтение для UPLOAD, finish — барьер после последнего блока.
+/// DFU Target поверх ota::Storage: erase в begin, запись/чтение по смещению.
 class StorageTarget final : public Target {
 public:
     StorageTarget(ota::Storage& storage, uint32_t base, uint32_t capacity) noexcept

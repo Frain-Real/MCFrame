@@ -1,4 +1,3 @@
-// os/net/sntp.cpp
 #include "sntp.hpp"
 #include "../config/time_config.hpp"
 #include "../time/rtc.hpp"
@@ -59,8 +58,7 @@ Status query(Factory& factory, const char* server,
     st = factory.resolve(server, to);
     if (st != Status::Ok) { s->close(); return st; }
 
-    // LI=0, VN=4, Mode=3 (client); transmit timestamp — nonce для проверки
-    // поля originate в ответе сервера.
+    // LI=0, VN=4, Mode=3 (client); transmit timestamp — nonce для проверки originate.
     uint8_t req[48]{};
     req[0] = (0u << 6) | (4u << 3) | 3u;
     put_u64(req + 40u, next_nonce());

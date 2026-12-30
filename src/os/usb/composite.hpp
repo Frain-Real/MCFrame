@@ -1,21 +1,10 @@
-// os/usb/composite.hpp
-// ---------------------------------------------------------------------------
-// Composite USB device: несколько Class-функций в одной configuration.
-//
-// Дочерние классы отдают СВОЙ configuration descriptor (config header +
-// interface/functional/endpoint). Composite склеивает их, перенумеровывает
-// bInterfaceNumber и проверяет, что endpoint-адреса не пересекаются.
-//
-// Ограничение: дочерние классы должны использовать непересекающиеся
-// endpoint-адреса. CDC (0x81/0x01/0x82) + DFU (только EP0) подходят; CDC+MSC
-// потребует remap endpoint-ов на уровне класса.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "usb.hpp"
 
 namespace embed::usb {
 
+/// Склеивает configuration-дескрипторы дочерних классов; endpoint-адреса не должны пересекаться.
 template <Size MaxChildren = 3u, Size DescriptorCap = 256u>
 class Composite final : public Class {
     static_assert(MaxChildren >= 1u && MaxChildren <= 8u, "Composite: 1..8 children");
@@ -125,9 +114,9 @@ private:
 
     Status build() noexcept {
         desc_[0] = 9u; desc_[1] = 2u;
-        desc_[2] = 0u; desc_[3] = 0u;             // wTotalLength later
-        desc_[4] = base_[count_];                  // bNumInterfaces
-        desc_[5] = 1u;                             // bConfigurationValue
+        desc_[2] = 0u; desc_[3] = 0u;
+        desc_[4] = base_[count_];
+        desc_[5] = 1u;
         desc_[6] = 0u;
         desc_[7] = 0x80u;
         desc_[8] = 50u;
@@ -148,7 +137,6 @@ private:
                     desc_[out + 2u] = static_cast<uint8_t>(base_[i] + d[pos + 2u]);
                 } else if (type == 5u && blen >= 7u) {
                     const uint8_t ep = d[pos + 2u];
-                    // Адрес 0 зарезервирован; проверяем только реальные EP.
                     if (ep != 0u && endpoints[ep]) return Status::NotSupported;
                     endpoints[ep] = true;
                     if (out + blen > sizeof(desc_)) return Status::NoMemory;
@@ -175,6 +163,6 @@ private:
     Size len_ = 0u;
     bool valid_ = false;
     bool configured_ = false;
-};
+    };
 
 } // namespace embed::usb

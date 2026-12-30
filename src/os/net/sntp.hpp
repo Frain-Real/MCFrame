@@ -1,4 +1,3 @@
-// os/net/sntp.hpp
 #pragma once
 #include "socket.hpp"
 
@@ -21,8 +20,7 @@ struct TimeWindow {
 Status query(Factory& factory, const char* server,
              uint32_t timeout_ms, Result& out) noexcept;
 
-/// query() + OsTimer::SyncTime + сохранение в RTC (если backend привязан).
-/// Время вне window отклоняется до изменения часов и RTC.
+/// query() + SyncTime + сохранение в RTC; время вне window отклоняется до изменения часов.
 Status sync(Factory& factory, const char* server,
             uint32_t timeout_ms, Result& out,
             const TimeWindow& window = TimeWindow{}) noexcept;

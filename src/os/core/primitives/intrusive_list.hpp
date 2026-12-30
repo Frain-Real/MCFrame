@@ -1,16 +1,11 @@
-// intrusive_list.hpp
 #pragma once
 #include <cstdint>
 #include <cstddef>
 
 namespace embed {
 
-    /// Узел двусвязного интрузивного списка.
-    ///
-    /// ВАЖНО: принадлежность списку хранится ЯВНО (owner_), а не выводится
-    /// из next_ != nullptr: прежний in_list() возвращал false для последнего
-    /// элемента (у него next_ == nullptr), поэтому проверки «уже в списке»
-    /// и «двойное удаление» не работали.
+    /// Узел двусвязного списка. Принадлежность хранится ЯВНО (owner_), а не
+    /// выводится из next_ != nullptr: иначе in_list() ложно для последнего элемента.
     template <typename T>
     class list_node {
         template <typename U, bool Embedded> friend class intrusive_list;
@@ -26,16 +21,9 @@ namespace embed {
         bool in_list() const noexcept { return owner_ != nullptr; }
     };
 
-    /// Преобразование элемент <-> узел.
-    ///
-    /// Embedded == true  — T наследует list_node<T> ПЕРВЫМ базовым классом,
-    ///                     static_cast между указателями бесплатен.
-    /// Embedded == false — узел лежит по смещению 0 внутри T (первый член),
-    ///                     преобразование также бесплатно.
-    ///
-    /// Выбор делается ПАРАМЕТРОМ ШАБЛОНА, а не `if constexpr` по указателю
-    /// на функцию: такой указатель не является константным выражением,
-    /// поэтому обе ветки всё равно разбираются компилятором.
+    /// Преобразование элемент <-> узел: Embedded — T наследует list_node<T> первым
+    /// базовым классом, иначе узел лежит по смещению 0 внутри T. Выбор — параметром
+    /// шаблона, а не `if constexpr` (указатель на функцию не константное выражение).
     template <typename T, bool Embedded>
     struct node_accessor {
         static list_node<T>* node(T* t) noexcept {
@@ -56,16 +44,9 @@ namespace embed {
         }
     };
 
-    /// Двусвязный интрузивный список.
-    ///
-    /// ИНВАРИАНТ: один узел находится не более чем в одном списке. Именно
-    /// поэтому у задачи ОТДЕЛЬНЫЕ узлы для реестра задач и для очередей
-    /// планировщика: прежняя версия имела один узел на объект, и вторая
-    /// вставка молча отклонялась — add_task() не работал вовсе.
-    ///
-    /// Инварианты списка:
-    ///  * remove() для элемента из чужого списка — no-op (возвращает false);
-    ///  * повторная вставка того же узла игнорируется.
+    /// Двусвязный интрузивный список. Инвариант: один узел не более чем в одном
+    /// списке (у задачи отдельные узлы для реестра и очередей планировщика).
+    /// remove() для чужого списка — no-op (false); повторная вставка игнорируется.
     template <typename T, bool Embedded = true>
     class intrusive_list {
         using acc = node_accessor<T, Embedded>;
@@ -89,11 +70,9 @@ namespace embed {
         intrusive_list(const intrusive_list&)            = delete;
         intrusive_list& operator=(const intrusive_list&) = delete;
 
-        // ── Состояние ──
         bool     empty() const noexcept { return head_ == nullptr; }
         uint32_t size()  const noexcept { return count_; }
 
-        // ── Модификация ──
         bool push_front(T* item) noexcept {
             auto* n = node_of(item);
             if (n == nullptr || n->owner_ != nullptr) return false;
@@ -134,8 +113,7 @@ namespace embed {
             return item;
         }
 
-        /// false, если узел не принадлежит этому списку (прежде это
-        /// разрушало счётчик и указатели списка).
+        /// false, если узел не принадлежит этому списку.
         bool remove(T* item) noexcept {
             auto* n = node_of(item);
             if (n == nullptr || n->owner_ != this) return false;
@@ -170,13 +148,11 @@ namespace embed {
             count_ = 0;
         }
 
-        // ── Доступ ──
         T* front() noexcept { return item_of(head_); }
         const T* front() const noexcept { return const_cast<intrusive_list*>(this)->item_of(head_); }
         T* back()  noexcept { return item_of(tail_); }
         const T* back() const noexcept { return const_cast<intrusive_list*>(this)->item_of(tail_); }
 
-        // ── Итераторы ──
         class iterator {
             list_node<T>* cur_;
         public:
@@ -214,11 +190,8 @@ namespace embed {
         iterator end()   const noexcept { return iterator(nullptr); }
     };
 
-    /// Реестр объектов фиксированной ёмкости.
-    ///
-    /// Массив, а не интрузивный список: у задачи уже занят узел очередями
-    /// планировщика, и второй узел ради реестра избыточен. Ёмкость мала
-    /// (kMaxTasks = 32), поэтому линейный поиск дешевле и безопаснее.
+    /// Реестр объектов фиксированной ёмкости. Массив, а не интрузивный список: у
+    /// задачи уже занят узел очередями, а ёмкость мала (kMaxTasks = 32).
     template <typename T, uint32_t Capacity>
     class object_registry {
         T*       items_[Capacity]{};
@@ -264,8 +237,7 @@ namespace embed {
             count_ = 0;
         }
 
-        /// Обход с явным управлением индексом. При удалении текущего элемента
-        /// НЕ вызывайте advance() — следующий элемент встанет на его место.
+        /// При удалении текущего элемента НЕ вызывайте advance() — следующий встанет на его место.
         class iterator {
             const object_registry* reg_;
             uint32_t               idx_;

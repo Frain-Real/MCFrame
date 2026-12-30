@@ -1,16 +1,3 @@
-// os/net/tls.hpp
-// ---------------------------------------------------------------------------
-// TLS-слой: фабрика сокетов, которая оборачивает обычный TCP-сокет
-// TlsSession-ом. Криптография и X.509 не живут в ядре: провайдер
-// (mbedTLS/esp-tls/другой) реализует TlsSession, а MQTT/HTTP/SNTP продолжают
-// работать через обычный net::Socket.
-//
-// Контракт:
-//   * TlsFactoryT<Provider,N> — статический пул из N TLS-сессий;
-//   * resolve() делегируется base-фабрике (DNS остаётся прежним);
-//   * create(Tcp) сначала создаёт raw TCP, затем TlsSession::start();
-//   * send/recv идут через session, close закрывает и TLS, и raw.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "socket.hpp"
@@ -203,8 +190,7 @@ private:
     bool         connected_ = false;
 };
 
-/// Фабрика TLS-сокетов. base — DNS/raw TCP; provider — криптографический
-/// backend. Пул статический; одновременно живёт не больше N соединений.
+/// Фабрика TLS-сокетов: base — DNS/raw TCP, provider — крипто-backend, пул на N сессий.
 template <Size N = 2u>
 class TlsFactoryT final : public Factory {
     static_assert(N >= 1u, "TLS: нужен хотя бы один слот");

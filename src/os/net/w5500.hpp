@@ -1,14 +1,3 @@
-// os/net/w5500.hpp
-// ---------------------------------------------------------------------------
-// W5500 (SPI Ethernet, hardware TCP/IP) — net::Factory для STM32.
-//
-// W5500 держит TCP/UDP-сокеты в железе, поэтому MQTT/HTTP/SNTP из os/net
-// работают без lwIP и без RNDIS. Драйвер не знает STM32: он получает
-// hal::SpiDevice и (опционально) пин сброса.
-//
-// Ограничение: у W5500 нет DNS. resolve() принимает IPv4-литерал; имя нужно
-// разрешить снаружи и передать адрес.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "socket.hpp"
@@ -71,19 +60,21 @@ public:
         if (st != Status::Ok) return st;
         if (version != 0x04u) return Status::HardwareError;
 
-        st = write(kCom, 0x0009u, cfg_.mac, 6u);    // SHAR
+        // SHAR, SIPR, GAR, SUBR — MAC, IP, шлюз, маска.
+        st = write(kCom, 0x0009u, cfg_.mac, 6u);
         if (st != Status::Ok) return st;
-        st = write(kCom, 0x000Fu, cfg_.ip, 4u);     // SIPR
+        st = write(kCom, 0x000Fu, cfg_.ip, 4u);
         if (st != Status::Ok) return st;
-        st = write(kCom, 0x0001u, cfg_.gw, 4u);     // GAR
+        st = write(kCom, 0x0001u, cfg_.gw, 4u);
         if (st != Status::Ok) return st;
-        st = write(kCom, 0x0005u, cfg_.mask, 4u);   // SUBR
+        st = write(kCom, 0x0005u, cfg_.mask, 4u);
         if (st != Status::Ok) return st;
 
+        // TX/RX по 2 КБ на сокет, затем CLOSE.
         for (uint8_t s = 0u; s < 8u; ++s) {
-            (void)write8(kSock(s), 0x001Fu, 2u);    // TX 2K
-            (void)write8(kSock(s), 0x001Eu, 2u);    // RX 2K
-            (void)write8(kSock(s), 0x0001u, 0x10u); // CLOSE
+            (void)write8(kSock(s), 0x001Fu, 2u);
+            (void)write8(kSock(s), 0x001Eu, 2u);
+            (void)write8(kSock(s), 0x0001u, 0x10u);
         }
         inited_ = true;
         return Status::Ok;
@@ -265,9 +256,8 @@ public:
         const Status st = core_->read8(W5500Core::kSock(idx_), 0x0003u, sr);
         if (st != Status::Ok) return fail(st);
         if (sr != 0x17u) return Status::Busy;      // ESTABLISHED
-        // W5500 не имеет отдельного LISTEN-сокета: этот же аппаратный сокет
-        // становится принятым соединением. TcpServer после close() заново
-        // вызывает listen(); см. shell/net_shell.hpp.
+        // W5500 без отдельного LISTEN-сокета: тот же сокет становится принятым;
+        // TcpServer после close() зовёт listen() заново.
         out = this;
         return Status::Ok;
     }
@@ -318,7 +308,7 @@ public:
             if (st != Status::Ok) { sent = off; return fail(st); }
             st = command(0x20u);                    // SEND
             if (st != Status::Ok) { sent = off; return fail(st); }
-            off += n;                               // байты приняты W5500
+            off += n;
             st = wait_send_ok(1000u);
             if (st != Status::Ok) { sent = off; return fail(st); }
         }
@@ -459,9 +449,7 @@ private:
 };
 
 
-// ─────────────────────────── DHCP / DNS ─────────────────────────────────────
-// Кодеки/клиенты вынесены в os/net/{dhcp,dns}.hpp; здесь только адаптеры
-// к выделенным аппаратным сокетам W5500 (7 — DHCP, 6 — DNS).
+// Адаптеры DHCP/DNS к выделенным сокетам W5500 (7 — DHCP, 6 — DNS).
 
 class W5500DhcpClient {
 public:
@@ -609,8 +597,7 @@ public:
     const DhcpLease& lease() const noexcept { return dhcp_.lease(); }
     bool dhcp_valid() const noexcept { return dhcp_.valid(); }
 
-    /// Периодический вызов из приложения: T1 renewal и expiry.
-    /// Возврат Timeout — lease истёк, сеть нужно поднимать заново.
+    /// Периодически: T1 renewal и expiry; Timeout — lease истёк, сеть поднимать заново.
     Status dhcp_poll(uint32_t timeout_ms = 5000u) noexcept {
         if (!cfg_.use_dhcp || !dhcp_.valid()) return Status::Ok;
         if (!config::OsTimer::TimeAvailable()) return Status::Ok;

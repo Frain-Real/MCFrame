@@ -1,10 +1,3 @@
-// os/net/mqtt.hpp
-// ---------------------------------------------------------------------------
-// MQTT 3.1.1 client: QoS 0/1/2, keepalive, LWT, reconnect, subscribe.
-//
-// Клиент синхронный: приложение вызывает connect/publish/poll из своей
-// задачи. Все буферы статические, размер задаётся шаблоном Capacity.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "socket.hpp"
@@ -226,8 +219,7 @@ public:
         return wait_id(9u, id, timeout_ms);
     }
 
-    /// Принять один пакет, обслужить keepalive/reconnect. Возврат Timeout —
-    /// данных не было; это нормальный результат периодического вызова.
+    /// Принять один пакет, обслужить keepalive/reconnect; Timeout — данных не было.
     Status poll(uint32_t timeout_ms = 1000u) noexcept {
         if (!connected_) {
             if (!cfg_.auto_reconnect || !timer_available()) return Status::Unavailable;
@@ -255,8 +247,7 @@ public:
                 }
                 return Status::Timeout;
             }
-            // Тело слишком большого пакета уже вычитано из потока — граница
-            // следующего пакета сохранена, соединение можно не рвать.
+            // Тело большого пакета вычитано из потока — границу следующего сохранили.
             if (st == Status::NoMemory) return st;
             close();
             schedule_reconnect();
@@ -427,9 +418,8 @@ private:
             if (i == 3u) return Status::Corruption;
         }
         if (rem > Capacity) {
-            // Пакет не помещается в rx_: вычитываем тело целиком, чтобы
-            // граница следующего пакета осталась на месте. Сам пакет
-            // отбрасывается, вызывающий получает NoMemory.
+            // Пакет не влезает в rx_: тело вычитываем целиком, чтобы не сбить
+            // границу следующего; пакет отбрасывается, вызывающий получает NoMemory.
             rx_type_ = 0u;
             rx_len_ = 0u;
             const Status ds = discard_bytes(rem, timeout_ms);
@@ -437,8 +427,7 @@ private:
                 last_rx_ms_ = now_ms();
                 return Status::NoMemory;
             }
-            // Тело дочитать не удалось — поток разсинхронизирован; закрываем
-            // соединение, чтобы остаток не был принят за пакеты.
+            // Тело дочитать не удалось — поток разсинхронизирован, закрываем соединение.
             close();
             schedule_reconnect();
             return ds;
@@ -522,9 +511,7 @@ private:
         }
 
         if (qos == 2u) {
-            // В полёте только один входящий QoS2: повтор того же id
-            // подтверждаем ещё раз, другой id явно отвергаем, не затирая
-            // сохранённый пакет.
+            // В полёте один входящий QoS2: повтор id подтверждаем, чужой id отвергаем.
             if (pending_qos2_) {
                 if (id != qos2_id_) return Status::Busy;
                 uint8_t rec[4] = {0x50u, 0x02u,
@@ -547,8 +534,7 @@ private:
             return send_all(rec, sizeof(rec));
         }
 
-        // QoS0/1 доставляется сразу; тема в отдельном буфере, чтобы не
-        // затереть сохранённый входящий QoS2.
+        // QoS0/1 доставляется сразу; тема в отдельном буфере, чтобы не затереть QoS2.
         char topic[sizeof(qos2_topic_)]{};
         if (tlen >= sizeof(topic)) return Status::NoMemory;
         for (Size i = 0u; i < tlen; ++i) topic[i] = static_cast<char>(rx_[2u + i]);

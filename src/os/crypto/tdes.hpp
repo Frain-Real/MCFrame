@@ -9,8 +9,7 @@
 namespace embed {
 namespace crypto {
 
-/// Одиночный DES (FIPS 46-3) для legacy-протоколов. Для новых задач нельзя:
-/// 56-битный ключ перебирается за сутки на бытовой видеокарте.
+/// Одиночный DES (FIPS 46-3) для legacy: 56-битный ключ перебирается за сутки на бытовой видеокарте.
 class Des {
 public:
     static constexpr Size BlockSize = 8u;
@@ -24,13 +23,10 @@ public:
 
     bool valid() const noexcept { return valid_; }
 
-    /// Зашифровать один блок (8 байт) на месте.
     void encrypt_block(uint8_t block[BlockSize]) const noexcept;
 
-    /// Расшифровать один блок (8 байт) на месте.
     void decrypt_block(uint8_t block[BlockSize]) const noexcept;
 
-    /// Затереть раундовые ключи.
     void clear() noexcept;
 
 private:
@@ -38,8 +34,7 @@ private:
     bool     valid_;
 };
 
-/// Triple-DES (EDE: шифр — расшифрование — шифр), блок 8 байт.
-/// Ключ — 24 байта (16: K3 = K1; 8: сводится к одиночному DES).
+/// Triple-DES (EDE), блок 8 байт; ключ 24 байта (16: K3 = K1; 8: сводится к DES).
 class Tdes {
 public:
     static constexpr Size BlockSize = 8u;
@@ -55,11 +50,9 @@ public:
          const uint8_t key2[KeyBytes],
          const uint8_t key3[KeyBytes]) noexcept;
 
-    /// Двухключевой 3DES: K3 = K1.
     Tdes(const uint8_t key1[KeyBytes],
          const uint8_t key2[KeyBytes]) noexcept;
 
-    /// Один ключ: EDE с одинаковыми ключами сводится к одиночному DES.
     explicit Tdes(const uint8_t key[KeyBytes]) noexcept;
 
     ~Tdes() noexcept { clear(); }
@@ -74,8 +67,7 @@ public:
         return pkcs7_padded_size(data_len, BlockSize);
     }
 
-    /// ivOrNonce — IV для CBC или счётчик для CTR (8 байт), для ECB игнорируется.
-    /// Status::InvalidArg — неверные указатели/IV/ключ, NoMemory — мало output.
+    /// ivOrNonce — IV для CBC или счётчик для CTR (8 байт), для ECB игнорируется; InvalidArg/NoMemory — ошибки.
     Status encrypt(const uint8_t* input, Size input_len,
                    uint8_t* output, Size output_cap,
                    Size* output_len,
@@ -87,7 +79,6 @@ public:
                    Size* output_len,
                    Mode mode, const uint8_t* ivOrNonce = nullptr) const noexcept;
 
-    /// «Сырой» TDES-EDE без режима и padding'а (один блок 8 байт, на месте).
     void encrypt_block(uint8_t block[BlockSize]) const noexcept;
     void decrypt_block(uint8_t block[BlockSize]) const noexcept;
 
@@ -100,5 +91,5 @@ private:
     bool valid_;
 };
 
-} // namespace crypto
-} // namespace embed
+}
+}

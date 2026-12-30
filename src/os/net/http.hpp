@@ -1,10 +1,3 @@
-// os/net/http.hpp
-// ---------------------------------------------------------------------------
-// Минимальный HTTP/1.1 client: GET/POST, Content-Length и chunked body.
-//
-// HTTPS намеренно не притворяется поддержанным: TLS — отдельный слой, и
-// молчаливое понижение до plaintext было бы хуже явного NotSupported.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "socket.hpp"
@@ -45,8 +38,7 @@ class Client {
 public:
     Client() noexcept = default;
 
-    /// Разрешить https:// через TLS-фабрику. По умолчанию HTTPS отклоняется,
-    /// чтобы plaintext-фабрика не отправила запрос в открытом виде на 443.
+    /// HTTPS включать явно: по умолчанию отклоняется, чтобы не отправить запрос открыто на 443.
     void enable_tls(bool on = true) noexcept { tls_enabled_ = on; }
 
     Status request(Factory& factory, const Request& req, Response& resp,
@@ -71,7 +63,6 @@ public:
         if (st != Status::Ok) { s->close(); return st; }
         sock_ = s;
 
-        // Заголовки запроса.
         st = send_str(req.method);
         if (st == Status::Ok) st = send_str(" ");
         if (st == Status::Ok) st = send_str(url.path);
@@ -204,7 +195,6 @@ private:
         char line[192]{};
         Status st = read_line(line, sizeof(line), timeout_ms);
         if (st != Status::Ok) return st;
-        // "HTTP/1.1 200 OK"
         if (!starts_with(line, "HTTP/")) return Status::Corruption;
         const char* p = line;
         while (*p != '\0' && *p != ' ') ++p;
@@ -274,11 +264,11 @@ private:
             }
             if (!any) return Status::Corruption;
             while (*p == ' ' || *p == '\t') ++p;
-            if (*p != '\0' && *p != ';') return Status::Corruption;  // chunk-ext игнорируем
-            if (n == 0u) return Status::Ok;   // trailer игнорируем
+            if (*p != '\0' && *p != ';') return Status::Corruption;
+            if (n == 0u) return Status::Ok;
             st = read_exact_body(n, sink, ctx, timeout_ms);
             if (st != Status::Ok) return st;
-            (void)read_line(line, sizeof(line), timeout_ms);  // CRLF после chunk
+            (void)read_line(line, sizeof(line), timeout_ms);
         }
     }
 
@@ -287,8 +277,7 @@ private:
         for (;;) {
             Size got = 0u;
             const Status st = recv_some(buf, sizeof(buf), got, timeout_ms);
-            // Конец тела по закрытию соединения: Unavailable и Ok с got==0 —
-            // штатный EOF. Timeout — неполное тело, независимо от sink.
+            // Unavailable и Ok с got==0 — штатный EOF; Timeout — неполное тело.
             if (st == Status::Unavailable) return Status::Ok;
             if (st != Status::Ok) return st;
             if (got == 0u) return Status::Ok;

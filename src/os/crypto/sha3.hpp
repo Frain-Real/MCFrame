@@ -10,11 +10,10 @@ namespace embed {
 namespace crypto {
 namespace detail {
 
-/// Перестановка Keccak-f[1600] и состояние губки.
 class KeccakState {
 public:
-    static constexpr Size StateBytes = 200u;   // 1600 бит
-    static constexpr Size MaxRate    = 168u;   // SHAKE128: (1600 - 256) / 8
+    static constexpr Size StateBytes = 200u;
+    static constexpr Size MaxRate    = 168u;
 
 protected:
     /// rate_bytes — скорость в байтах; suffix: 0x06 для SHA-3, 0x1F для SHAKE.
@@ -36,7 +35,6 @@ protected:
         if (data == nullptr || len == 0u) {
             return;
         }
-        // После начала выдачи впитывать нельзя.
         if (squeezing_) {
             return;
         }
@@ -57,7 +55,6 @@ protected:
         }
     }
 
-    /// pad10*1 и впитывание последнего блока.
     void keccak_pad() noexcept {
         block_[block_fill_] = suffix_;
         for (Size i = block_fill_ + 1u; i < rate_; ++i) {
@@ -71,7 +68,6 @@ protected:
         squeezing_   = true;
     }
 
-    /// Выдать len байт (можно вызывать несколько раз подряд).
     void keccak_squeeze(uint8_t* out, Size len) noexcept {
         if (out == nullptr || len == 0u) {
             return;
@@ -100,9 +96,9 @@ protected:
     bool finished() const noexcept { return squeezing_; }
 
 private:
-    uint64_t state_[25];            // дорожки: state_[x + 5y]
+    uint64_t state_[25];
     uint8_t  block_[StateBytes];
-    Size     rate_;                 // байт на блок
+    Size     rate_;
     Size     block_fill_;
     Size     squeeze_pos_;
     uint8_t  suffix_;
@@ -112,7 +108,6 @@ private:
         return (n == 0u) ? x : ((x << n) | (x >> (64u - n)));
     }
 
-    /// XOR блока в состояние + перестановка.
     void absorb_block() noexcept {
         const Size lanes = rate_ / 8u;
         for (Size i = 0; i < lanes; ++i) {
@@ -132,7 +127,6 @@ private:
             0x000000000000800aull, 0x800000008000000aull, 0x8000000080008081ull,
             0x8000000000008080ull, 0x0000000080000001ull, 0x8000000080008008ull
         };
-        // Порядок обхода дорожек в шаге Rho-Pi и величины сдвигов.
         static const uint32_t pi_lane[24] = {
             10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4,
             15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1
@@ -156,8 +150,6 @@ private:
                 }
             }
 
-            // Rho + Pi: дорожка (0,0) остаётся на месте, остальные 24
-            // обходятся циклом — ни один элемент не пропускается.
             uint64_t carried = state_[1];
             for (int i = 0; i < 24; ++i) {
                 const uint32_t lane = pi_lane[i];
@@ -182,7 +174,6 @@ private:
 
 } // namespace detail
 
-/// SHA-3 с фиксированной длиной дайджеста; DigestBits = 224/256/384/512.
 template <unsigned DigestBits>
 class Sha3 : public detail::KeccakState {
     static_assert(DigestBits == 224u || DigestBits == 256u ||
@@ -191,7 +182,6 @@ class Sha3 : public detail::KeccakState {
 
 public:
     static constexpr Size DigestSize = DigestBits / 8u;
-    /// rate = 1600 - capacity, capacity = 2 * DigestBits.
     static constexpr Size RateBytes = (1600u - 2u * DigestBits) / 8u;
 
     Sha3() noexcept { reset(); }
@@ -200,8 +190,7 @@ public:
 
     void update(const void* data, Size len) noexcept { keccak_absorb(data, len); }
 
-    /// Записать DigestSize байт и сбросить; повторный finalize без update()
-    /// даёт дайджест пустого сообщения (как у Sha2).
+    /// Записать DigestSize байт и сбросить; повторный finalize без update() даёт дайджест пустого сообщения.
     void finalize(uint8_t* digest) noexcept {
         if (digest == nullptr) {
             return;
@@ -233,7 +222,6 @@ public:
 
     void update(const void* data, Size len) noexcept { keccak_absorb(data, len); }
 
-    /// Выдать очередные len байт (при первом вызове губка дополняется).
     void squeeze(uint8_t* out, Size len) noexcept {
         if (out == nullptr || len == 0u) {
             return;
@@ -260,5 +248,5 @@ using Sha3_512 = Sha3<512u>;
 using Shake128 = Shake<128u>;
 using Shake256 = Shake<256u>;
 
-} // namespace crypto
-} // namespace embed
+}
+}

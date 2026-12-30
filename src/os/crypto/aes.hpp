@@ -1,4 +1,3 @@
-// AES-128/192/256 в режимах ECB, CBC, CTR (FIPS 197 + NIST SP 800-38A).
 #pragma once
 
 #include "crypto_utils.hpp"
@@ -28,8 +27,8 @@ struct AesTraits;
 
 template <>
 struct AesTraits<AesKeySize::Aes128> {
-    static constexpr uint8_t Nk = 4u;    // 32-битных слов в ключе
-    static constexpr uint8_t Nr = 10u;   // раундов
+    static constexpr uint8_t Nk = 4u;
+    static constexpr uint8_t Nr = 10u;
     static constexpr Size KeyBytes = 16u;
     static constexpr Size ExpandedKeyBytes = 176u;
 };
@@ -50,8 +49,7 @@ struct AesTraits<AesKeySize::Aes256> {
     static constexpr Size ExpandedKeyBytes = 240u;
 };
 
-/// Обратная таблица существует только при разрешённом расшифровании —
-/// иначе её 256 байт не попадут в прошивку.
+/// Обратная таблица только при EnableDecrypt: иначе её 256 байт не попадут в прошивку.
 template <bool EnableDecrypt>
 struct AesTables {
     static constexpr uint8_t sbox[256] = {
@@ -96,9 +94,8 @@ struct AesTables<true> : AesTables<false> {
     };
 };
 
-} // namespace detail
+}
 
-/// Обратные преобразования; при EnableDecrypt == false — пустые, без таблицы.
 template <bool EnableDecrypt>
 struct AesInverse {
     static void sub_bytes(uint8_t* state) noexcept { (void)state; }
@@ -148,9 +145,8 @@ private:
     }
 };
 
-/// Программный AES. EnableDecrypt — для ECB/CBC (CTR расшифровывается всегда);
-/// EnablePadding — PKCS#7 только для ECB/CBC, с CTR несовместим.
-/// Работа «на месте» (output == input) разрешена, ёмкость выхода проверяется.
+/// EnableDecrypt — для ECB/CBC (CTR расшифровывается всегда); EnablePadding — PKCS#7 для ECB/CBC, с CTR несовместим.
+/// Работа «на месте» разрешена, ёмкость выхода проверяется.
 template <AesKeySize KeySize, AesMode Mode,
           bool EnableDecrypt = false, bool EnablePadding = false>
 class Aes {
@@ -184,10 +180,8 @@ public:
     Aes(const Aes&)            = delete;
     Aes& operator=(const Aes&) = delete;
 
-    /// Ключ был принят и раундовые ключи построены.
     bool valid() const noexcept { return valid_; }
 
-    /// Заменить IV/начальный счётчик.
     Status set_iv(const uint8_t* iv) noexcept {
         if (iv == nullptr) {
             return Status::InvalidArg;
@@ -196,7 +190,6 @@ public:
         return Status::Ok;
     }
 
-    /// Размер шифротекста для data_len байт открытого текста.
     static constexpr Size encrypted_size(Size data_len) noexcept {
         if constexpr (Mode == AesMode::Ctr) {
             return data_len;
@@ -207,13 +200,12 @@ public:
         }
     }
 
-    /// Ёмкость буфера для расшифрования: длина не увеличивается никогда.
+    /// Ёмкость буфера для расшифрования: длина не увеличивается.
     static constexpr Size decrypted_capacity(Size cipher_len) noexcept {
         return cipher_len;
     }
 
-    /// Status::InvalidArg — нулевые указатели, неверная длина или ключ;
-    /// Status::NoMemory — output_cap меньше требуемого.
+    /// InvalidArg — нулевые указатели/длина/ключ; NoMemory — output_cap меньше требуемого.
     Status encrypt(const uint8_t* input, Size input_len,
                    uint8_t* output, Size output_cap,
                    Size* output_len) const noexcept {
@@ -263,7 +255,6 @@ public:
         return Status::Ok;
     }
 
-    /// Статусы — как у encrypt().
     Status decrypt(const uint8_t* input, Size input_len,
                    uint8_t* output, Size output_cap,
                    Size* output_len) const noexcept {
@@ -287,7 +278,6 @@ public:
             }
 
             if constexpr (Mode == AesMode::Ctr) {
-                // CTR — то же XOR с гаммой; длина НЕ обязана быть кратной блоку.
                 ctr_xor(input, output, input_len);
                 *output_len = input_len;
                 return Status::Ok;
@@ -317,7 +307,7 @@ public:
         }
     }
 
-    /// Затереть раундовые ключи и IV (вызывается деструктором).
+    /// Затереть раундовые ключи и IV.
     void clear() noexcept {
         wipe(expanded_key_, sizeof(expanded_key_));
         wipe(iv_, sizeof(iv_));
@@ -358,7 +348,7 @@ private:
                 rot_word(temp);
                 sub_word(temp);
                 temp[0] ^= rcon_[j / Nk];
-            } else if (Nk > 6 && (j % Nk) == 4) {   // AES-256
+            } else if (Nk > 6 && (j % Nk) == 4) {
                 sub_word(temp);
             }
 
@@ -414,12 +404,11 @@ private:
         }
     }
 
-    /// Обратные подстановки (пусты, если расшифрование выключено шаблоном).
     static void inv_sub_bytes(uint8_t* state) noexcept {
         AesInverse<EnableDecrypt>::sub_bytes(state);
     }
 
-    /// Состояние хранится построчно-постолбцово: state[столбец * 4 + строка].
+    /// Состояние: state[столбец * 4 + строка].
     static void shift_rows(uint8_t* state) noexcept {
         uint8_t t[16];
         t[0]  = state[0];  t[4]  = state[4];
@@ -471,7 +460,6 @@ private:
         }
     }
 
-    /// Обратное смешивание столбцов (пусто, если расшифрование выключено).
     static void inv_mix_columns(uint8_t* state) noexcept {
         AesInverse<EnableDecrypt>::mix_columns(state);
     }
@@ -545,7 +533,7 @@ private:
         wipe(saved, sizeof(saved));
     }
 
-    /// CTR: счётчик — 128-битный, инкремент big-endian (NIST SP 800-38A).
+    /// CTR: 128-битный счётчик, инкремент big-endian (NIST SP 800-38A).
     void ctr_xor(const uint8_t* in, uint8_t* out, Size len) const noexcept {
         uint8_t counter[16];
         uint8_t gamma[16];
@@ -576,8 +564,7 @@ private:
     }
 };
 
-/// Готовые конфигурации (инстанцируются в aes.cpp).
-/// ECB без padding требует данных, кратных 16 байтам.
+/// Готовые конфигурации (aes.cpp); ECB без padding требует кратности 16.
 using Aes128Ecb      = Aes<AesKeySize::Aes128, AesMode::Ecb, true>;
 using Aes128Cbc      = Aes<AesKeySize::Aes128, AesMode::Cbc, true>;
 using Aes128CbcPkcs7 = Aes<AesKeySize::Aes128, AesMode::Cbc, true, true>;
@@ -590,5 +577,5 @@ using Aes256Cbc      = Aes<AesKeySize::Aes256, AesMode::Cbc, true>;
 using Aes256CbcPkcs7 = Aes<AesKeySize::Aes256, AesMode::Cbc, true, true>;
 using Aes256Ctr      = Aes<AesKeySize::Aes256, AesMode::Ctr>;
 
-} // namespace crypto
-} // namespace embed
+}
+}

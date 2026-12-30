@@ -1,11 +1,3 @@
-// os/usb/rndis.hpp
-// ---------------------------------------------------------------------------
-// RNDIS device (Remote NDIS) — USB Ethernet для Windows/Linux.
-//
-// Класс отдаёт и принимает Ethernet frames через bulk endpoints. Сам по себе
-// RNDIS не является TCP/IP-стеком: для MQTT/HTTP поверх него нужен lwIP или
-// другой IP-стек. Хук FrameSink/ответы control — ниже.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "usb.hpp"
@@ -110,7 +102,6 @@ public:
         return Status::Ok;
     }
 
-    /// Отправить накопленные кадры через bulk IN. Возвращает число кадров.
     Size flush(Hal& hal) noexcept {
         Size done = 0u;
         while (tx_count_ != 0u) {
@@ -172,17 +163,17 @@ private:
             case 0x00000002u: {                     // INITIALIZE_MSG
                 if (msg_len < 24u) return Status::Corruption;
                 const uint32_t req_id = rd32(data + 8u);
-                put32(response_, 0x80000002u);      // INITIALIZE_CMPLT
+                put32(response_, 0x80000002u);
                 put32(response_ + 4u, 52u);
                 put32(response_ + 8u, req_id);
-                put32(response_ + 12u, 0u);         // success
-                put32(response_ + 16u, 1u);         // major
-                put32(response_ + 20u, 0u);         // minor
-                put32(response_ + 24u, 0u);         // device flags
-                put32(response_ + 28u, 0u);         // medium
+                put32(response_ + 12u, 0u);
+                put32(response_ + 16u, 1u);
+                put32(response_ + 20u, 0u);
+                put32(response_ + 24u, 0u);
+                put32(response_ + 28u, 0u);
                 put32(response_ + 32u, cfg_.mtu);
-                put32(response_ + 36u, 1u);         // max packets
-                put32(response_ + 40u, 1u);         // max transfer
+                put32(response_ + 36u, 1u);
+                put32(response_ + 40u, 1u);
                 put32(response_ + 44u, 0u);
                 put32(response_ + 48u, 0u);
                 response_len_ = 52u;
@@ -195,10 +186,10 @@ private:
                 uint8_t value[16]{};
                 uint32_t vlen = 0u;
                 query_oid(oid, value, vlen);
-                put32(response_, 0x80000004u);      // QUERY_CMPLT
+                put32(response_, 0x80000004u);
                 put32(response_ + 4u, 16u + vlen);
                 put32(response_ + 8u, req_id);
-                put32(response_ + 12u, 0u);         // success
+                put32(response_ + 12u, 0u);
                 put32(response_ + 16u, vlen);
                 for (uint32_t i = 0u; i < vlen; ++i) response_[20u + i] = value[i];
                 response_len_ = 16u + vlen;
@@ -210,10 +201,10 @@ private:
                 const uint32_t oid = rd32(data + 12u);
                 const uint32_t vlen = rd32(data + 16u);
                 if (20u + vlen > msg_len) return Status::Corruption;
-                if (oid == 0x0001010Eu && vlen >= 4u) {   // packet filter
+                if (oid == 0x0001010Eu && vlen >= 4u) {
                     filter_ = static_cast<uint8_t>(rd32(data + 20u) & 0xFFu);
                 }
-                put32(response_, 0x80000005u);      // SET_CMPLT
+                put32(response_, 0x80000005u);
                 put32(response_ + 4u, 16u);
                 put32(response_ + 8u, req_id);
                 put32(response_ + 12u, 0u);
@@ -224,7 +215,7 @@ private:
                 if (msg_len < 12u) return Status::Corruption;
                 const uint32_t req_id = rd32(data + 8u);
                 reset_state();
-                put32(response_, 0x80000006u);      // RESET_CMPLT
+                put32(response_, 0x80000006u);
                 put32(response_ + 4u, 16u);
                 put32(response_ + 8u, req_id);
                 put32(response_ + 12u, 0u);
@@ -248,18 +239,18 @@ private:
 
     void query_oid(uint32_t oid, uint8_t* out, uint32_t& len) const noexcept {
         switch (oid) {
-            case 0x00010101u:                       // SUPPORTED_LIST
+            case 0x00010101u:
                 put32(out, 0x00010106u); put32(out + 4u, 0x00010114u);
                 put32(out + 8u, 0x01010102u); len = 12u; break;
-            case 0x00010102u: put32(out, 0u); len = 4u; break;       // HW status
-            case 0x00010103u:                       // MEDIA_SUPPORTED
-            case 0x00010104u: put32(out, 0u); len = 4u; break;       // 802.3
+            case 0x00010102u: put32(out, 0u); len = 4u; break;
+            case 0x00010103u:
+            case 0x00010104u: put32(out, 0u); len = 4u; break;
             case 0x00010106u: put32(out, cfg_.mtu); len = 4u; break;
             case 0x00010107u: put32(out, 100000000u); len = 4u; break;
             case 0x00010114u: put32(out, link_up_ ? 0u : 1u); len = 4u; break;
             case 0x0001010Eu: put32(out, filter_); len = 4u; break;
-            case 0x01010101u:                       // permanent MAC
-            case 0x01010102u:                       // current MAC
+            case 0x01010101u:
+            case 0x01010102u:
                 for (uint8_t i = 0u; i < 6u; ++i) out[i] = cfg_.mac[i];
                 len = 6u; break;
             case 0x01010103u: put32(out, 1u); len = 4u; break;

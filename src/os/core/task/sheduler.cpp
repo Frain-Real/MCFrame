@@ -1,4 +1,3 @@
-// sheduler.cpp
 #include "sheduler.hpp"
 #include "../memory/memory_manager.hpp"
 #include "../../power/power.hpp"
@@ -10,18 +9,13 @@ namespace {
 inline const platform::Ops& P() noexcept { return platform::ops(); }
 } // namespace
 
-// ─────────────────────────── Жизненный цикл ─────────────────────────────────
-
 Status scheduler::init() noexcept {
     if (initialized_) return Status::AlreadyExists;
 
-    // Загружаем посмертную запись (если прошлый запуск упал). Печать — дело
-    // приложения: до старта UART/ITM лог может быть ещё не готов.
+    // Загружаем посмертную запись упавшего запуска (до старта UART/ITM).
 #if !defined(MCFRAME_FAULT_REPORT) || (MCFRAME_FAULT_REPORT)
     (void)fault::init();
 #endif
-    // Даже в «тихом» режиме отдельные Fault-исключения должны попадать в
-    // свои обработчики, а не только в HardFault.
     if (P().fault_enable) P().fault_enable();
 
     uint32_t cores = P().core_count ? P().core_count() : 1u;
@@ -46,8 +40,7 @@ Status scheduler::init() noexcept {
 }
 
 Status scheduler::create_idle_task() noexcept {
-    // idle обязателен: без него pick_next() вернёт nullptr, когда все
-    // задачи спят, и context_switch() уйдёт в platform_load_context(nullptr).
+    // idle обязателен: иначе pick_next() вернёт nullptr, когда все задачи спят.
     idle_tcb_.reset();
     const Status st = idle_tcb_.init(
         [](void*) noexcept {
@@ -55,14 +48,11 @@ Status scheduler::create_idle_task() noexcept {
             power::Supervisor& supervisor = power::Supervisor::instance();
             for (;;) {
                 g_memory_manager.update_all_high_water();
-                // Простой отдаётся супервизору энергосбережения, если он
-                // инициализирован: он решает, остановить ли ядро (Sleep) или
-                // погасить тактирование (DeepSleep). Без супервизора
-                // поведение прежнее — платформенный WFI.
+                // Простой отдаётся супервизору энергосбережения (Sleep/DeepSleep),
+                // без него — платформенный WFI.
                 if (supervisor.initialized()) supervisor.on_idle();
                 else if (P().idle)            P().idle();
-                // На хосте (mock) idle возвращается сразу — уступаем,
-                // чтобы не выедать CPU в тестах.
+                // На mock idle возвращается сразу — уступаем, чтобы не выедать CPU.
                 s.yield();
             }
         },
@@ -79,8 +69,6 @@ Status scheduler::create_idle_task() noexcept {
     return Status::Ok;
 }
 
-// ─────────────────────────── Работа с задачами ──────────────────────────────
-
 bool scheduler::add_task(TaskHandler t, uint32_t* stack, Size stack_words,
                          uint32_t core_id) noexcept {
     if (!t || !stack || stack_words == 0u) return false;
@@ -90,14 +78,9 @@ bool scheduler::add_task(TaskHandler t, uint32_t* stack, Size stack_words,
     if (t == &idle_tcb_)          return false;   // idle создаётся отдельно
     if (all_tasks_.contains(t))   return false;
 
-    // Инициализация стека: без неё sp_ == nullptr и первая же загрузка
-    // контекста уронит систему.
     if (g_memory_manager.task_stack_init(t, stack, stack_words) == nullptr) return false;
 
-    // Перевод idle -> ready. Именно этого вызова не было раньше, поэтому
-    // задачи никогда не попадали в ready-очередь.
-    // Идемпотентно: задача могла быть переведена в ready пользователем
-    // (t.start()) до регистрации — это допустимо.
+    // Идемпотентно: задача могла быть переведена в ready (t.start()) до регистрации.
     if (!t->is_ready() && !t->start()) return false;
 
     if (!all_tasks_.add(t)) return false;
@@ -119,11 +102,7 @@ Status scheduler::remove_task(TaskHandler t) noexcept {
 
     const uint32_t self_core = P().current_core();
 
-    // Снимаем со всех очередей. Если задача была ТЕКУЩЕЙ на этом ядре, одного
-    // обнуления current мало: задачу уже нет ни в ready, ни в sleep_list,
-    // поэтому вытеснить её некому — она продолжала бы исполняться до первого
-    // блокирующего вызова, а следующее переключение контекста заставало бы
-    // current == nullptr.
+    // ТЕКУЩУЮ задачу снимаем с current: вытеснить её больше некому — ниже yield().
     bool was_current = false;
     uint32_t remote_mask = 0u;
     for (uint32_t i = 0; i < core_count_; ++i) {
@@ -141,10 +120,8 @@ Status scheduler::remove_task(TaskHandler t) noexcept {
     if (t->wait_queue_ != nullptr) (void)t->wait_queue_->remove(t);
     t->clear_wake_pending();
 
-    // Освобождаем ресурсы мониторинга: раньше записи утекали (их всего 32).
-    // Пул стеков не трогаем: статический массив освобождать не нужно, а регион
-    // stack_alloc() ОСТАЁТСЯ на учёте — его возвращает вызывающий через
-    // stack_free(), и только с вершины пула (LIFO).
+    // Освобождаем ресурсы мониторинга. Пул стеков не трогаем: регион stack_alloc()
+    // возвращает вызывающий через stack_free() (LIFO).
     g_memory_manager.task_unregister(t);
     t->set_done();
 
@@ -152,24 +129,19 @@ Status scheduler::remove_task(TaskHandler t) noexcept {
 
     if (was_current || remote_mask != 0u) {
         unlock_early(lock);
-        // Будим чужие ядра ПОСЛЕ снятия задачи со всех очередей: обработчик
-        // IPI перепланирует и не должен застать полуудалённую задачу.
+        // IPI-перепланирование — ПОСЛЕ снятия задачи со всех очередей.
         for (uint32_t i = 0u; i < core_count_; ++i) {
             if ((remote_mask & (1u << i)) != 0u && P().send_ipi != nullptr) {
                 (void)P().send_ipi(i);
             }
         }
         if (was_current) {
-            // Уступаем ядро. Контекст удалённой задачи НЕ сохраняем: current
-            // уже обнулён, и context_switch() пропустит сохранение — задача
-            // не оживёт.
+            // Контекст удалённой задачи не сохраняем: current уже обнулён.
             yield();
         }
     }
     return Status::Ok;
 }
-
-// ─────────────────────────── Очереди готовых ────────────────────────────────
 
 bool scheduler::ready_push(core_state& core, TaskHandler t) noexcept {
     if (!t) return false;
@@ -187,7 +159,7 @@ void scheduler::ready_remove(core_state& core, TaskHandler t) noexcept {
     uint32_t prio = t->priority();
     if (prio >= kMaxPriority) prio = kMaxPriority - 1u;
 
-    if (core.ready[prio].remove(t)) {          // remove() проверяет владельца
+    if (core.ready[prio].remove(t)) {
         --core.ready_count;
         if (core.ready[prio].empty()) core.ready_mask &= ~(1u << prio);
     }
@@ -195,16 +167,12 @@ void scheduler::ready_remove(core_state& core, TaskHandler t) noexcept {
 
 TaskHandler scheduler::pick_next(core_state& core) const noexcept {
     if (core.ready_mask == 0u) return nullptr;
-    // O(1) вместо линейного скана 16 приоритетов.
     const uint32_t prio = static_cast<uint32_t>(__builtin_ctz(core.ready_mask));
     return core.ready[prio].front();
 }
 
 uint32_t scheduler::find_least_loaded_core() const noexcept {
-    // kMaxCores == 1 — самый частый случай для МКУ: ядро одно, искать нечего.
-    // Проверка обязана быть на этапе КОМПИЛЯЦИИ: иначе GCC видит цикл,
-    // который может обратиться к cores_[1] при объявленном размере 1,
-    // и справедливо выдаёт -Warray-bounds.
+    // if constexpr обязателен: иначе GCC видит цикл с cores_[1] при kMaxCores==1 (-Warray-bounds).
     if constexpr (kMaxCores == 1u) {
         return 0u;
     } else {
@@ -218,7 +186,6 @@ uint32_t scheduler::find_least_loaded_core() const noexcept {
     }
 }
 
-/// Единственная точка смены текущей задачи и запроса переключения.
 void scheduler::switch_to(core_state& core, TaskHandler next) noexcept {
     if (next == nullptr || next == core.current) return;
     ready_remove(core, next);
@@ -227,16 +194,12 @@ void scheduler::switch_to(core_state& core, TaskHandler next) noexcept {
     core.current = next;
 }
 
-/// Единственная точка ЗАПРОСА переключения: платформа выставляет PendSV
-/// (на mock — заглушка), а счётчик запросов остаётся честным для диагностики
-/// и тестов. Если платформа переключать контекст не умеет, запроса нет.
+/// Единственная точка ЗАПРОСА переключения: считает switch_requests_ для диагностики.
 void scheduler::request_context_switch() noexcept {
     if (!P().trigger_context_switch) return;
     ++switch_requests_;
     P().trigger_context_switch();
 }
-
-// ─────────────────────────── Lifecycle ──────────────────────────────────────
 
 Status scheduler::start() noexcept {
     if (!initialized_) return Status::Unavailable;
@@ -245,7 +208,6 @@ Status scheduler::start() noexcept {
     Lock lock;
     started_ = true;
 
-    // Первая задача на каждом ядре.
     for (uint32_t i = 0; i < core_count_; ++i) {
         switch_to(cores_[i], pick_next(cores_[i]));
     }
@@ -253,19 +215,13 @@ Status scheduler::start() noexcept {
     TaskHandler first = cores_[0].current;
     if (!first || first->load_sp() == nullptr) return Status::Fault;
 
-    // ПЕРВОЕ переключение делает сама платформа, а не обработчик PendSV, и это
-    // не оптимизация, а необходимость: уходящего контекста ещё нет — ядро
-    // работает в потоковом режиме на MSP, а PSP не инициализирован вовсе.
-    // Обработчик переключения начинается с сохранения R4-R11 на стек ТЕКУЩЕЙ
-    // задачи (по PSP), то есть записал бы регистры по мусорному адресу.
-    // platform::Ops::start_first_task() — единственное место, которое умеет
-    // «войти» в задачу без сохранения предыдущей.
+    // Первое переключение делает платформа: уходящего контекста нет, PSP не
+    // инициализирован. start_first_task() умеет войти в задачу без сохранения.
     if (P().start_first_task) {
         P().start_first_task(first->load_sp());
         return Status::Ok;
     }
 
-    // Платформа умеет только просить переключение — отдаём запуск обработчику.
     request_context_switch();
     return Status::Ok;
 }
@@ -273,8 +229,6 @@ Status scheduler::start() noexcept {
 void scheduler::yield() noexcept {
     request_context_switch();
 }
-
-// ─────────────────────────── API задачи ─────────────────────────────────────
 
 Status scheduler::sleep() noexcept {
     Lock lock;
@@ -290,8 +244,7 @@ Status scheduler::sleep() noexcept {
         return Status::Ok;
     }
 
-    // Задача блокируется БЕЗ таймаута: она не попадает ни в ready, ни в
-    // sleep_list, её разбудит только wakeup()/unblock_one().
+    // Блокировка БЕЗ таймаута: разбудит только wakeup()/unblock_one().
     cur->block_on(nullptr, 0u);
     unlock_early(lock);
     yield();
@@ -331,11 +284,10 @@ Status scheduler::block_on(void* obj, uint32_t ticks) noexcept {
     TaskHandler cur = cores_[core].current;
     if (!cur) { unlock_early(lock); return Status::NotFound; }
 
-    // Новый вызов — новый дедлайн: старый флаг не должен «просочиться».
+    // Новый вызов — новый дедлайн (старый таймаут не должен просочиться).
     cur->timed_out_ = false;
 
-    // Пробуждение пришло, пока задача ещё running (см. wake_pending_):
-    // засыпать нельзя, иначе оно потеряется.
+    // Пробуждение пришло, пока задача running: засыпать нельзя (потеряется).
     if (cur->consume_wake_pending()) {
         unlock_early(lock);
         return Status::Ok;
@@ -371,11 +323,9 @@ Status scheduler::block_on_locked(Lock& lock, wait_queue& q, void* obj,
     TaskHandler cur = cores_[core].current;
     if (!cur) { unlock_early(lock); return Status::NotFound; }
 
-    // Новый вызов — новый дедлайн.
     cur->timed_out_ = false;
 
-    // Проверка и постановка в очередь — под ТЕМ ЖЕ Lock, который держит
-    // вызывающий. Именно это закрывает окно потерянного пробуждения.
+    // Проверка и постановка в очередь — под ТЕМ ЖЕ Lock (закрывает окно потерянного пробуждения).
     if (cur->consume_wake_pending()) {
         unlock_early(lock);
         return Status::Ok;
@@ -398,9 +348,7 @@ Status scheduler::block_on_locked(Lock& lock, wait_queue& q, void* obj,
     }
 
 #if MCFRAME_TEST_HOOKS
-    // Задача уже в очереди объекта и (при таймауте) в sleep_list_.
-    // Хук может сигналить/выставить событие — именно это проверяет тест
-    // потерянного пробуждения.
+    // Хук может сигналить/выставить событие — проверка потерянного пробуждения.
     if (block_hook_ != nullptr) block_hook_(block_hook_ctx_);
 #endif
 
@@ -420,7 +368,6 @@ bool scheduler::unblock_one(wait_queue& q) noexcept {
     TaskHandler t = q.pop_highest();
     if (!t) return false;
 
-    // Снимаем с таймаута: задача проснулась по событию, а не по сроку.
     sleep_list_.remove(t);
     t->timed_out_ = false;
     t->clear_wake_pending();
@@ -459,8 +406,6 @@ bool scheduler::unblock_one(void* obj) noexcept {
     Lock lock;
 
     // Совместимость: блокировка без очереди (async) и старый API.
-    // Для примитивов используется очередь ожидания — там порядок задан
-    // приоритетом, а не порядком регистрации задач.
     for (auto it = all_tasks_.begin(); !it.done(); it.advance()) {
         TaskHandler t = it.get();
         if (!t->is_waiting_on(obj)) continue;
@@ -486,17 +431,13 @@ Status scheduler::wakeup(TaskHandler t, uint32_t core_id) noexcept {
     Lock lock;
     if (!all_tasks_.contains(t) && t != &idle_tcb_) return Status::NotFound;
 
-    // Задача ЕЩЁ выполняется: запоминаем пробуждение. Следующий block_on()
-    // увидит флаг и вернётся, не засыпая. Без этого async-модуль терял
-    // завершение, пришедшее между park() и block_on().
+    // Задача ещё running: запоминаем пробуждение (block_on вернётся сразу).
     if (t->state() == task_state::running) {
         t->set_wake_pending();
         return Status::Ok;
     }
 
     if (t->state() == task_state::suspended) {
-        // Вытесненная задача уже стоит в очереди готовых: resume() — всё,
-        // что нужно. Повторный ready_push() вернул бы AlreadyExists.
         t->resume();
         return Status::Ok;
     }
@@ -531,7 +472,6 @@ Status scheduler::set_priority_locked(TaskHandler t, uint32_t priority,
     if (update_base) t->base_priority_ = priority;
     if (t->priority_ == priority) return Status::Ok;
 
-    // Если задача в очереди готовых — переставить её в другую очередь.
     // ready_remove() смотрит на СТАРЫЙ priority_, поэтому порядок важен.
     bool requeued = false;
     for (uint32_t i = 0; i < core_count_; ++i) {
@@ -542,7 +482,7 @@ Status scheduler::set_priority_locked(TaskHandler t, uint32_t priority,
         ready_remove(cores_[i], t);
         t->priority_ = priority;
         if (!ready_push(cores_[i], t)) {
-            // Вернуть как было, чтобы не потерять задачу из очереди.
+            // Откат: не потерять задачу из очереди.
             t->priority_ = old;
             (void)ready_push(cores_[i], t);
             return Status::Fault;
@@ -560,8 +500,7 @@ Status scheduler::set_priority_locked(TaskHandler t, uint32_t priority,
             check_preempt(cores_[core]);
         }
     }
-    // Если задача ждёт на объекте (мьютекс/семафор/очередь), её место в
-    // очереди ожидания определяется приоритетом — переставляем.
+    // Порядок в очереди ожидания определяется приоритетом — переставляем.
     if (t->wait_queue_ != nullptr) t->wait_queue_->resort();
     return Status::Ok;
 }
@@ -584,9 +523,7 @@ Status scheduler::exit() noexcept {
     TaskHandler cur = cores_[core].current;
     if (!cur) return Status::NotFound;
 
-    // idle — системная задача. Её «завершение» оставило бы ядро без задачи,
-    // которую можно запустить, когда все остальные спят: pick_next() вернул бы
-    // nullptr, и context_switch() спасала бы только аварийная подстановка idle.
+    // idle — системная задача: pick_next() не должен вернуть nullptr.
     if (cur == &idle_tcb_) return Status::PermissionDenied;
 
     cur->set_done();
@@ -594,22 +531,15 @@ Status scheduler::exit() noexcept {
     sleep_list_.remove(cur);
     ready_remove(cores_[core], cur);
 
-    // КЛЮЧЕВОЕ: current обнуляем ДО переключения. Во-первых, ядру нужен новый
-    // current. Во-вторых, context_switch() сохраняет контекст именно у
-    // current — с обнулённым current он сохранение пропустит, и завершённая
-    // задача не оживёт на следующем переключении (её стек может быть уже
-    // отдан другому стеку/освобождён).
+    // current обнуляем ДО переключения: context_switch() сохраняет контекст только
+    // у current, и завершённая задача не оживёт.
     cores_[core].current = nullptr;
     g_memory_manager.task_unregister(cur);
 
-    // Отдаём ядро. Без этого завершившаяся задача продолжала бы исполняться
-    // до первого блокирующего вызова.
     unlock_early(lock);
     yield();
     return Status::Ok;
 }
-
-// ─────────────────────────── Тик ────────────────────────────────────────────
 
 void scheduler::tick() noexcept {
     if (!started_) return;
@@ -619,26 +549,20 @@ void scheduler::tick() noexcept {
 
     const uint32_t core = P().current_core();
 
-    // Учёт CPU по задачам: один указатель и одно 64-битное сложение за тик.
-    // tick() уже в прерывании, поэтому Lock не нужен — current не меняется
-    // между чтением и инкрементом.
+    // Учёт CPU: tick() в прерывании, Lock не нужен — current не меняется.
     if (core < core_count_) {
         TaskHandler running = cores_[core].current;
         if (running != nullptr) ++running->runtime_ticks_;
     }
 
-    // Сэмплируем глубину стеков по тику. Делается в прерывании, потому что
-    // значения стека валидны именно в момент вытеснения; в простое этим
-    // занимается idle-задача. Измерение не влияет на планирование.
+    // Сэмплируем глубину стеков по тику (в простое — idle-задача).
     g_memory_manager.update_all_high_water();
 
     process_sleep_list(1u);
 
     if (core >= core_count_) return;
 
-    // Round-robin: только внутри ОДНОГО приоритета. Если в очереди того же
-    // приоритета есть готовая задача, текущая уходит в её хвост. Более
-    // приоритетные задачи и так вытеснят её через check_preempt().
+    // Round-robin только внутри одного приоритета.
     if (time_slice_ticks_ != 0u && (tick_count_ % time_slice_ticks_) == 0u) {
         TaskHandler cur = cores_[core].current;
         if (cur != nullptr && cur != &idle_tcb_ && cur->is_running()) {
@@ -655,15 +579,8 @@ void scheduler::tick() noexcept {
         }
     }
 
-    // Вытеснение ТОЛЬКО ЗАПРАШИВАЕТСЯ, но не выполняется здесь.
-    //
-    // Прежде тик сам звал switch_to(next) — то есть переносил «текущую» задачу
-    // на новую ДО сохранения контекста уходящей. Обработчик переключения,
-    // получив такое состояние, сохранял бы контекст старой задачи в TCB новой
-    // (в c.current уже стояла новая) и портил её SP. Поэтому единственная
-    // точка смены задачи — context_switch()/prepare_context_switch(), а тик
-    // лишь просит переключение: ровно то же делает check_preempt() после
-    // пробуждения задач.
+    // Вытеснение только ЗАПРАШИВАЕТСЯ: смена current до сохранения SP записала бы
+    // контекст старой задачи в TCB новой. Смена задачи — только в context_switch().
     check_preempt(cores_[core]);
 }
 
@@ -675,9 +592,7 @@ void scheduler::advance_ticks(uint32_t ticks) noexcept {
     g_memory_manager.update_all_high_water();
     process_sleep_list(ticks);
 
-    // Разбуженные задачи попадают в ready, но вытеснения здесь не делаем:
-    // мы в контексте задачи, а не прерывания, и вернуть ядро обязана
-    // вызывающая сторона (idle-задача сразу уступает через yield()).
+    // Разбуженные попадают в ready, но вытесняет вызывающая сторона (idle делает yield()).
 }
 
 uint32_t scheduler::next_sleep_ticks() const noexcept {
@@ -691,8 +606,7 @@ uint32_t scheduler::next_sleep_ticks() const noexcept {
 }
 
 void scheduler::process_sleep_list(uint32_t ticks_step) noexcept {
-    // Задачи, чья задержка истекла, собираем отдельно: нельзя мутировать
-    // список во время обхода.
+    // Разбуженных собираем отдельно (не мутируем список во время обхода).
     task_queue_list woken;
 
     for (auto it = sleep_list_.safe_begin(); !it.done(); it.advance()) {
@@ -701,14 +615,10 @@ void scheduler::process_sleep_list(uint32_t ticks_step) noexcept {
 
         sleep_list_.remove(t);
 
-        // Задача с таймаутом стоит ещё и в очереди ожидания объекта:
-        // снимаем её оттуда, иначе unblock_one() разбудил бы её позже
-        // «по событию» уже после истечения срока.
+        // Снять из очереди ожидания, иначе unblock_one() разбудит позже «по событию».
         if (t->wait_queue_ != nullptr) (void)t->wait_queue_->remove(t);
 
-        // timed_out_ — только для block_on(t != 0), а не для sleep_for:
-        // иначе обычный сон оставлял бы флаг, и следующий block_on()
-        // вернул бы Timeout, не проспав ни тика.
+        // timed_out_ — только для block_on(t != 0), не для sleep_for.
         if (t->deadline_armed_) t->timed_out_ = true;
 
         t->wake_from_sleep();
@@ -737,9 +647,7 @@ Size scheduler::task_snapshot(TaskHandler* out, Size max) noexcept {
 }
 
 void scheduler::check_preempt(core_state& core) noexcept {
-    // current обнулён remove_task() с другого ядра: контекст удалённой
-    // задачи ещё исполняется, но вытеснять её больше некому. Нужно
-    // немедленно запросить переключение (в т.ч. по IPI).
+    // current обнулён remove_task() с другого ядра — нужен немедленный запрос (IPI).
     if (core.current == nullptr) {
         request_context_switch();
         return;
@@ -751,8 +659,6 @@ void scheduler::check_preempt(core_state& core) noexcept {
     }
 }
 
-// ─────────────────────────── Смена контекста ────────────────────────────────
-
 bool scheduler::stack_guard_ok(TaskHandler t) const noexcept {
     if (t == nullptr || t->stack_base_ == nullptr) return true;
     return t->stack_base_[0] == kStackGuardMagic;
@@ -760,24 +666,18 @@ bool scheduler::stack_guard_ok(TaskHandler t) const noexcept {
 
 uint32_t* scheduler::prepare_context_switch(uint32_t* saved_sp) noexcept {
     const uint32_t core_id = P().current_core();
-    // Ядро не зарегистрировано: переключаться некуда — продолжаем прежний
-    // контекст (его кадр только что сохранён, так что он цел).
     if (core_id >= core_count_) return saved_sp;
 
     core_state& c = cores_[core_id];
 
     if (c.current) {
-        // Дно стека — до сохранения контекста: если оно затёрто, сохранять
-        // уже некуда, а отчёт должен назвать именно эту задачу.
+        // Стражу проверяем до сохранения: отчёт должен назвать именно эту задачу.
         if (!stack_guard_ok(c.current)) {
             fault::stack_overflow(c.current->name());
         }
         if (saved_sp) c.current->save_sp(saved_sp);
 
-        // Возвращаем в ready ТОЛЬКО если задача не заблокировала себя сама
-        // (sleep/sleep_for/block_on уже перевели её в sleeping/blocked).
-        // Прежняя версия обнуляла current в sleep() до сохранения SP,
-        // из-за чего задача терялась навсегда.
+        // Возвращаем в ready, только если задача не заблокировала себя сама.
         if (c.current->is_running()) {
             c.current->suspend();
             ready_push(c, c.current);
@@ -788,9 +688,7 @@ uint32_t* scheduler::prepare_context_switch(uint32_t* saved_sp) noexcept {
     TaskHandler next = pick_next(c);
     if (!next) next = &idle_tcb_;      // страховка: idle есть всегда
 
-    // Загружать нечего (планировщик не инициализирован): оставляем ядро на
-    // прежнем контексте, а не уходим по nullptr — обработчик загрузил бы
-    // регистры из адреса 0.
+    // Нечего загружать (планировщик не инициализирован) — остаёмся на прежнем контексте.
     if (next == nullptr || next->load_sp() == nullptr) return saved_sp;
 
     ready_remove(c, next);
@@ -806,9 +704,7 @@ void scheduler::context_switch() noexcept {
     if (next_sp != nullptr && P().load_context) P().load_context(next_sp);
 }
 
-// Сильная реализация слабого хука из os/fault: пока планировщик слинкован,
-// отчёт об аварии знает имя задачи. В загрузчике (без планировщика)
-// остаётся слабая заглушка, и образ не разрастается.
+// Сильная реализация слабого хука из os/fault: отчёт об аварии знает имя задачи.
 extern "C" const char* mcframe_fault_task_name() noexcept {
     TaskHandler t = scheduler::instance().current_task();
     return (t != nullptr) ? t->name() : nullptr;
@@ -816,10 +712,7 @@ extern "C" const char* mcframe_fault_task_name() noexcept {
 
 } // namespace embed
 
-// ─────────────── Мост для примитивов (mutex/semaphore) ──────────────────────
-// Примитивы не должны тянуть весь sheduler.hpp, поэтому получают только эти
-// три операции. Они же гарантируют, что ожидание уходит в планировщик,
-// а не в busy-wait.
+// Мост для примитивов (mutex/semaphore): ожидание уходит в планировщик, не busy-wait.
 namespace embed::sched_api {
 
 TaskHandler current() noexcept {
@@ -852,8 +745,6 @@ bool unblock_one(void* obj) noexcept {
 }
 
 bool wake(TaskHandler t) noexcept {
-    // Принимаем и sleeping, и blocked, и suspended — задача могла уйти
-    // в любой из этих состояний к моменту завершения операции.
     return scheduler::instance().wakeup(t) == Status::Ok;
 }
 

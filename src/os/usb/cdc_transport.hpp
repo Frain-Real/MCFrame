@@ -1,12 +1,3 @@
-// os/usb/cdc_transport.hpp
-// ---------------------------------------------------------------------------
-// CDC-ACM как транспорт OTA и как порт shell.
-//
-// Приложение обязано периодически вызывать usb::Hal::poll()/OTG poll и
-// передавать bulk OUT в Acm::on_out(); после этого:
-//   * AcmTransport::read() отдаёт байты протоколу OTA;
-//   * AcmConsole::poll() кормит shell::Console.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "cdc_acm.hpp"
@@ -15,6 +6,7 @@
 
 namespace embed::usb::cdc {
 
+// Приложение обязано звать usb::Hal::poll() и передавать bulk OUT в Acm::on_out().
 class AcmTransport final : public ota::Transport {
 public:
     AcmTransport(Acm& acm, Hal& hal, const char* name = "usb-cdc") noexcept
@@ -45,7 +37,7 @@ private:
     const char* name_ = "usb-cdc";
 };
 
-/// Порт shell поверх того же CDC. Управление — Console::feed()/write().
+/// Порт shell поверх того же CDC.
 class AcmConsole {
 public:
     AcmConsole(Acm& acm, Hal& hal) noexcept : acm_(&acm), hal_(&hal) {}
@@ -55,7 +47,6 @@ public:
         console.init(&AcmConsole::writer, this);
     }
 
-    /// Забрать все накопленные OUT-байты и покормить консоль.
     void poll() noexcept {
         if (console_ == nullptr) return;
         uint8_t buf[32]{};

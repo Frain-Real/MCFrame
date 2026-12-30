@@ -1,8 +1,3 @@
-// os/net/dns.hpp
-// ---------------------------------------------------------------------------
-// Минимальный DNS A-record клиент/кодек. Не зависит от W5500: работает с
-// любым UDP-сокетом, включая RNDIS/lwIP.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "socket.hpp"
@@ -17,8 +12,7 @@ public:
 
     static Size build_query(uint8_t* out, Size cap, const char* host,
                             uint16_t xid) noexcept;
-    /// Разобрать первый A-record для транзакции xid/host. Compression pointers
-    /// поддерживаются; вопрос ответа обязан совпасть с отправленным.
+    /// Разобрать первый A-record для xid/host (compression pointers поддерживаются).
     static bool parse_answer(const uint8_t* pkt, Size len, const char* host,
                              uint16_t xid, uint8_t ip[4]) noexcept;
 

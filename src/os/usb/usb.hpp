@@ -1,16 +1,3 @@
-// os/usb/usb.hpp
-// ---------------------------------------------------------------------------
-// USB device: ядро стандартных запросов + классы CDC-ACM, DFU и MSC.
-//
-// Ядро не знает регистров USB-контроллера. Оно работает через usb::Hal:
-// передать данные EP0/EPx, прочитать, выдать STALL. Поэтому один и тот же
-// код классов проверяется на хосте и переносится на STM32/ESP через адаптер.
-//
-// Уровни:
-//   Hal    — контроллер (STM32 OTG FS, mock);
-//   Device — дескрипторы, GET_DESCRIPTOR/SET_CONFIGURATION, class requests;
-//   Acm/Dfu/Msc — протоколы классов.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "../common.hpp"
@@ -18,8 +5,8 @@
 namespace embed::usb {
 
 struct Setup {
-    uint8_t  type    = 0u;   ///< bmRequestType
-    uint8_t  request = 0u;   ///< bRequest
+    uint8_t  type    = 0u;
+    uint8_t  request = 0u;
     uint16_t value   = 0u;
     uint16_t index   = 0u;
     uint16_t length  = 0u;
@@ -59,26 +46,23 @@ public:
     virtual Status ep_read(uint8_t ep, void* data, Size cap, Size& got) noexcept = 0;
     virtual void stall_ep0() noexcept = 0;
 
-    /// Применить адрес после status stage SET_ADDRESS. Контроллер может
-    /// игнорировать (mock); OTG FS обязан записать DCFG.
+    /// Применить адрес после status stage SET_ADDRESS (OTG FS пишет DCFG).
     virtual Status set_address(uint8_t) noexcept { return Status::Ok; }
-    /// Опционально: перевести контроллер в suspend/resume.
+    /// Опционально: suspend/resume контроллера.
     virtual Status suspend() noexcept { return Status::NotSupported; }
     virtual Status resume() noexcept { return Status::NotSupported; }
 };
 
 class Device;
 
-/// Класс-функция USB. config_descriptor() возвращает ВЕСЬ configuration
-/// descriptor (config + interface + functional + endpoints), уже в LE.
+/// Класс-функция USB; config_descriptor() — ВЕСЬ configuration descriptor в LE.
 class Class {
 public:
     virtual ~Class() = default;
     virtual const uint8_t* config_descriptor(Size& len) const noexcept = 0;
     virtual Status init(Device* dev) noexcept { (void)dev; return Status::Ok; }
 
-    /// Обработать class-specific запрос. out/out_len — данные OUT-стадии
-    /// (могут быть nullptr). in/in_len — ответ для IN-стадии.
+    /// Class-specific запрос: out/out_len — OUT-стадия, in/in_len — ответ IN-стадии.
     virtual Status control(const Setup& s, const uint8_t* out, Size out_len,
                            const uint8_t*& in, Size& in_len) noexcept = 0;
 
@@ -87,9 +71,7 @@ public:
     virtual void suspended() noexcept {}
     virtual void resumed() noexcept {}
 
-    /// Переназначить endpoint (для composite, когда адреса классов
-    /// пересекаются). Реализация обязана обновить свой descriptor и
-    /// внутренние ep-поля. По умолчанию не поддержано.
+    /// Переназначить endpoint (composite); обновить descriptor и внутренние ep-поля.
     virtual Status remap_endpoint(uint8_t from, uint8_t to) noexcept {
         (void)from; (void)to;
         return Status::NotSupported;
@@ -115,8 +97,7 @@ public:
     bool suspended() const noexcept { return suspended_; }
     uint8_t address() const noexcept { return address_; }
 
-    /// Приложение/контроллер сообщает о suspend/resume шины. Классы получают
-    /// уведомление, контроллер может уснуть/проснуться.
+    /// Уведомить о suspend/resume шины; контроллер может уснуть/проснуться.
     Status suspend() noexcept {
         if (hal_ == nullptr || cls_ == nullptr) return Status::Unavailable;
         if (!suspended_) {
@@ -136,18 +117,17 @@ public:
         return (st == Status::NotSupported) ? Status::Ok : st;
     }
 
-    /// Обработать setup-пакет. Для IN-запроса ответ уже отправлен через
-    /// Hal::ep0_write и доступен в last_response().
+    /// Обработать setup-пакет; IN-ответ уже отправлен через Hal::ep0_write.
     Status setup(const Setup& s, const uint8_t* out = nullptr, Size out_len = 0u) noexcept {
         if (hal_ == nullptr || cls_ == nullptr) return Status::Unavailable;
 
         ctrl_wlength_ = s.length;
         if (s.standard()) {
             switch (s.request) {
-                case 0x00: return get_status(s);              // GET_STATUS
-                case 0x01: return status_ok();                // CLEAR_FEATURE
-                case 0x03: return status_ok();                // SET_FEATURE
-                case 0x05: {                                  // SET_ADDRESS
+                case 0x00: return get_status(s);
+                case 0x01: return status_ok();
+                case 0x03: return status_ok();
+                case 0x05: {
                     address_ = static_cast<uint8_t>(s.value & 0x7Fu);
                     const Status st = status_ok();
                     if (st == Status::Ok) {
@@ -158,14 +138,14 @@ public:
                 }
                 case 0x06: return get_descriptor(s);
                 case 0x08: return get_configuration();
-                case 0x09:                                    // SET_CONFIGURATION
+                case 0x09:
                     configured_ = (s.value != 0u);
                     for (Size i = 0u; i < kMaxInterfaces; ++i) alt_setting_[i] = 0u;
                     if (configured_) cls_->configured();
                     return status_ok();
-                case 0x0A:                                    // GET_INTERFACE
+                case 0x0A:
                     return get_interface(s);
-                case 0x0B:                                    // SET_INTERFACE
+                case 0x0B:
                     return set_interface(s);
                 default: break;
             }
@@ -185,8 +165,7 @@ public:
     }
 
     Status ep0_reply(const void* data, Size len) noexcept {
-        // Контрольная IN-стадия не может быть длиннее wLength. Иначе хост
-        // получает лишние байты и ломает следующий setup.
+        // IN-стадия не длиннее wLength, иначе ломается следующий setup.
         if (len > ctrl_wlength_) len = ctrl_wlength_;
         last_len_ = (len > sizeof(last_)) ? sizeof(last_) : len;
         for (Size i = 0u; i < last_len_; ++i) last_[i] = static_cast<const uint8_t*>(data)[i];
@@ -202,8 +181,7 @@ private:
     Status status_ok() noexcept { return hal_->ep0_write(nullptr, 0u); }
 
     Status get_status(const Setup& s) noexcept {
-        // Для интерфейса/endpoint статус — два нуля. Для самого устройства
-        // бит self-powered не заявляем (0), remote wakeup выключен.
+        // Для устройства: self-powered=0, remote wakeup выключен.
         (void)s;
         static const uint8_t st[2] = {0u, 0u};
         return ep0_reply(st, sizeof(st));
@@ -216,7 +194,6 @@ private:
     }
 
     Status set_interface(const Setup& s) noexcept {
-        // wIndex — номер интерфейса, wValue — alternate setting.
         if (s.index < kMaxInterfaces) {
             alt_setting_[s.index] = static_cast<uint8_t>(s.value & 0xFFu);
         }
@@ -226,15 +203,15 @@ private:
 
     Status get_descriptor(const Setup& s) noexcept {
         const uint8_t type = static_cast<uint8_t>(s.value >> 8);
-        if (type == 1u) {                                   // DEVICE
+        if (type == 1u) {
             return ep0_reply(&dd_, sizeof(dd_));
         }
-        if (type == 2u) {                                   // CONFIGURATION
+        if (type == 2u) {
             Size n = 0u;
             const uint8_t* d = cls_->config_descriptor(n);
             return (d == nullptr) ? Status::Unavailable : ep0_reply(d, n);
         }
-        if (type == 3u) {                                   // STRING
+        if (type == 3u) {
             static const uint8_t lang[4] = {4u, 3u, 0x09u, 0x04u};
             static const uint8_t manufacturer[] = {
                 16u, 3u, 'M',0,'C',0,'F',0,'r',0,'a',0,'m',0,'e',0
@@ -276,9 +253,7 @@ private:
     bool    last_valid_ = false;
 };
 
-/// Связка Device + Hal для контроллера, который отдаёт setup-callback
-/// (STM32 OTG FS). Callback сам отправляет ответ/status и STALL-ит EP0 при
-/// неподдержанном запросе.
+/// Связка Device + Hal для контроллера с setup-callback (STM32 OTG FS).
 class Port {
 public:
     Port(Hal& hal, Class& cls, const DeviceDescriptor& dd = DeviceDescriptor{}) noexcept

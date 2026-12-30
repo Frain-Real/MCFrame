@@ -63,7 +63,7 @@ Size make_aad(uint8_t out[kAadPrefixSize + kMaxKeyLen], const char* key,
     return kAadPrefixSize + key_len;
 }
 
-} // namespace
+}
 
 bool Store::valid_name(const char* name) noexcept {
     if (name == nullptr || name[0] == '\0') return false;
@@ -252,7 +252,7 @@ Status Store::load_bank(uint32_t bank, uint16_t& format, uint16_t& schema,
 }
 
 Status Store::write_bank_header(uint32_t bank, uint32_t seq, uint16_t schema,
-                                uint16_t /*format*/) noexcept {
+                                uint16_t) noexcept {
     uint8_t hdr[kBankHeaderSize]{};
     for (auto& b : hdr) b = 0xFFu;
     put_u32(hdr, kBankMagic);
@@ -308,8 +308,6 @@ Status Store::scan() noexcept {
                                                     : kRecordHeaderSize;
             if (storage_->read(pos, rh, hdr_len) != Status::Ok) { dirty = true; break; }
             // Хвост журнала — стёртая Flash (0xFF), а не порча записи.
-            // Раньше сканер считал это ошибкой, откатывал active_pos_ к
-            // началу банка и следующая запись затирала живые данные.
             if (get_u32(rh) == 0xFFFFFFFFu) break;
 
             uint32_t total = 0u;
@@ -486,15 +484,14 @@ Status Store::init(const Config& cfg) noexcept {
         }
     }
 
-    // Зашифрованный Store не должен читать незашифрованный банк: при
-    // первом включении шифрования переписываем старые записи в новый банк.
+    // Зашифрованный Store не должен читать незашифрованный банк: переписываем записи в новый банк.
     if (!legacy_blocked && cipher_ != nullptr &&
         (active_flags & kBankFlagEncrypted) == 0u) {
         needs_compact_ = true;
     }
 
     if (cfg.schema_version != 0u) {
-        if (schema_ > cfg.schema_version) return Status::NotSupported;   // downgrade
+        if (schema_ > cfg.schema_version) return Status::NotSupported;
         if (schema_ < cfg.schema_version) {
             if (cfg.migrate == nullptr) return Status::NotSupported;
             const Status m = cfg.migrate(cfg.migrate_ctx, schema_, cfg.schema_version);
@@ -587,15 +584,12 @@ Status Store::set(const char* key, const void* data, Size len) noexcept {
         return Status::NotSupported;
     }
 
-    // Новые записи пишутся только в банк текущего формата.
     if (active_format_ != kFormatVersion) {
         const Status st = compact();
         if (st != Status::Ok) return st;
     }
 
-    // Не пишем запись, если для неё нет места в таблице ключей: иначе
-    // append() успел бы занять Flash, а ключ остался бы недоступен до
-    // следующего сканирования.
+    // Не пишем запись без места в таблице ключей: иначе append() занял бы Flash, а ключ стал бы недоступен.
     if (find_mut(key) == nullptr) {
         bool free_slot = false;
         for (const auto& e : entries_) {
@@ -846,4 +840,4 @@ Status HalNvs::erase(const char* key) noexcept {
     return store_ != nullptr ? store_->erase_key(key) : Status::NotSupported;
 }
 
-} // namespace embed::nvs
+}
