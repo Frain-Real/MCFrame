@@ -214,6 +214,19 @@ void test_mqtt() {
     f.tcp.push(q2rel, sizeof(q2rel));
     check("incoming qos2 released", c.poll(100u) == Status::Ok && ctx.count == 1);
 
+    // Пакет больше буфера: тело вычитывается из потока, следующий пакет
+    // разбирается с правильной границы.
+    f.tcp.clear_tx();
+    const uint8_t big_hdr[] = {0x30, 0xD8, 0x04};   // remaining length = 600 > 512
+    f.tcp.push(big_hdr, sizeof(big_hdr));
+    const uint8_t big_body[600]{};
+    f.tcp.push(big_body, sizeof(big_body));
+    const uint8_t pingresp2[] = {0xD0, 0x00};
+    f.tcp.push(pingresp2, sizeof(pingresp2));
+    check("oversized packet rejected", c.poll(100u) == Status::NoMemory && c.connected());
+    check("stream aligned after oversized packet",
+          c.poll(100u) == Status::Ok && c.connected());
+
     // LWT: будет в CONNECT и не потеряется.
     MockFactory f2;
     mqtt::Client<512> c2;
