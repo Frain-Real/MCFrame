@@ -203,6 +203,7 @@ private:
         uint32_t          ready_count = 0;
         uint32_t          ready_mask  = 0;   // бит p = ready[p] непуст
         uint32_t          core_id     = 0;
+        uint32_t          tick_count  = 0;   // локальные тики для round-robin
     };
 
     core_state           cores_[kMaxCores]{};

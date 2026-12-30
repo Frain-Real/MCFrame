@@ -168,6 +168,61 @@ void test_remote_wakeup_preempts() {
     check_eq<unsigned long long>("осталась одна задача", s.task_count(), 1u);
 }
 
+void test_secondary_core_tick() {
+    (void)std::puts("tick на вторичном ядре:");
+
+    using embed::Status;
+    using embed::scheduler;
+    using embed::task;
+
+    scheduler& s = scheduler::instance();
+    static task sleeper;
+    static uint32_t sleeper_stack[96];
+    check("sleeper init",
+          sleeper.init(&body, nullptr, "sleeper", 96u, 2u,
+                       embed::task_type::static_task, 1u) == Status::Ok);
+    check("add sleeper на ядро 1", s.add_task(&sleeper, sleeper_stack, 96u, 1u));
+
+    // Ядро 1 работает на sleeper (приоритет выше fallback), затем sleeper спит.
+    embed::mock_platform::set_current_core(1u);
+    s.context_switch();
+    check("ядро 1: sleeper текущая", s.current_task() == &sleeper);
+    check("sleep sleeper", s.sleep_for(2u) == Status::Ok);
+    check("sleeper спит", sleeper.is_sleeping());
+    check_eq<unsigned long long>("один спящий", s.sleep_count(), 1u);
+
+    // Тик вторичного ядра не двигает глобальные часы и не будит спящих.
+    embed::mock_platform::set_current_core(1u);
+    const uint64_t ticks_before = s.tick_count();
+    s.tick();
+    check_eq<unsigned long long>("тик ядра 1 не меняет tick_count",
+                                 s.tick_count(), ticks_before);
+    check_eq<unsigned long long>("тик ядра 1 не двигает sleep_list",
+                                 s.sleep_count(), 1u);
+    check("sleeper всё ещё спит", sleeper.is_sleeping());
+
+    // Два тика ядра 0 — ровно две единицы времени и пробуждение.
+    embed::mock_platform::set_current_core(0u);
+    s.tick();
+    check_eq<unsigned long long>("тик ядра 0 двигает tick_count",
+                                 s.tick_count(), ticks_before + 1u);
+    check("после одного тика ядра 0 sleeper ещё спит",
+          sleeper.is_sleeping());
+    s.tick();
+    check_eq<unsigned long long>("второй тик ядра 0",
+                                 s.tick_count(), ticks_before + 2u);
+    check_eq<unsigned long long>("sleep_list опустел", s.sleep_count(), 0u);
+    check("sleeper разбужен", sleeper.is_ready());
+
+    // Уборка: ядро 1 переключается на sleeper и снимает его.
+    embed::mock_platform::set_current_core(1u);
+    s.context_switch();
+    check("ядро 1: sleeper выбран", s.current_task() == &sleeper);
+    check("remove sleeper", s.remove_task(&sleeper) == Status::Ok);
+    s.context_switch();
+    check_eq<unsigned long long>("осталась одна задача", s.task_count(), 1u);
+}
+
 }
 
 int main() {
@@ -175,6 +230,7 @@ int main() {
     test_ipi_contract();
     test_remove_task_other_core();
     test_remote_wakeup_preempts();
+    test_secondary_core_tick();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {

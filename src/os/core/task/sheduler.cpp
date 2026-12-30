@@ -29,6 +29,7 @@ Status scheduler::init() noexcept {
         cores_[i].current     = nullptr;
         cores_[i].ready_count = 0u;
         cores_[i].ready_mask  = 0u;
+        cores_[i].tick_count  = 0u;
         for (uint32_t p = 0; p < kMaxPriority; ++p) cores_[i].ready[p].clear();
     }
     sleep_list_.clear();
@@ -568,8 +569,6 @@ void scheduler::tick() noexcept {
     if (!started_) return;
 
     Lock lock;
-    ++tick_count_;
-
     const uint32_t core = P().current_core();
 
     // Учёт CPU: tick() в прерывании, Lock не нужен — current не меняется.
@@ -578,15 +577,22 @@ void scheduler::tick() noexcept {
         if (running != nullptr) ++running->runtime_ticks_;
     }
 
-    // Сэмплируем глубину стеков по тику (в простое — idle-задача).
-    g_memory_manager.update_all_high_water();
-
-    process_sleep_list(1u);
+    // Глобальные часы и список спящих обслуживает только ядро 0: иначе при
+    // N ядрах с SysTick время, таймеры и sleep просыпались бы в N раз быстрее.
+    if (core == 0u) {
+        ++tick_count_;
+        // Сэмплируем глубину стеков по тику (в простое — idle-задача).
+        g_memory_manager.update_all_high_water();
+        process_sleep_list(1u);
+    }
 
     if (core >= core_count_) return;
 
-    // Round-robin только внутри одного приоритета.
-    if (time_slice_ticks_ != 0u && (tick_count_ % time_slice_ticks_) == 0u) {
+    // Round-robin только внутри одного приоритета, со СВОИМ счётчиком на ядро:
+    // глобальный tick_count_ сдвигается только тиками ядра 0.
+    ++cores_[core].tick_count;
+    const uint32_t core_ticks = cores_[core].tick_count;
+    if (time_slice_ticks_ != 0u && (core_ticks % time_slice_ticks_) == 0u) {
         TaskHandler cur = cores_[core].current;
         if (cur != nullptr && cur != &idle_tcb_ && cur->is_running()) {
             const uint32_t prio = (cur->priority() < kMaxPriority)
