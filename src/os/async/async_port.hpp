@@ -1,45 +1,13 @@
-// async_port.hpp
 #pragma once
-// ---------------------------------------------------------------------------
-// АСИНХРОННЫЙ ВВОД-ВЫВОД С ЛИНЕЙНЫМ API
-//
-// ИДЕЯ
-// Пользователь пишет обычный последовательный код — как будто вызовы
-// блокирующие:
-//
-//     AsyncPort<Hal> port;
-//     port.write("hello\r\n", 7);
-//     port.read(buf, sizeof buf, n);
-//     port.writeLine("done");
-//
-// Внутри ни одного колбэка со стороны пользователя: задача усыпляется,
-// а передача идёт по DMA или прерываниям. Как только она завершилась,
-// обработчик прерывания будит задачу и линейный код продолжается со
-// следующей строки.
-//
-// СТРАТЕГИЯ ВЫБИРАЕТСЯ ИНТЕРФЕЙСОМ
-//   Polling — цикл опроса с уступкой планировщику (низкая нагрузка на CPU);
-//   Async   — прерывания: HAL зовёт onRxComplete()/onTxComplete();
-//   Dma     — передача без участия ядра: HAL зовёт onDmaComplete().
-//
-// В любом случае пользователь видит один и тот же линейный API.
-//
-// ЧЕГО ЗДЕСЬ НЕТ И ПОЧЕМУ
-// Модуль не знает про конкретный HAL: всё общение с железом идёт через
-// trait-структуру Hal. Так модуль остаётся header-only и не тянет за собой
-// DMA-менеджер, ADC и прочие подсистемы.
-// ---------------------------------------------------------------------------
+// Асинхронный ввод-вывод с линейным API: задача спит, передачу ведёт DMA/прерывания.
+// Стратегия (Polling/Async/Dma) выбирается интерфейсом; Hal передаётся trait-структурой.
 
 #include "async_completion.hpp"
 #include "async_strategy.hpp"   // async::Strategy, DriverStrategy
 
 namespace embed::async {
 
-/// Значения по умолчанию для необязательных операций HAL.
-///
-/// Зачем: заставлять автора HAL реализовывать poll() и maxChunk(), даже
-/// если он работает на DMA, — лишняя работа. Через этот шаблон модуль
-/// берёт реализацию из Hal, если она есть, иначе подставляет заглушку.
+/// Необязательные операции HAL по умолчанию (poll/maxChunk).
 template <typename Hal, typename = void>
 struct HalDefaultPoll {
     static void poll(async::completion& /*c*/, void* /*arg*/) noexcept {}
@@ -74,33 +42,9 @@ struct HalDefaultCancel<Hal, std::void_t<decltype(Hal::cancel_transfer())>> {
     static void cancel() noexcept { Hal::cancel_transfer(); }
 };
 
-/// Порт последовательного ввода-вывода с линейным API.
-///
-/// Hal — trait-структура, описывающая конкретный HAL. Требуемые операции:
-///
-///   static Status configure(...);                  // по желанию
-///   static Strategy strategy() noexcept;           // Polling/Async/Dma
-///
-///   // Передача. Должна ВЕРНУТЬ УПРАВЛЕНИЕ СРАЗУ (не ждать завершения)
-///   // и так или иначе завершить объект completion.
-///   static Status startWrite(completion& c, const void* data, Size len) noexcept;
-///   static Status startRead (completion& c, void* buf, Size cap) noexcept;
-///
-/// ВАЖНО про время жизни: объект завершения принадлежит ПОРТУ (поле
-/// completion_), а не локальной переменной. Драйвер сохраняет на него
-/// указатель и завершает операцию позже — если бы объект жил на стеке
-/// вызова, получалось бы обращение к уничтоженному объекту (это поймал ASan).
-///
-///   // Обслуживание. Вызывается модулем в циклах ожидания; для Polling
-///   // здесь опрос регистров и завершение completion.
-///   static void poll(async::completion& c) noexcept;
-///
-///   static void setRxCallback(completion& c) noexcept;   // привязка к ISR
-///   static void cancel() noexcept;                       // прервать передачу
-///   static Size maxChunk() noexcept;                     // предел за раз
-///
-/// Готовый пример trait-структуры — tests/test_async.cpp, а для реального
-/// UART/DMA — docs в примере.
+/// Порт последовательного ввода-вывода. Hal задаёт strategy(), startWrite/startRead и poll.
+/// Объект завершения принадлежит порту (completion_), а не стеку вызова: драйвер
+/// сохраняет указатель и завершает операцию позже.
 template <typename Hal, uint32_t DefaultTimeoutMs = 1000u>
 class AsyncPort {
 public:
@@ -111,16 +55,12 @@ public:
     AsyncPort(const AsyncPort&)            = delete;
     AsyncPort& operator=(const AsyncPort&) = delete;
 
-    // ─────────────────────────── Конфигурация ───────────────────────────
 
-    /// Таймаут по умолчанию для всех операций, мс.
-    /// 0 означает «ждать без ограничения».
+/// Таймаут операций по умолчанию, мс; 0 — без ограничения.
     void setDefaultTimeout(uint32_t ms) noexcept { default_timeout_ms_ = ms; }
     uint32_t defaultTimeout() const noexcept { return default_timeout_ms_; }
 
-    /// Включить/выключить callback-стиль. Если включён, дополнительно к
-    /// пробуждению задачи вызывается пользовательский колбэк —
-    /// нужен, только если результат нужен вне задачи (например в ISR).
+/// Дополнительно вызывать пользовательский колбэк (нужен вне задачи, например в ISR).
     void setCompletionCallback(DoneCallback cb, void* arg) noexcept {
         user_cb_     = cb;
         user_cb_arg_ = arg;
@@ -128,12 +68,8 @@ public:
 
     Strategy strategy() const noexcept { return Hal::strategy(); }
 
-    // ─────────────────────────── Передача ───────────────────────────
 
-    /// Отправить буфер целиком. Возвращает Status::Ok, если ушли все байты.
-    ///
-    /// Именно этот вызов выглядит как блокирующий: внутри задача спит,
-    /// пока Hal не завершит передачу.
+/// Отправить буфер целиком; внутри задача спит до завершения передачи.
     Status write(const void* data, Size len) noexcept {
         return write(data, len, default_timeout_ms_);
     }
@@ -155,8 +91,7 @@ public:
                                        });
             if (st != Status::Ok) return st;
 
-            // Hal обязан отчитаться, сколько реально передал: иначе
-            // при частичной записи цикл зациклился бы.
+// Hal обязан вернуть реально переданное число байт (иначе частичная запись зациклится).
             Size done = last_completion_.transferred();
             if (done == 0u) done = chunk;      // драйвер не сообщает — считаем всё
             if (done > chunk) done = chunk;
@@ -165,7 +100,7 @@ public:
         return Status::Ok;
     }
 
-    /// Отправить строку (без завершающего нуля).
+/// Отправить строку (без завершающего нуля).
     Status write(const char* text) noexcept {
         if (text == nullptr) return Status::InvalidArg;
         Size n = 0u;
@@ -173,15 +108,14 @@ public:
         return write(text, n);
     }
 
-    /// Отправить строку с CRLF.
+/// Отправить строку с CRLF.
     Status writeLine(const char* text) noexcept {
         const Status st = write(text);
         if (st != Status::Ok) return st;
         return write("\r\n", 2u);
     }
 
-    /// Прочитать хотя бы один байт. Возвращает Ok, если прочитано > 0.
-    /// bytes_read == 0 при Ok означает «данных нет» (для неблокирующего HAL).
+/// Прочитать хотя бы один байт; bytes_read == 0 при Ok — данных нет.
     Status read(void* buf, Size capacity, Size& bytes_read) noexcept {
         return read(buf, capacity, bytes_read, default_timeout_ms_);
     }
@@ -203,8 +137,7 @@ public:
         return Status::Ok;
     }
 
-    /// Прочитать ровно capacity байт или вернуть Timeout.
-    /// Удобно для протоколов с фиксированной длиной кадра.
+/// Прочитать ровно capacity байт или вернуть Timeout.
     Status readExact(void* buf, Size capacity, uint32_t timeout_ms) noexcept {
         if (buf == nullptr || capacity == 0u) return Status::InvalidArg;
 
@@ -228,16 +161,14 @@ public:
 
             got += chunk;
             if (chunk == 0u) {
-                // Неблокирующий HAL: уступаем и пробуем снова, иначе
-                // получился бы busy-loop.
+// Неблокирующий HAL: уступаем и пробуем снова.
                 kernel::yield();
             }
         }
         return Status::Ok;
     }
 
-    /// Читать до терминатора или заполнения буфера.
-    /// Возвращает количество байт БЕЗ терминатора; терминатор поглощается.
+/// Читать до терминатора или заполнения буфера; терминатор поглощается и не входит в длину.
     Status readUntil(void* buf, Size capacity, Size& bytes_read,
                      char terminator, uint32_t timeout_ms) noexcept {
         bytes_read = 0u;
@@ -272,45 +203,41 @@ public:
         }
     }
 
-    /// Прервать текущую передачу.
+/// Прервать текущую передачу.
     Status cancel() noexcept {
         HalDefaultCancel<Hal>::cancel();
         return Status::Ok;
     }
 
-    /// Последний результат завершения (статус и объём).
+/// Последний результат завершения.
     const Completion& lastCompletion() const noexcept { return last_completion_; }
 
-    // ─────────────────── Точки входа для обработчиков ───────────────────
 
-    /// Вызывать из обработчика приёма (RX) интерфейса.
-    /// Завершает операцию и будит задачу — без колбэков со стороны
-    /// пользователя.
+/// Вызывать из обработчика приёма: завершает операцию и будит задачу.
     bool onRxComplete(Size bytes) noexcept {
         return last_completion_.post_ok(bytes);
     }
 
-    /// Вызывать из обработчика передачи (TX).
+/// Вызывать из обработчика передачи.
     bool onTxComplete(Size bytes) noexcept {
         return last_completion_.post_ok(bytes);
     }
 
-    /// Вызывать из обработчика DMA (HT или TC).
+/// Вызывать из обработчика DMA (HT или TC).
     bool onDmaComplete(Size bytes) noexcept {
         return last_completion_.post_ok(bytes);
     }
 
-    /// Вызывать из обработчика ошибки интерфейса.
+/// Вызывать из обработчика ошибки интерфейса.
     bool onError(Status st) noexcept {
         return last_completion_.post_error(st);
     }
 
-    /// Объект завершения текущей операции (для Hal, который завершает
-    /// операцию сам).
+/// Объект завершения текущей операции (его завершает Hal).
     Completion& pending() noexcept { return last_completion_; }
 
 private:
-    /// Общий каркас одной передачи: подготовка -> старт -> ожидание.
+/// Каркас операции: подготовка -> старт -> ожидание.
     template <typename StartFn>
     Status transfer(Size /*len*/, uint32_t timeout_ms, StartFn start) noexcept {
         const WaitPolicy policy = (timeout_ms == 0u)
@@ -319,8 +246,7 @@ private:
 
         last_completion_.reset(policy, timeout_ms, user_cb_, user_cb_arg_);
 
-        // Для стратегии Polling ожидание обязано опрашивать интерфейс:
-        // иначе драйвер опроса никогда не узнает, что передача завершена.
+// Для Polling ожидание обязано опрашивать интерфейс, иначе драйвер не завершит операцию.
         if (Hal::strategy() == Strategy::Polling) {
             last_completion_.set_poll(&HalDefaultPoll<Hal>::poll, nullptr);
         }
@@ -329,19 +255,18 @@ private:
 
         const Status st = start(last_completion_);
         if (st != Status::Ok) {
-            // Передача не началась — снимаем защёлку, чтобы объект
-            // не остался «завершённым» для следующей операции.
+// Передача не началась — снимаем защёлку, чтобы объект не остался завершённым.
             (void)last_completion_.post_error(st);
             return st;
         }
 
-        // Ключевая точка: здесь задача уходит в сон, а не крутится.
+// Задача уходит в сон.
         if (!last_completion_.wait()) return Status::Unavailable;
 
         return last_completion_.status();
     }
 
-    /// Владелец объекта завершения: живёт столько же, сколько порт.
+/// Владелец объекта завершения.
     Completion    last_completion_{};
     uint32_t      default_timeout_ms_ = DefaultTimeoutMs;
     DoneCallback  user_cb_            = nullptr;

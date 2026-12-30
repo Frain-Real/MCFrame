@@ -1,16 +1,5 @@
-// log.hpp
-// ---------------------------------------------------------------------------
-// Логирование с уровнями и кольцевым буфером.
-//
-// ЗАЧЕМ: platform_log_line() умеет только строку без уровня, без метки и без
-// истории. В поле нужно три вещи:
-//   * отфильтровать Debug в релизе, не выкидывая Info;
-//   * сохранить последние сообщения, чтобы shell показал их ПОСЛЕ события;
-//   * писать из прерывания, не трогая медленный ITM/UART.
-//
-// Поэтому задача пишет в кольцо и сразу выводит строку, а ISR — только
-// кладёт запись в кольцо (from_isr), не блокируясь на выводе.
-// ---------------------------------------------------------------------------
+// Логи с уровнями и кольцевым буфером: задача пишет в кольцо и выводит,
+// ISR (from_isr) — только в кольцо, без ожидания ITM/UART.
 #pragma once
 
 #include "../common.hpp"
@@ -20,8 +9,7 @@
 #define MCFRAME_LOG_ENTRIES 8u
 #endif
 
-/// Компиляторный порог: 0 — только Error, 3 — всё. Строки уровней выше
-/// порога всё равно остаются в образе, но вызовы отбрасываются на входе.
+/// Порог компиляции: 0 — только Error, 3 — всё.
 #ifndef MCFRAME_LOG_LEVEL
 #define MCFRAME_LOG_LEVEL 3
 #endif
@@ -48,17 +36,17 @@ struct Entry {
 /// Записать сообщение: в кольцо и в platform_log_line.
 void write(Level level, const char* tag, const char* text) noexcept;
 
-/// То же с числом: "label=123". label может быть nullptr.
+/// То же с числом "label=123"; label может быть nullptr.
 void write_u32(Level level, const char* tag, const char* label,
                uint32_t value) noexcept;
 
-/// Из прерывания: только в кольцо, без вывода (ITM/UART могут ждать).
+/// Из прерывания: только в кольцо, без вывода.
 void from_isr(Level level, const char* tag, const char* text) noexcept;
 
 void  set_level(Level level) noexcept;
 Level level() noexcept;
 
-/// Достать самое старое сообщение. false — кольцо пусто.
+/// Достать самое старое сообщение; false — кольцо пусто.
 bool pop(Entry& out) noexcept;
 Size pending() noexcept;
 void clear() noexcept;

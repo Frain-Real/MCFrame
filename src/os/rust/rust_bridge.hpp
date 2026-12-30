@@ -1,9 +1,4 @@
-// os/rust/rust_bridge.hpp
-// ---------------------------------------------------------------------------
-// C ABI для Rust-приложения. Ресурсы (GPIO/SPI/I2C/NVS/net/USB) регистрирует
-// C++-сторона; Rust получает стабильные целочисленные handle и не зависит от
-// C++ ABI/указателей.
-// ---------------------------------------------------------------------------
+// C ABI для Rust: ресурсы регистрирует C++, Rust получает целочисленные handle.
 #pragma once
 
 #include "../common.hpp"
@@ -17,7 +12,7 @@ extern "C" {
 uint64_t mc_uptime_ms(void) noexcept;
 uint64_t mc_epoch_seconds(void) noexcept;
 
-/// GPIO: register принимает hal::IGpioPin*, возвращает handle или -1.
+/// GPIO: hal::IGpioPin* -> handle или -1.
 int mc_gpio_register(void* pin) noexcept;
 int mc_gpio_configure(int handle, uint8_t mode, uint8_t pull, bool initial) noexcept;
 void mc_gpio_set(int handle, bool level) noexcept;

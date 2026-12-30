@@ -5,15 +5,7 @@
 
 namespace embed::config {
 
-    // ────────────────────────────────────────────────────────────────────
-    // Ёмкости модуля времени.
-    //
-    // ЗАЧЕМ МЕНЬШЕ: прежние 16 таймеров + 8 будильников занимали 804 Б
-    // статики (TimerSlot ≈ 32 Б каждый), даже если приложение не создавало
-    // ни одного таймера. Выбирайте по фактическому числу таймеров/будильников.
-    //
-    // Переопределение: -DMCFRAME_TIMER_COUNT=8 -DMCFRAME_ALARM_COUNT=4
-    // ────────────────────────────────────────────────────────────────────
+// Ёмкости модуля времени: -DMCFRAME_TIMER_COUNT=n, -DMCFRAME_ALARM_COUNT=m.
     #ifndef MCFRAME_TIMER_COUNT
     #define MCFRAME_TIMER_COUNT 4u
     #endif
@@ -21,16 +13,14 @@ namespace embed::config {
     #define MCFRAME_ALARM_COUNT 2u
     #endif
     #ifndef MCFRAME_HOOK_COUNT
-    // Два хука занимает само ядро: scheduler::tick_hook и
-    // power::Supervisor::tick_hook (учёт нагрузки и решение о сне).
-    // Третий — запас для приложения; HookSlot стоит 12 Б статики.
+// Два хука заняты ядром (scheduler::tick_hook и power::Supervisor::tick_hook), третий — запас приложения.
     #define MCFRAME_HOOK_COUNT 3u
     #endif
 
     using OsTimer = TimerModule<
-        MCFRAME_TIMER_COUNT,   // MaxTimers
-        MCFRAME_ALARM_COUNT,   // MaxAlarms
-        MCFRAME_HOOK_COUNT     // MaxSystemHooks
+        MCFRAME_TIMER_COUNT,
+        MCFRAME_ALARM_COUNT,
+        MCFRAME_HOOK_COUNT
     >;
 
 }

@@ -1,4 +1,3 @@
-// os/rust/rust_bridge.cpp
 #include "rust_bridge.hpp"
 
 #include "../config/time_config.hpp"
@@ -46,12 +45,12 @@ Registry<embed::usb::Hal, 2>     g_usb;
 
 extern "C" {
 
-/// Записать строку из Rust. Строка обязана быть NUL-terminated.
+/// Строка из Rust (NUL-terminated).
 void mc_log(const char* text) noexcept {
     embed::platform_log_line((text == nullptr) ? "" : text);
 }
 
-/// Спать из задачи Rust. Вне запущенного планировщика — Unavailable.
+/// Вне запущенного планировщика — Unavailable.
 int mc_sleep_ms(uint32_t ms) noexcept {
     if (!embed::scheduler::instance().started()) return static_cast<int>(embed::Status::Unavailable);
     return static_cast<int>(embed::scheduler::instance().sleep_for_ms(ms));

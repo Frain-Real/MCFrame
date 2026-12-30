@@ -1,4 +1,3 @@
-// log.cpp
 #include "log.hpp"
 
 #include "../core/task/sheduler.hpp"
@@ -10,8 +9,8 @@ using embed::log::Entry;
 using embed::log::Level;
 
 Entry  g_ring[embed::log::kEntries]{};
-Size   g_head = 0u;     // куда писать
-Size   g_tail = 0u;     // что читать
+Size   g_head = 0u;
+Size   g_tail = 0u;
 Size   g_count = 0u;
 uint8_t g_min_level = static_cast<uint8_t>(Level::Info);
 
@@ -27,8 +26,7 @@ void copy_text(char* dst, Size cap, const char* src) noexcept {
     dst[i] = '\0';
 }
 
-/// Кольцо переполнено — вытесняем САМОЕ СТАРОЕ: после сбоя важнее последние
-/// сообщения, а не первая строка загрузки.
+// При переполнении вытесняем самое старое сообщение.
 void push_locked(const Entry& e) noexcept {
     if (g_count == embed::log::kEntries) {
         g_tail = (g_tail + 1u) % embed::log::kEntries;

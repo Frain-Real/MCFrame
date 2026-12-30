@@ -1,23 +1,13 @@
-// adc.hpp
 #pragma once
 #include "../common.hpp"
 #include "../config/time_config.hpp"
 
 namespace embed {
 
-// ---------------------------------------------------------------------------
-// Платформенный слой АЦП.
-//
-// ВАЖНО: функции НЕ шаблонные. Прежде platform_adc_pollResult и
-// platform_adc_init были шаблонами, поэтому не могли быть определены в .cpp
-// платформы — модуль был нерабочим по построению.
-//
-// Тип отсчёта фиксирован: 12-битный АЦП умещается в uint16_t.
-// ---------------------------------------------------------------------------
+// Платформенный слой АЦП: функции НЕ шаблонные (определяются в .cpp платформы).
 using AdcSample = uint16_t;
 
-/// Инициализация АЦП. Конфигурация передаётся непрозрачно (void* + размер),
-/// чтобы ядро не зависело от типа HAL-структуры.
+/// cfg — непрозрачная HAL-структура (void* + размер), чтобы ядро не зависело от HAL.
 bool platform_adc_init(const void* cfg, Size cfg_size) noexcept;
 bool platform_adc_start() noexcept;
 bool platform_adc_stop() noexcept;
@@ -35,28 +25,14 @@ void platform_adc_stopDma() noexcept;
 /// Платформа вызывает это из обработчика АЦП.
 void platform_adc_onIrq() noexcept;
 
-/// Задать регулярную последовательность каналов (порядок сканирования).
-/// Реализуется платформой; приложение вызывает до start().
+/// Задать последовательность каналов (порядок сканирования) до start().
 bool platform_adc_setChannels(const uint8_t* channels, Size count) noexcept;
 
-/// Задать время выборки канала (код зависит от платформы).
+/// Время выборки канала (код зависит от платформы).
 bool platform_adc_setSampleTime(uint8_t channel, uint8_t cycles_code) noexcept;
 
-// ---------------------------------------------------------------------------
-// Драйвер АЦП.
-//
-// Исправлено относительно прежней версии:
-//  * таймаут — Timeout с явным сентинелом WaitForever вместо
-//    uint64_t timeout = UINT32_MAX (где UINT32_MAX означал «вечно», будучи
-//    при этом допустимым малым значением, а в copyDmaBlock дефолт
-//    UINT64_MAX молча усекался до uint32_t);
-//  * в циклах ожидания вызывается Kernel::yield() вместо busy-wait;
-//  * DMA-буфер без volatile: volatile заставлял каждое чтение идти в память
-//    и запрещал оптимизацию, не давая защиты от DMA;
-//  * кадры не копируются под критической секцией внутри ISR;
-//  * ping-pong реализован через отдельные половины буфера и корректную
-//    защиту от переполнения.
-// ---------------------------------------------------------------------------
+// Драйвер АЦП: таймауты Timeout/WaitForever, ожидание с yield, DMA-буфер (ping-pong) даёт приложение.
+// DMA-буфер не volatile; кадры не копируются под критической секцией в ISR.
 template <
     typename Kernel,
     typename Hal,
@@ -67,7 +43,7 @@ template <
 class ADC {
 public:
     using SampleT = Sample_;
-    using ConfigT = Hal;          // конфигурация задаётся HAL-платформой
+    using ConfigT = Hal;
 
     enum class Mode : uint8_t { Polling, Async, Dma };
     enum class State : uint8_t { Uninit, Stopped, Running };
@@ -102,16 +78,11 @@ public:
         Timeout  default_timeout = WaitForever;
         bool     dma_circular    = true;
 
-        // Буфер ping-pong предоставляет ПРИЛОЖЕНИЕ.
-        //
-        // Прежде буфер на kDmaTotalSamples лежал статическим членом класса:
-        // при DmaBlockFrames=32 и 16 каналах это 2 КБ BSS даже там, где АЦП
-        // не используется. Плюс размер задавался только шаблоном.
+// DMA-буфер ping-pong предоставляет приложение (размер >= kDmaTotalSamples).
         SampleT* dma_buffer      = nullptr;
         Size     dma_buffer_size = 0u;     // в отсчётах, >= kDmaTotalSamples
     };
 
-    // ─────────────────────────── Инициализация ───────────────────────────
     Status init(const Config& cfg) noexcept {
         if (state_ != State::Uninit) return Status::Busy;
         cfg_   = cfg;
@@ -141,7 +112,6 @@ public:
         return Status::Ok;
     }
 
-    // ─────────────────────────── Пуск / стоп ───────────────────────────
     Status start() noexcept {
         if (state_ == State::Uninit)  return Status::Unavailable;
         if (state_ == State::Running) return Status::Ok;
@@ -177,7 +147,6 @@ public:
         return Status::Ok;
     }
 
-    // ─────────────────────────── Чтение ───────────────────────────
     Status read(uint8_t channel_idx, SampleT& out,
                 Timeout timeout = WaitForever) noexcept {
         if (channel_idx >= kChannels) return Status::InvalidArg;
@@ -202,7 +171,7 @@ public:
         for (;;) {
             if (popFrame(out)) return Status::Ok;
             if (timeoutExpired(start, timeout)) return Status::Timeout;
-            Kernel::yield();          // уступаем CPU вместо busy-wait
+            Kernel::yield();
         }
     }
 
@@ -220,8 +189,7 @@ public:
         return Status::Ok;
     }
 
-    /// Zero-copy доступ к готовому блоку. ВНИМАНИЕ: DMA перезапишет эту
-    /// половину через один период — обрабатывайте немедленно или копируйте.
+/// Zero-copy блок: DMA перезапишет половину через период — обрабатывать сразу или копировать.
     Status acquireDmaBlock(DmaBlock& out, Timeout timeout = WaitForever) noexcept {
         if (state_ == State::Uninit)  return Status::NotFound;
         if (cfg_.mode != Mode::Dma)   return Status::NotSupported;
@@ -236,7 +204,6 @@ public:
         }
     }
 
-    // ─────────────────────── События от платформы ───────────────────────
     /// Вызывается из обработчика АЦП.
     void onConversionComplete() noexcept {
         uint8_t pos = 0u;
@@ -249,7 +216,7 @@ public:
                 current_pos_ = 0u;
                 current_.seq = seq_ + 1u;
             } else if (pos != current_pos_) {
-                continue;                 // пришёл не тот канал — пропускаем
+                continue;
             }
 
             current_.ch[pos] = val;
@@ -341,13 +308,12 @@ private:
     }
 
     void pushFrameFromIsr(const Frame& f) noexcept {
-        // Без Lock: мы уже в прерывании, а критическая секция здесь
-        // включала бы прерывания при выходе из неё.
+// Без Lock: мы в прерывании.
         frame_ring_[frame_head_] = f;
         frame_head_ = (frame_head_ + 1u) % kFrameRing;
 
         if (frame_count_ == kFrameRing) {
-            frame_tail_ = (frame_tail_ + 1u) % kFrameRing;   // выбрасываем старый
+            frame_tail_ = (frame_tail_ + 1u) % kFrameRing;
             frame_overflow_ = true;
             ++frame_overflows_;
         } else {
@@ -380,11 +346,11 @@ private:
     }
 
     void dmaBlockReady(uint32_t half) noexcept {
-        // Вызывается из обработчика DMA: без Lock.
+// Вызывается из обработчика DMA: без Lock.
         ++dma_write_seq_;
         last_half_ = half;
         if ((dma_write_seq_ - dma_read_seq_) > 2u) {
-            dma_read_seq_ = dma_write_seq_ - 2u;   // устаревшее отбрасываем
+            dma_read_seq_ = dma_write_seq_ - 2u;
             dma_overflow_ = true;
         }
     }

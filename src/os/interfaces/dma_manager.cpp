@@ -1,13 +1,10 @@
-// dma_manager.cpp
 #include "dma_manager.hpp"
 
 namespace embed {
 
-// ─────────────────────────────── DmaManager ─────────────────────────────────
 
 DmaManager& DmaManager::instance() noexcept {
-    // Статический POD без динамической инициализации: Meyers-singleton
-    // требовал __cxa_guard_*, которых нет при -nostdlib.
+// Статический POD без __cxa_guard_* (как у DmaManager).
     static DmaManager mgr;
     return mgr;
 }
@@ -24,8 +21,7 @@ Status DmaManager::init() noexcept {
         states_[i] = ChannelState{};
     }
 
-    // Каналы сверх аппаратного лимита помечаем занятыми, чтобы acquire()
-    // никогда их не выдал.
+// Каналы сверх аппаратного лимита помечаем занятыми, чтобы acquire() их не выдал.
     for (uint8_t i = limit; i < config::TOTAL_CHANNELS; ++i) {
         states_[i].occupied = true;
     }
@@ -37,8 +33,7 @@ Status DmaManager::init() noexcept {
 Status DmaManager::acquire(config::DmaRequest request,
                            DmaChannel& outChannel,
                            bool hint_tx) noexcept {
-    // Состояние каналов меняют И задача, и обработчик прерывания DMA
-    // (арбитр завершает работу из ISR), поэтому доступ под критической секцией.
+// Состояние меняют задача и ISR, поэтому доступ под критической секцией.
     Lock lock;
 
     if (!initialized_) return Status::InvalidArg;
@@ -46,9 +41,7 @@ Status DmaManager::acquire(config::DmaRequest request,
         return Status::InvalidArg;
     }
 
-    // Ищем запрос в таблице вместе с направлением.
-    // Для TX/RX-пар (SPI1_RX/SPI1_TX, USART1_TX/...) направление зашито
-    // в сам enum, поэтому hint_tx используется только для пар с общим именем.
+// Ищем запрос в таблице вместе с направлением.
     const config::DeviceMapping* found = nullptr;
     for (uint8_t i = 0; i < config::mappings_count; ++i) {
         if (config::mappings[i].request == request) {
@@ -66,8 +59,7 @@ Status DmaManager::acquire(config::DmaRequest request,
         ChannelState& st = states_[ch_id];
 
         if (st.occupied) {
-            // Тот же запрос уже держит этот канал (арбитр, запускающий работу):
-            // это ВТОРАЯ ССЫЛКА на тот же канал, а не конфликт двух периферий.
+// Тот же запрос на этом канале — вторая ссылка (арбитр -> драйвер).
             if (st.owned && st.request == request && st.holders != 0u &&
                 st.holders != 0xFFu) {
                 ++st.holders;
@@ -102,8 +94,7 @@ Status DmaManager::release(DmaChannel& channel) noexcept {
     ChannelState& st = states_[id];
     if (!st.owned) return Status::Unavailable;
 
-    // Ссылок было больше одной — снимаем только свою, канал остаётся за
-    // другим владельцем (арбитром). Гасим канал, лишь когда ушла последняя.
+// Снимаем только свою ссылку; гасим канал, когда ушла последняя.
     if (st.holders > 1u) {
         --st.holders;
         channel = DmaChannel{};
@@ -113,7 +104,7 @@ Status DmaManager::release(DmaChannel& channel) noexcept {
     platform_dma_stop(id);
     platform_dma_set_callback(id, nullptr, nullptr);
 
-    // Сбрасываем ЕДИНСТВЕННОЕ состояние — то, которое читает onTransferComplete.
+// Сбрасываем единственное состояние, читаемое onTransferComplete.
     st = ChannelState{};
 
     channel = DmaChannel{};
@@ -130,8 +121,7 @@ bool DmaManager::channelAvailable(config::DmaRequest request) const noexcept {
             const uint8_t ch_id = config::mappings[i].channels[k];
             if (ch_id >= config::TOTAL_CHANNELS) continue;
 
-            // Только полностью свободный канал: занятый (даже нашим же
-            // запросом) канал новой работе не отдадут.
+// Только полностью свободный канал.
             if (!states_[ch_id].occupied) return true;
         }
         return false;
@@ -155,7 +145,7 @@ Status DmaManager::configure(uint8_t id, config::DmaRequest request,
     if (!st.owned) return Status::Unavailable;
     if (!buf.buffer || buf.bytes == 0u) return Status::InvalidArg;
 
-    // None == «оставить прежний запрос» (смена буфера).
+// None == оставить прежний запрос (смена буфера).
     const config::DmaRequest eff = (request == config::DmaRequest::None)
                                  ? st.request : request;
 
@@ -168,8 +158,7 @@ Status DmaManager::configure(uint8_t id, config::DmaRequest request,
 
     Status rc;
     if (mem_to_mem) {
-        // Реальная настройка делается в DmaChannel::configureMemToMem,
-        // потому что там есть оба буфера.
+// Настройка памяти делается в configureMemToMem (там оба буфера).
         rc = Status::Ok;
     } else if (tx) {
         rc = platform_dma_configure_mem_to_periph(id, eff, buf, unit_size, prio, trig, burst);
@@ -195,8 +184,7 @@ void DmaManager::onTransferComplete(uint8_t channel_id, Status result) noexcept 
     ChannelState& st = states_[channel_id];
     if (!st.cb) return;
 
-    // Контекст на стеке: колбэк обязан скопировать данные, если сохраняет.
-    // Тип общий с платформенным обработчиком (см. dma_manager.hpp).
+// Контекст на стеке: колбэк обязан скопировать данные, если сохраняет.
     DmaCallbackContext ctx{ channel_id, result, st.cb_arg };
 
     st.cb(&ctx);
@@ -224,7 +212,6 @@ dma::Direction DmaManager::direction(uint8_t id) const noexcept {
     return (id < config::TOTAL_CHANNELS) ? states_[id].direction : dma::Direction::MemToMem;
 }
 
-// ─────────────────────────────── DmaChannel ─────────────────────────────────
 
 const char* DmaChannel::owner() const noexcept {
     if (!valid()) return nullptr;
@@ -274,8 +261,7 @@ Status DmaChannel::configureMemToMem(
     const Status rc = platform_dma_configure_mem_to_mem(id_, src, dst, unitSize, prio, burst);
     if (rc != Status::Ok) return rc;
 
-    // Фиксируем состояние в ЕДИНСТВЕННОМ месте — менеджере.
-    // Смена буфера потом использует dst как актуальный буфер канала.
+// Фиксируем состояние в менеджере: смена буфера использует dst.
     if (mgr.configure(id_, config::DmaRequest::None, dst, true, /*mem_to_mem*/ true,
                       unitSize, prio, dma::Trigger::Software, burst) != Status::Ok) {
         return Status::Unavailable;
@@ -291,8 +277,6 @@ Status DmaChannel::reconfigureBuffer(void* new_buffer, Size new_bytes) noexcept 
     const dma::BufferConfig* old = mgr.buffer(id_);
     if (!old) return Status::Unavailable;
 
-    // Сохраняем ВСЕ прежние параметры вместо жёстко зашитых Byte/Medium/
-    // Hardware/Incrementing, как было раньше.
     const dma::BufferConfig cfg{ new_buffer, new_bytes, old->increment };
     const dma::TransferSize unit = mgr.unitSize(id_);
     const dma::Priority     prio = mgr.priority(id_);

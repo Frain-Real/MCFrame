@@ -1,15 +1,5 @@
-// os/time/rtc.hpp
-// ---------------------------------------------------------------------------
 // RTC wall clock: календарное время, переживающее сброс и глубокий сон.
-//
-// Монотонное время ОС (OsTimer::NowMs) после сброса начинается с нуля. RTC —
-// единственный источник, который продолжает считать в STOP/Standby и хранит
-// epoch. Политика здесь: взять время из backend при старте, отдать его в
-// OsTimer::SyncTime, а после SNTP/ручной установки — записать обратно.
-//
-// Backend — платформенный/бортовой объект. На STM32F1 это аппаратный RTC в
-// backup-домене; на стенде — SoftBackend. WallClock не знает регистров.
-// ---------------------------------------------------------------------------
+// Монотонный OsTimer после сброса начинается с нуля; RTC хранит epoch.
 #pragma once
 
 #include "../common.hpp"
@@ -18,10 +8,7 @@
 
 namespace embed::rtc {
 
-/// Абстракция энергонезависимых секунд. Возврат read():
-///   Ok            — epoch заполнен;
-///   TimeNotSynced — RTC ещё не инициализирован/нет достоверного времени;
-///   NotSupported  — backend не умеет хранить время.
+/// Абстракция энергонезависимых секунд: Ok | TimeNotSynced | NotSupported.
 class Backend {
 public:
     virtual ~Backend() = default;
@@ -30,7 +17,7 @@ public:
     virtual const char* name() const noexcept = 0;
 };
 
-/// Программный backend для стенда и плат без RTC. Время живёт только в RAM.
+/// Программный backend для стенда и плат без RTC (время только в RAM).
 class SoftBackend final : public Backend {
 public:
     Status read(uint64_t& epoch_sec) noexcept override {
@@ -63,32 +50,24 @@ public:
     WallClock(const WallClock&) = delete;
     WallClock& operator=(const WallClock&) = delete;
 
-    /// Привязать backend. nullptr отвязывает.
     void attach(Backend* backend) noexcept;
 
     bool attached() const noexcept { return backend_ != nullptr; }
 
-    /// Прочитать RTC и синхронизировать OsTimer. Если RTC пуст, но OsTimer
-    /// уже имеет время (например, установлен приложением), записать его в RTC.
-    /// Возврат: Ok | TimeNotSynced | NotSupported | InvalidArg.
+/// Синхронизировать OsTimer с RTC; если RTC пуст, а время ОС есть — записать его в RTC.
     Status init() noexcept;
 
-    /// Прочитать RTC и применить к OsTimer, не записывая обратно.
     Status sync_from_rtc() noexcept;
 
-    /// Взять текущее время OsTimer и сохранить в RTC.
     Status persist() noexcept;
 
-    /// Установить календарное время (epoch UTC) и сохранить в RTC.
     Status set_epoch(uint64_t epoch_sec) noexcept;
 
-    /// Текущее epoch-время ОС. 0 — время не синхронизировано.
+/// Текущее epoch-время ОС; 0 — время не синхронизировано.
     uint64_t epoch() noexcept;
 
-    /// Календарное представление. При отсутствии времени — 1970-01-01.
     DateTime now() noexcept;
 
-    /// Смещение/точность RTC в ppm (0 — неизвестно).
     int16_t ppm() const noexcept { return ppm_; }
     void set_ppm(int16_t ppm) noexcept { ppm_ = ppm; }
 
