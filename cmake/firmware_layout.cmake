@@ -55,8 +55,9 @@ else()
     set(_layout_boot "20K")
     set(_layout_total "128K")
     # F1 flat не имеет OTA-загрузчика, но может иметь NVS. Чтобы не
-    # пересекаться, делим хвост: слоты 50K+50K, NVS 2K, meta 2K и
-    # backup 2K. F1 slot: boot 20K, слоты 52K+52K, meta 2K и backup 2K (-Oz).
+    # пересекаться, делим хвост: слоты 50K+50K, NVS 2K, meta 2K; backup
+    # включается только явно (AUTO для F1 flat его выключает, и хвост 4K).
+    # F1 slot: boot 20K, слоты 52K+52K, meta 2K и backup 2K (-Oz).
     if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "flat")
         set(_layout_slot "50K")
         set(_layout_meta "2K")
@@ -165,7 +166,9 @@ else()
     math(EXPR _slot0_off  "0 + ${_boot_size}")
     math(EXPR _slot1_off  "${_slot0_off} + ${_slot_size}")
     if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "flat")
-        # Хвост: [NVS 2K][meta 2K][backup 2K] — с 122 КБ до 128 КБ.
+        # Хвост: [NVS 2K][meta 2K][backup при MCFRAME_META_BACKUP=ON].
+        # При умолчаниях backup=0, поэтому NVS начинается с 124 КБ
+        # (126976 Б) — это и есть предел flat-образа в линкере.
         math(EXPR _nvs_offset "${_flash_total} - ${_nvs_size} - ${_meta_size} - ${_meta_backup_size}")
         math(EXPR _meta_off   "${_nvs_offset} + ${_nvs_size}")
         math(EXPR _meta_backup_off "${_meta_off} + ${_meta_size}")

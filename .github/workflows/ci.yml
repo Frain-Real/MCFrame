@@ -258,10 +258,13 @@ jobs:
       - name: Flat image
         run: ./build.sh stm32 Release
 
-      - name: "Size budget (flat: вся Flash 128 КБ)"
+      - name: "Size budget (flat: до NVS/meta; лимит из раскладки)"
         run: |
+          FLAT_LIMIT="$(sed -n 's/^MCFRAME_NVS_OFFSET:INTERNAL=//p' .build/stm32/CMakeCache.txt)"
+          test -n "$FLAT_LIMIT"
+          echo "F1 flat image limit (_nvs_offset): $FLAT_LIMIT"
           tools/check_size.sh .build/stm32/bootloader_fw.bin 20480 "bootloader"
-          tools/check_size.sh .build/stm32/example_fw.bin 131072 "example flat"
+          tools/check_size.sh .build/stm32/example_fw.bin "$FLAT_LIMIT" "example flat"
           arm-none-eabi-size .build/stm32/example/example_fw
 
       - name: Flat + shell image
@@ -271,7 +274,9 @@ jobs:
 
       - name: Size budget (flat + shell)
         run: |
-          tools/check_size.sh .build/stm32/example_fw.bin 131072 "example flat+shell"
+          FLAT_LIMIT="$(sed -n 's/^MCFRAME_NVS_OFFSET:INTERNAL=//p' .build/stm32/CMakeCache.txt)"
+          test -n "$FLAT_LIMIT"
+          tools/check_size.sh .build/stm32/example_fw.bin "$FLAT_LIMIT" "example flat+shell"
 
       - name: Slot image
         run: |
