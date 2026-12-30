@@ -48,6 +48,7 @@ struct Peer {
     bool synack_done = false;
     bool udp_done = false;
     bool rst_on_syn = false;
+    bool no_synack = false;
     uint16_t syn_window = 0u;
     uint32_t peer_ack = 0u;
     uint32_t host_seq = 0u;
@@ -112,7 +113,7 @@ struct Peer {
             hal->len_ = 0u;
             return;
         }
-        if (type == 0x0800u && !synack_done) {
+        if (type == 0x0800u && !synack_done && !no_synack) {
             const uint8_t* ip = f + 14;
             if (ip[9] != 6u) return;
             const Size ihl = Size(ip[0] & 0x0Fu) * 4u;
@@ -462,6 +463,17 @@ int main() {
     check("tcp recv after rst unavailable",
           w != nullptr && w->recv(rb, 1u, rg2, 50u) == Status::Unavailable && rg2 == 0u);
     if (w != nullptr) w->close();
+
+    // --- TCP connect timeout closes the socket ---
+    net::Socket* c1 = nullptr;
+    check("tcp6 create", f.create(net::Protocol::Tcp, c1) == Status::Ok && c1 != nullptr);
+    peer.synack_done = false;
+    peer.no_synack = true;
+    check("tcp connect timeout",
+          c1 != nullptr && c1->connect(remote, 50u) == Status::Timeout);
+    check("tcp connect timeout closes socket", c1 != nullptr && !c1->open());
+    peer.no_synack = false;
+    if (c1 != nullptr) c1->close();
 
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");

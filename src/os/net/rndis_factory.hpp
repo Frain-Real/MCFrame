@@ -337,13 +337,15 @@ inline Status RndisSocket::connect(const Endpoint& remote, uint32_t timeout_ms) 
     if (proto_ == Protocol::Udp) return Status::Ok;
     uint8_t mac[6]{};
     Status st = owner_->resolve_mac(remote.addr, mac, timeout_ms);
-    if (st != Status::Ok) return st;
+    if (st != Status::Ok) { close(); return st; }
     snd_una_ = seq_;
     peer_window_ = 0u;
     st = send_tcp(0x02u, nullptr, 0u);                   // SYN
-    if (st != Status::Ok) return st;
+    if (st != Status::Ok) { close(); return st; }
     state_ = State::SynSent;
-    return wait_established(timeout_ms);
+    st = wait_established(timeout_ms);
+    if (st != Status::Ok) { close(); return st; }
+    return Status::Ok;
 }
 inline Status RndisSocket::wait_established(uint32_t timeout_ms) noexcept {
     const bool timed = config::OsTimer::TimeAvailable();
