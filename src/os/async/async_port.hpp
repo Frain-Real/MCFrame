@@ -88,9 +88,12 @@ public:
             if (st != Status::Ok) return st;
 
             // Hal обязан вернуть реально переданное число байт.
+            // Ok с нулём переданных байт — нарушение контракта: нельзя
+            // считать это полной порцией (иначе данные молча теряются),
+            // и нельзя крутиться вечно в ожидании прогресса.
             Size done = last_completion_.transferred();
-            if (done == 0u) done = chunk;
             if (done > chunk) done = chunk;
+            if (done == 0u) return Status::Fault;
             sent += done;
         }
         return Status::Ok;

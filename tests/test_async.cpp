@@ -188,6 +188,19 @@ struct HalDma {
     }
 };
 
+struct HalZeroProgress {
+    static Strategy strategy() noexcept { return Strategy::Async; }
+
+    static Status startWrite(completion& c, const void*, Size) noexcept {
+        (void)c.post_ok(0u);          // «успех», но ничего не передано
+        return Status::Ok;
+    }
+    static Status startRead(completion& c, void*, Size) noexcept {
+        (void)c.post_ok(0u);
+        return Status::Ok;
+    }
+};
+
 task     g_tick_tcb;
 uint32_t        g_tick_stack[64];
 
@@ -753,6 +766,16 @@ int main() {
         config::OsTimer::TickIsr();
         check("удалённый таймер больше не постит invoke",
               dt_wq.empty() && g_dt_calls == 1);
+    }
+
+    (void)std::puts("zero transferred chunk:");
+    {
+        using PortZero = AsyncPort<HalZeroProgress>;
+        PortZero port;
+        g_bus.reset();
+        const Status st = port.write("abc", 3u, 50u);
+        check("write() с done==0 не считается успехом", st == Status::Fault);
+        check("в железо ничего не записано", g_bus.tx_len == 0u);
     }
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
