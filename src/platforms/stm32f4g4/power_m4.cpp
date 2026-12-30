@@ -33,6 +33,60 @@ uint32_t ceil_seconds(uint32_t ms) noexcept {
     if ((ms % 1000u) != 0u || s == 0u) ++s;
     return s;
 }
+
+template <typename Reg>
+bool wait_value(Reg& reg, uint32_t mask, uint32_t want, uint32_t limit) noexcept {
+    while ((reg & mask) != want) {
+        if (--limit == 0u) return false;
+    }
+    return true;
+}
+
+struct ClockState {
+    uint32_t cr;
+    uint32_t pllcfgr;
+    uint32_t cfgr;
+    uint32_t acr;
+    uint32_t sysclk;
+};
+
+ClockState save_clock() noexcept {
+    return ClockState{RCC->CR, RCC->PLLCFGR, RCC->CFGR, FLASH->ACR, SystemCoreClock};
+}
+
+bool restore_clock(const ClockState& saved) noexcept {
+    // STOP оставляет ядро на HSI. Сначала штатно переходим на HSI, затем
+    // возвращаем PLL/HSE и только после этого — делители и SW.
+    RCC->CR |= RCC_CR_HSION;
+    if (!wait_value(RCC->CR, RCC_CR_HSIRDY, RCC_CR_HSIRDY, 1000000u)) return false;
+    RCC->CFGR = (RCC->CFGR & ~(RCC_CFGR_SW | RCC_CFGR_SWS)) | RCC_CFGR_SW_HSI;
+    if (!wait_value(RCC->CFGR, RCC_CFGR_SWS, RCC_CFGR_SWS_HSI, 1000000u)) return false;
+
+    RCC->CR &= ~RCC_CR_PLLON;
+    if (!wait_value(RCC->CR, RCC_CR_PLLRDY, 0u, 1000000u)) return false;
+    RCC->PLLCFGR = saved.pllcfgr;
+
+    if ((saved.cr & RCC_CR_HSEON) != 0u) {
+        RCC->CR |= RCC_CR_HSEON;
+        if (!wait_value(RCC->CR, RCC_CR_HSERDY, RCC_CR_HSERDY, 1000000u)) return false;
+    }
+    FLASH->ACR = (FLASH->ACR & ~FLASH_ACR_LATENCY) | (saved.acr & FLASH_ACR_LATENCY);
+
+    if ((saved.cr & RCC_CR_PLLON) != 0u) {
+        RCC->CR |= RCC_CR_PLLON;
+        if (!wait_value(RCC->CR, RCC_CR_PLLRDY, RCC_CR_PLLRDY, 1000000u)) return false;
+    }
+
+    RCC->CFGR = (RCC->CFGR & ~(RCC_CFGR_SW | RCC_CFGR_SWS)) |
+                (saved.cfgr & ~(RCC_CFGR_SW | RCC_CFGR_SWS));
+    RCC->CFGR = (RCC->CFGR & ~(RCC_CFGR_SW | RCC_CFGR_SWS)) |
+                (saved.cfgr & RCC_CFGR_SW);
+    if (!wait_value(RCC->CFGR, RCC_CFGR_SWS, saved.cfgr & RCC_CFGR_SWS, 1000000u)) {
+        return false;
+    }
+    SystemCoreClock = saved.sysclk;
+    return true;
+}
 }
 
 uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
@@ -61,6 +115,9 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     EXTI->IMR |= (1u << RTC_WAKEUP_EXTI_LINE);
     NVIC->ISER[0] = (1u << RTC_WKUP_IRQn);
 
+    // STOP сбрасывает PLL/HSE: сохраняем тактирование до остановки ядра.
+    const ClockState clock = save_clock();
+
     // STOP: LPDS=1, PDDS=0; SLEEPDEEP=1.
     PWR->CR = (PWR->CR | PWR_CR_LPDS) & ~PWR_CR_PDDS;
     SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
@@ -69,6 +126,7 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
 
     // После STOP ядро снова на HSI: восстановить PLL/часы.
+    if (!restore_clock(clock)) SystemCoreClock = 16000000u;
     SystemInit();
 
     EXTI->IMR &= ~(1u << RTC_WAKEUP_EXTI_LINE);

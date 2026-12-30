@@ -38,6 +38,11 @@ void fakeWfi() noexcept {
         (g_rtc.wucksel() == RTC_CR_WUCKSEL_CK_SPRE);
     g_core.wake_irq_enabled_at_wfi = g_nvic.enabled(RTC_WKUP_IRQn);
     g_core.wake_exti_enabled_at_wfi = g_exti.enabled(RTC_WAKEUP_EXTI_LINE);
+    // STOP переводит ядро на HSI и сбрасывает PLL/HSE.
+    g_rcc.regs.CR = RCC_CR_HSION;
+    g_rcc.regs.CFGR = 0u;
+    g_flash.regs.ACR = 0u;
+    SystemCoreClock = 16000000u;
     if (g_core.wake_timer_configured_at_wfi && g_core.wake_irq_enabled_at_wfi &&
         g_core.wake_exti_enabled_at_wfi) {
         g_rtc.fire_wakeup();
@@ -117,9 +122,59 @@ static void test_one_second_boundary() noexcept {
     EXPECT(g_core.wutr_at_wfi == 0u, "1 s sleep programs WUTR=0");
 }
 
+static void test_clock_restore_with_hse_pll() noexcept {
+    reset_all();
+    const uint32_t pllcfgr = 0x24003010u;
+    const uint32_t cfgr = RCC_CFGR_SW_PLL | (0x5u << 4) | (0x4u << 10) | (0x4u << 13);
+    const uint32_t acr = 0x5u;
+    g_rcc.regs.CR = RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON;
+    g_rcc.regs.PLLCFGR = pllcfgr;
+    g_rcc.regs.CFGR = cfgr;
+    g_flash.regs.ACR = acr;
+    SystemCoreClock = 168000000u;
+
+    const uint32_t slept = embed::platform::power_deep_sleep(2000u);
+    EXPECT(slept == 2000u, "clock restore sleep reports requested ms");
+    EXPECT(!g_core.stuck_in_stop, "clock restore wakeup source armed");
+    EXPECT((g_rcc.cr() & (RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON)) ==
+               (RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON),
+           "HSI/HSE/PLL re-enabled after STOP");
+    EXPECT((g_rcc.cr() & (RCC_CR_HSIRDY | RCC_CR_HSERDY | RCC_CR_PLLRDY)) ==
+               (RCC_CR_HSIRDY | RCC_CR_HSERDY | RCC_CR_PLLRDY),
+           "HSI/HSE/PLL ready after STOP");
+    EXPECT(g_rcc.regs.PLLCFGR == pllcfgr, "PLLCFGR restored");
+    EXPECT((g_rcc.cfgr() & RCC_CFGR_SW) == RCC_CFGR_SW_PLL, "SW restored to PLL");
+    EXPECT(g_rcc.sws() == RCC_CFGR_SWS_PLL, "SWS reports PLL after restore");
+    EXPECT((g_rcc.cfgr() & (RCC_CFGR_HPRE | RCC_CFGR_PPRE1 | RCC_CFGR_PPRE2)) ==
+               (cfgr & (RCC_CFGR_HPRE | RCC_CFGR_PPRE1 | RCC_CFGR_PPRE2)),
+           "bus prescalers restored");
+    EXPECT((g_flash.regs.ACR & FLASH_ACR_LATENCY) == acr,
+           "flash latency restored");
+    EXPECT(SystemCoreClock == 168000000u, "SystemCoreClock restored");
+}
+
+static void test_clock_restore_without_hse() noexcept {
+    reset_all();
+    g_rcc.regs.CR = RCC_CR_HSION | RCC_CR_PLLON;
+    g_rcc.regs.PLLCFGR = 0x20003000u;
+    g_rcc.regs.CFGR = RCC_CFGR_SW_PLL;
+    SystemCoreClock = 80000000u;
+
+    const uint32_t slept = embed::platform::power_deep_sleep(2000u);
+    EXPECT(slept == 2000u, "PLL-from-HSI sleep reports requested ms");
+    EXPECT((g_rcc.cr() & RCC_CR_HSEON) == 0u, "HSE stays disabled if it was off");
+    EXPECT((g_rcc.cr() & (RCC_CR_HSION | RCC_CR_PLLON)) ==
+               (RCC_CR_HSION | RCC_CR_PLLON),
+           "HSI+PLL re-enabled after STOP");
+    EXPECT(g_rcc.sws() == RCC_CFGR_SWS_PLL, "SWS reports PLL after restore");
+    EXPECT(SystemCoreClock == 80000000u, "SystemCoreClock restored without HSE");
+}
+
 int main() {
     test_wakeup_source_1hz();
     test_one_second_boundary();
+    test_clock_restore_with_hse_pll();
+    test_clock_restore_without_hse();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;
