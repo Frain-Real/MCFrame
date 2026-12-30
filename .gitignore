@@ -2,3 +2,6 @@
 build/
 rust/mcframe_app/target/
 .cargo-home/
+
+__pycache__/
+*.pyc
