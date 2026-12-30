@@ -6,6 +6,7 @@
 // Запуск: ctest --test-dir .build/mock --output-on-failure
 // ---------------------------------------------------------------------------
 #include "os/big_math.hpp"
+#include "os/common.hpp"
 #include "os/core/memory/memory_manager.hpp"
 #include "os/config/time_config.hpp"
 #include "os/core/primitives/semaphore.hpp"
@@ -921,6 +922,41 @@ void test_semaphore_counters() {
           bs_isr.wait() == Status::Ok);
 }
 
+// ───────────────────────── вложенная критическая секция ─────────────────────
+// Mock считает уровень вложенности: critical_enter() возвращает предыдущий
+// уровень. Если деструктор Lock после unlock_early() вызовет critical_exit()
+// ещё раз, внешняя секция окажется преждевременно снята.
+uint32_t critical_level_probe() {
+    const uint32_t level = embed::platform::ops().critical_enter();
+    embed::platform::ops().critical_exit(level);
+    return level;
+}
+
+void test_nested_critical_section() {
+    (void)std::puts("nested critical section:");
+
+    check_eq<unsigned>("исходный уровень прерываний",
+                       critical_level_probe(), 0u);
+    {
+        embed::Lock outer;
+        {
+            embed::Lock inner;
+            check_eq<unsigned>("уровень внутри двух Lock",
+                               critical_level_probe(), 2u);
+            embed::unlock_early(inner);
+            check_eq<unsigned>("unlock_early снял только внутренний",
+                               critical_level_probe(), 1u);
+            embed::unlock_early(inner);
+            check_eq<unsigned>("повторный unlock_early — no-op",
+                               critical_level_probe(), 1u);
+        }
+        check_eq<unsigned>("деструктор inner не снял внешнюю секцию",
+                           critical_level_probe(), 1u);
+    }
+    check_eq<unsigned>("после выхода из outer уровень 0",
+                       critical_level_probe(), 0u);
+}
+
 } // namespace
 
 int main() {
@@ -936,6 +972,7 @@ int main() {
     test_utilities();
     test_atomic();
     test_semaphore_counters();
+    test_nested_critical_section();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {
