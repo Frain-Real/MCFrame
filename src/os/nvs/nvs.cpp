@@ -545,7 +545,7 @@ Status Store::compact() noexcept {
             st = cipher_->open(nonce, key, std::strlen(key),
                                record_, e.value_len, plain_, plain_len);
             if (st != Status::Ok) return st;
-            st = append(other, pos, key, plain_, plain_len, 0u);
+            st = append(other, pos, key, plain_, plain_len, kFlagEncrypted);
         } else {
             if (value_len > sizeof(plain_)) return Status::Corruption;
             st = read_value(e, plain_);
