@@ -454,7 +454,11 @@ add_executable(mc_tests_build_config test_build_config.cpp)
 target_link_libraries(mc_tests_build_config PRIVATE MCFrame::MCFrame)
 target_include_directories(mc_tests_build_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_definitions(mc_tests_build_config PRIVATE
-    MCFRAME_EXPECTED_MAX_CORES=${MCFRAME_MAX_CORES})
+    MCFRAME_EXPECTED_MAX_CORES=${MCFRAME_MAX_CORES}
+    MCFRAME_EXPECTED_MAX_PRIORITIES=${MCFRAME_MAX_PRIORITIES}
+    MCFRAME_EXPECTED_MAX_TASKS=${MCFRAME_MAX_TASKS}
+    MCFRAME_EXPECTED_NVS_VALUE_MAX=${MCFRAME_NVS_VALUE_MAX}
+    MCFRAME_EXPECTED_NVS_MAX_KEYS=${MCFRAME_NVS_MAX_KEYS})
 add_test(NAME build_config COMMAND mc_tests_build_config)
 set_tests_properties(build_config PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
 

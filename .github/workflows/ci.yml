@@ -63,6 +63,12 @@ jobs:
           - name: global-allocator
             # ASan перехватывает malloc до main() и конфликтует с override.
             cmake_args: -DMCFRAME_OVERRIDE_GLOBAL_ALLOCATOR=ON
+          - name: config-limits
+            cmake_args: >-
+              -DMCFRAME_MAX_PRIORITIES=16
+              -DMCFRAME_MAX_TASKS=16
+              -DMCFRAME_NVS_VALUE_MAX=1024
+              -DMCFRAME_NVS_MAX_KEYS=128
     steps:
       - uses: actions/checkout@v4
 
@@ -83,6 +89,16 @@ jobs:
           ctest --test-dir .build/options -R '^build_config$' -V \
             --output-on-failure | tee /tmp/max-cores.log
           grep -q "MCFRAME_MAX_CORES: actual=2 expected=2 (OK)" /tmp/max-cores.log
+
+      - name: Verify documented config options reached the build
+        if: matrix.name == 'config-limits'
+        run: |
+          ctest --test-dir .build/options -R '^build_config$' -V \
+            --output-on-failure | tee /tmp/config-limits.log
+          grep -q "MCFRAME_MAX_PRIORITIES: actual=16 expected=16 (OK)" /tmp/config-limits.log
+          grep -q "MCFRAME_MAX_TASKS: actual=16 expected=16 (OK)" /tmp/config-limits.log
+          grep -q "MCFRAME_NVS_VALUE_MAX: actual=1024 expected=1024 (OK)" /tmp/config-limits.log
+          grep -q "MCFRAME_NVS_MAX_KEYS: actual=128 expected=128 (OK)" /tmp/config-limits.log
 
   target-plan:
     name: target-matrix

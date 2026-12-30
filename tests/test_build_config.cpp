@@ -10,11 +10,25 @@
 #include <cstdint>
 
 #include "os/config/os_config.hpp"
+#include "os/core/memory/memory_manager.hpp"
+#include "os/nvs/nvs.hpp"
 
 #include <cstdio>
 
 #ifndef MCFRAME_EXPECTED_MAX_CORES
 #error "MCFRAME_EXPECTED_MAX_CORES должен задаваться из CMake"
+#endif
+#ifndef MCFRAME_EXPECTED_MAX_PRIORITIES
+#error "MCFRAME_EXPECTED_MAX_PRIORITIES должен задаваться из CMake"
+#endif
+#ifndef MCFRAME_EXPECTED_MAX_TASKS
+#error "MCFRAME_EXPECTED_MAX_TASKS должен задаваться из CMake"
+#endif
+#ifndef MCFRAME_EXPECTED_NVS_VALUE_MAX
+#error "MCFRAME_EXPECTED_NVS_VALUE_MAX должен задаваться из CMake"
+#endif
+#ifndef MCFRAME_EXPECTED_NVS_MAX_KEYS
+#error "MCFRAME_EXPECTED_NVS_MAX_KEYS должен задаваться из CMake"
 #endif
 
 namespace {
@@ -35,10 +49,30 @@ int main() {
     static_assert(embed::config::kMaxCores ==
                       static_cast<uint32_t>(MCFRAME_EXPECTED_MAX_CORES),
                   "MCFRAME_MAX_CORES в сборке не совпал с опцией CMake");
+    static_assert(embed::config::kMaxPriority ==
+                      static_cast<uint32_t>(MCFRAME_EXPECTED_MAX_PRIORITIES),
+                  "MCFRAME_MAX_PRIORITIES в сборке не совпал с опцией CMake");
+    static_assert(embed::kMaxTrackedTasks ==
+                      static_cast<uint32_t>(MCFRAME_EXPECTED_MAX_TASKS),
+                  "MCFRAME_MAX_TASKS в сборке не совпал с опцией CMake");
+    static_assert(embed::nvs::kMaxValueLen ==
+                      static_cast<uint32_t>(MCFRAME_EXPECTED_NVS_VALUE_MAX),
+                  "MCFRAME_NVS_VALUE_MAX в сборке не совпал с опцией CMake");
+    static_assert(embed::nvs::kMaxKeys ==
+                      static_cast<uint32_t>(MCFRAME_EXPECTED_NVS_MAX_KEYS),
+                  "MCFRAME_NVS_MAX_KEYS в сборке не совпал с опцией CMake");
 
     std::printf("=== build options ===\n");
     expect("MCFRAME_MAX_CORES", embed::config::kMaxCores,
            static_cast<uint32_t>(MCFRAME_EXPECTED_MAX_CORES));
+    expect("MCFRAME_MAX_PRIORITIES", embed::config::kMaxPriority,
+           static_cast<uint32_t>(MCFRAME_EXPECTED_MAX_PRIORITIES));
+    expect("MCFRAME_MAX_TASKS", embed::kMaxTrackedTasks,
+           static_cast<uint32_t>(MCFRAME_EXPECTED_MAX_TASKS));
+    expect("MCFRAME_NVS_VALUE_MAX", embed::nvs::kMaxValueLen,
+           static_cast<uint32_t>(MCFRAME_EXPECTED_NVS_VALUE_MAX));
+    expect("MCFRAME_NVS_MAX_KEYS", embed::nvs::kMaxKeys,
+           static_cast<uint32_t>(MCFRAME_EXPECTED_NVS_MAX_KEYS));
 
     return g_failed == 0 ? 0 : 1;
 }

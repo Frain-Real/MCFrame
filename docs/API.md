@@ -601,7 +601,7 @@ embed::rust::run();        // если Rust-приложение слинков�
 | `MCFRAME_BOOT_SECURITY` | `crc` / `sha` / `signed` | политика целостности загрузки; раскрывается в `MCFRAME_BOOT_VERIFY_HASH`/`MCFRAME_BOOT_REQUIRE_SIGNATURE` |
 | `MCFRAME_MAX_CORES` | 1 (1..16) | ячеек ядер |
 | `MCFRAME_MAX_PRIORITIES` | 8 (2..32) | уровней приоритета |
-| `MCFRAME_MAX_TASKS` | 8 | число отслеживаемых менеджером памяти задач (≤ `task::kMaxTasks = 32`) |
+| `MCFRAME_MAX_TASKS` | 8 (1..32) | число отслеживаемых менеджером памяти задач (≤ `task::kMaxTasks = 32`) |
 | `MCFRAME_META_BACKUP` | `AUTO` / `ON` / `OFF` | резервная копия метаданных OTA |
 | `MCFRAME_32BIT` | OFF (только mock) | 32-битная host-сборка |
 | `MCFRAME_SANITIZE` | OFF | ASan/UBSan для mock-тестов |
@@ -619,9 +619,9 @@ embed::rust::run();        // если Rust-приложение слинков�
 | `MCFRAME_TIME_SLICE_TICKS` | 0 | квант round-robin (0 — без) |
 | `MCFRAME_LOG_ENTRIES` / `LOG_LEVEL` | 8 / 3 | кольцо логов / порог (0 Error..3 Debug) |
 | `MCFRAME_NVS_FLASH_SIZE` | по цели | размер области NVS |
-| `MCFRAME_NVS_VALUE_MAX` / `MCFRAME_NVS_MAX_KEYS` | 512 / по цели | лимиты значения/ключей NVS |
+| `MCFRAME_NVS_VALUE_MAX` / `MCFRAME_NVS_MAX_KEYS` | 512 (1..4096) / 64 (1..1024) | лимиты значения/ключей NVS |
 
-Макросы конфигурации (в заголовках, могут переопределяться toolchain'ом): `MCFRAME_TIMER_COUNT`, `MCFRAME_ALARM_COUNT`, `MCFRAME_HOOK_COUNT`; `MCFRAME_MAX_TASKS`; `MCFRAME_BOOT_VERIFY_HASH`, `MCFRAME_BOOT_REQUIRE_SIGNATURE`. `MCFrame::MCFrame` — основная интерфейсная цель, `MCFrame::Tls` — TLS-зависимости; для линковки Rust вручную нужны `-Wl,--undefined=mc_log,mc_sleep_ms,mc_uptime_ms` (см. `rust/mcframe_app` и `src/os/rust/rust_bridge.hpp`). Проверка матрицы целей — `python3 tools/target_plan.py --check`; размеры — `tools/check_size.sh`; покрытие — `tools/coverage.sh`; прошивка C3 — `tools/mcflash.py` (+ тесты `tools/test_mcflash.py`).
+Макросы конфигурации (в заголовках, могут переопределяться toolchain'ом): `MCFRAME_TIMER_COUNT`, `MCFRAME_ALARM_COUNT`, `MCFRAME_HOOK_COUNT`; `MCFRAME_BOOT_VERIFY_HASH`, `MCFRAME_BOOT_REQUIRE_SIGNATURE`. Ёмкости `MCFRAME_MAX_CORES`, `MCFRAME_MAX_PRIORITIES`, `MCFRAME_MAX_TASKS`, `MCFRAME_NVS_VALUE_MAX`, `MCFRAME_NVS_MAX_KEYS` задаются одноимёнными CMake-опциями (значения по умолчанию совпадают с `#ifndef` в заголовках). `MCFrame::MCFrame` — основная интерфейсная цель, `MCFrame::Tls` — TLS-зависимости; для линковки Rust вручную нужны `-Wl,--undefined=mc_log,mc_sleep_ms,mc_uptime_ms` (см. `rust/mcframe_app` и `src/os/rust/rust_bridge.hpp`). Проверка матрицы целей — `python3 tools/target_plan.py --check`; размеры — `tools/check_size.sh`; покрытие — `tools/coverage.sh`; прошивка C3 — `tools/mcflash.py` (+ тесты `tools/test_mcflash.py`).
 
 ## <a id="tests"></a>Тесты, CI и fuzz
 
