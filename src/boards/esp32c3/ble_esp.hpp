@@ -60,6 +60,7 @@ public:
                             BleGattNotifyCallback cb, void* ctx) noexcept override;
     Status set_value(uint16_t handle, const void* data, Size len) noexcept override;
     uint32_t caps() const noexcept override;
+    void set_provisioning_status(const char* text) noexcept;
 
 private:
     static void host_task(void* arg);
@@ -125,6 +126,7 @@ private:
     uint8_t custom_count_ = 0u;
     char ssid_[33]{};
     char pass_[65]{};
+    char prov_status_[32]{};
     QueueHandle_t queue_ = nullptr;
     StaticQueue_t queue_storage_{};
     BleEvent queue_buf_[8]{};
@@ -132,5 +134,7 @@ private:
     StaticTask_t task_storage_{};
     StackType_t task_stack_[4096]{};
 };
+
+void ble_provisioning_status(const char* text) noexcept;
 
 } // namespace embed::esp32c3
