@@ -515,6 +515,16 @@ void test_msc() {
     check("data written", hal.writes >= 2u);
     check("data/CSW", hal.ep_len == 13u && hal.out[0] == 'U' && hal.out[1] == 'S');
 
+    // Многоблочное чтение: 3 блока, в буфер по блоку не поместится.
+    uint8_t cbw_rm[31]{};
+    std::memcpy(cbw_rm, cbw, sizeof(cbw));
+    cbw_rm[8] = 0x00; cbw_rm[9] = 0x06;          // dlen = 1536
+    cbw_rm[17] = 0; cbw_rm[18] = 0; cbw_rm[19] = 0; cbw_rm[20] = 4;  // LBA 4
+    cbw_rm[22] = 0; cbw_rm[23] = 3;              // 3 блока
+    hal.writes = 0u;
+    check("READ10 multi-block", msc.handle_cbw(cbw_rm, sizeof(cbw_rm), hal) == Status::Ok &&
+          hal.writes == 4u && hal.ep_len == 13u && msc.last_status() == 0u);
+
     uint8_t wr[512]{};
     wr[0] = 0x5Au;
     uint8_t cbw_w[31]{};
@@ -523,6 +533,20 @@ void test_msc() {
     cbw_w[8] = 0x00; cbw_w[9] = 0x02;
     check("WRITE10", msc.handle_cbw(cbw_w, sizeof(cbw_w), hal, wr, sizeof(wr)) == Status::Ok &&
           block.last_write == 2u && block.last_count == 1u && block.last_byte == 0x5Au);
+
+    uint8_t wr_multi[1024]{};
+    wr_multi[0] = 0xA1u;
+    wr_multi[512] = 0xB2u;
+    uint8_t cbw_wm[31]{};
+    std::memcpy(cbw_wm, cbw_w, sizeof(cbw_w));
+    cbw_wm[8] = 0x00; cbw_wm[9] = 0x04;          // dlen = 1024
+    cbw_wm[17] = 0; cbw_wm[18] = 0; cbw_wm[19] = 0; cbw_wm[20] = 8;  // LBA 8
+    cbw_wm[22] = 0; cbw_wm[23] = 2;              // 2 блока
+    const uint32_t wc_before = block.write_calls;
+    check("WRITE10 multi-block",
+          msc.handle_cbw(cbw_wm, sizeof(cbw_wm), hal, wr_multi, sizeof(wr_multi)) == Status::Ok &&
+          block.write_calls == wc_before + 2u && block.last_write == 9u &&
+          block.last_byte == 0xB2u && msc.last_status() == 0u);
 
     uint8_t cbw_rovf[31]{};
     std::memcpy(cbw_rovf, cbw, sizeof(cbw));
@@ -553,6 +577,29 @@ void test_msc() {
     hal.writes = 0u;
     check("INQUIRY", msc.handle_cbw(cbw2, sizeof(cbw2), hal) == Status::Ok);
     check("INQUIRY data", hal.writes >= 2u);
+
+    uint8_t cbw_rc16[31]{};
+    std::memcpy(cbw_rc16, cbw2, sizeof(cbw2));
+    cbw_rc16[15] = 0x9Eu; cbw_rc16[16] = 0x10u;   // READ CAPACITY(16)
+    cbw_rc16[14] = 16u;
+    cbw_rc16[8] = 12u; cbw_rc16[9] = 0u; cbw_rc16[10] = 0u; cbw_rc16[11] = 0u;
+    hal.writes = 0u;
+    check("READ CAPACITY(16)", msc.handle_cbw(cbw_rc16, sizeof(cbw_rc16), hal) == Status::Ok &&
+          hal.writes == 2u && msc.last_status() == 0u);
+
+    uint8_t cbw_prev[31]{};
+    std::memcpy(cbw_prev, cbw2, sizeof(cbw2));
+    cbw_prev[15] = 0x1Eu; cbw_prev[14] = 6u; cbw_prev[19] = 1u;   // PREVENT
+    cbw_prev[8] = 0u; cbw_prev[9] = 0u; cbw_prev[10] = 0u; cbw_prev[11] = 0u;
+    check("PREVENT ALLOW", msc.handle_cbw(cbw_prev, sizeof(cbw_prev), hal) == Status::Ok &&
+          msc.prevent_removal() && msc.last_status() == 0u);
+
+    uint8_t cbw_sync[31]{};
+    std::memcpy(cbw_sync, cbw2, sizeof(cbw2));
+    cbw_sync[15] = 0x35u; cbw_sync[14] = 10u;     // SYNCHRONIZE CACHE(10)
+    cbw_sync[8] = 0u; cbw_sync[9] = 0u; cbw_sync[10] = 0u; cbw_sync[11] = 0u;
+    check("SYNCHRONIZE CACHE", msc.handle_cbw(cbw_sync, sizeof(cbw_sync), hal) == Status::Ok &&
+          msc.last_status() == 0u);
 }
 
 }
