@@ -43,6 +43,7 @@ public:
     }
     Status ep_write(uint8_t e, const void* d, Size n) noexcept override {
         if (writes >= fail_after) return Status::Aborted;
+        if (writes == fail_once && !fail_used) { fail_used = true; return Status::Aborted; }
         prev_ep = ep; prev_len = ep_len;
         if (ep_len != 0u && ep_len <= sizeof(prev)) std::memcpy(prev, out, ep_len);
         ep = e; ep_len = n;
@@ -70,6 +71,8 @@ public:
     uint8_t ep = 0u;
     uint32_t writes = 0u;
     uint32_t fail_after = 0xFFFFFFFFu;
+    uint32_t fail_once = 0xFFFFFFFFu;
+    bool fail_used = false;
     bool stalled = false;
     uint8_t address = 0xFFu;
     uint8_t halt_ep = 0u;
@@ -928,6 +931,31 @@ void test_msc() {
           msc.handle_cbw(cbw_bad_out, sizeof(cbw_bad_out), hal, wr, sizeof(wr)) == Status::InvalidArg &&
           block.write_calls == writes_flag_before && msc.last_status() == 1u &&
           hal.writes == 1u);
+
+    {
+        MockHal h_csw;
+        h_csw.fail_after = 1u;
+        usb::msc::Msc m_csw(block);
+        check("READ10 CSW write failure reported",
+              m_csw.handle_cbw(cbw, sizeof(cbw), h_csw) == Status::Aborted &&
+              m_csw.last_status() == 0u && h_csw.writes == 1u);
+
+        MockHal h_data;
+        h_data.fail_after = 0u;
+        usb::msc::Msc m_data(block);
+        check("READ10 data write failure reported",
+              m_data.handle_cbw(cbw, sizeof(cbw), h_data) == Status::Aborted &&
+              m_data.last_status() == 1u && h_data.writes == 0u);
+
+        MockHal h_part;
+        h_part.fail_once = 1u;
+        usb::msc::Msc m_part(block);
+        check("READ10 partial transfer reports residue in CSW",
+              m_part.handle_cbw(cbw_rm, sizeof(cbw_rm), h_part) == Status::Aborted &&
+              m_part.last_status() == 1u && h_part.writes == 2u &&
+              h_part.ep_len == 13u && h_part.out[12] == 1u &&
+              get_le32(h_part.out + 8u) == 1024u);
+    }
 
     uint8_t cbw2[31]{};
     std::memcpy(cbw2, cbw, sizeof(cbw));

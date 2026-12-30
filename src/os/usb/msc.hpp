@@ -72,7 +72,7 @@ public:
         const uint8_t cblen = cbw[14];
         if (cblen == 0u || cblen > 16u || 15u + cblen > len) return Status::Corruption;
 
-        uint32_t residue = 0u;
+        uint32_t residue = dlen;
         uint8_t status = 0u;
         Status st = Status::Ok;
         const uint8_t op = cbw[15];
@@ -150,18 +150,16 @@ public:
             st = Status::NotSupported;
         }
 
-        if (st != Status::Ok) {
-            status = 1u;                     // failed
-            residue = dlen;
-        }
+        if (st != Status::Ok) status = 1u;   // failed; residue — сколько не передано
         uint8_t csw[13]{};
         put32(csw, 0x53425355u);
         put32(csw + 4u, tag);
         put32(csw + 8u, residue);
         csw[12] = status;
-        (void)hal.ep_write(ep_in_, csw, sizeof(csw));
+        const Status csw_st = hal.ep_write(ep_in_, csw, sizeof(csw));
         last_status_ = status;
-        return st;
+        if (st != Status::Ok) return st;
+        return csw_st;
     }
 
     uint8_t last_status() const noexcept { return last_status_; }
@@ -173,7 +171,7 @@ private:
         Size n = len;
         if (n > dlen) n = dlen;
         const Status st = hal.ep_write(ep_in_, data, n);
-        residue = dlen - static_cast<uint32_t>(n);
+        residue = (st != Status::Ok) ? dlen : dlen - static_cast<uint32_t>(n);
         return st;
     }
 
