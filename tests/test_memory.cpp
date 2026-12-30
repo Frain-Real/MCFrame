@@ -135,6 +135,47 @@ int main() {
     check("статистика восстановлена после серии allocate/deallocate",
           g_memory_manager.heap_free_bytes() == before);
 
+    // Две задачи чередуют new/delete (через глобальный аллокатор) и прямой
+    // heap_alloc/heap_free: куча должна оставаться целой.
+    {
+        void* ta[12]{};
+        void* tb[12]{};
+        bool alloc_ok = true;
+        for (Size i = 0; i < 12u; ++i) {
+            // «Задача A» и «задача B» выделяют вперемешку, разными размерами.
+            ta[i] = ga::allocate(24u + i * 8u);
+            tb[i] = g_memory_manager.heap_alloc(40u + i * 4u);
+            if (ta[i] == nullptr || tb[i] == nullptr) alloc_ok = false;
+            if (ta[i] != nullptr) (void)std::memset(ta[i], static_cast<int>(0xA0u + i), 16u);
+            if (tb[i] != nullptr) (void)std::memset(tb[i], static_cast<int>(0x50u + i), 16u);
+        }
+        check("две задачи: все блоки выделены", alloc_ok);
+
+        bool data_ok = true;
+        for (Size i = 0; i < 12u; ++i) {
+            if (ta[i] != nullptr &&
+                static_cast<const unsigned char*>(ta[i])[0] != static_cast<unsigned char>(0xA0u + i)) {
+                data_ok = false;
+            }
+            if (tb[i] != nullptr &&
+                static_cast<const unsigned char*>(tb[i])[0] != static_cast<unsigned char>(0x50u + i)) {
+                data_ok = false;
+            }
+        }
+        check("две задачи: блоки не перекрылись", data_ok);
+        check("две задачи: heap_check() до освобождения",
+              g_memory_manager.heap_check());
+
+        for (Size i = 0; i < 12u; i += 2u) ga::deallocate(ta[i]);
+        for (Size i = 0; i < 12u; i += 2u) g_memory_manager.heap_free(tb[i]);
+        for (Size i = 1; i < 12u; i += 2u) g_memory_manager.heap_free(tb[i]);
+        for (Size i = 1; i < 12u; i += 2u) ga::deallocate(ta[i]);
+        check("две задачи: heap_check() после освобождения",
+              g_memory_manager.heap_check());
+        check("две задачи: вся память вернулась",
+              g_memory_manager.heap_free_bytes() == before);
+    }
+
     (void)std::printf("%d/%d проверок пройдено%s\n",
                       g_total - g_failed, g_total,
                       g_failed == 0 ? " — все тесты пройдены" : "");

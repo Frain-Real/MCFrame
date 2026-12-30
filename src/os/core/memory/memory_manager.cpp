@@ -80,6 +80,10 @@ void embed::memory_manager::heap_coalesce(heap_block* b) noexcept {
 }
 
 void* embed::memory_manager::heap_alloc(Size bytes) noexcept {
+    Lock lock;
+#if MCFRAME_TEST_HOOKS
+    if (heap_hook_ != nullptr) heap_hook_(heap_hook_ctx_);
+#endif
     if (!initialized_ || bytes == 0u) return nullptr;
 
     // Заголовок + выравнивание, с защитой от переполнения.
@@ -132,6 +136,10 @@ void* embed::memory_manager::heap_alloc(Size bytes) noexcept {
 }
 
 void embed::memory_manager::heap_free(void* ptr) noexcept {
+    Lock lock;
+#if MCFRAME_TEST_HOOKS
+    if (heap_hook_ != nullptr) heap_hook_(heap_hook_ctx_);
+#endif
     if (!ptr || !initialized_) return;
 
     auto* raw = static_cast<uint8_t*>(ptr);
@@ -165,6 +173,7 @@ void embed::memory_manager::heap_free(void* ptr) noexcept {
 }
 
 embed::Size embed::memory_manager::heap_largest_free() const noexcept {
+    Lock lock;
     Size best = 0;
     for (const heap_block* cur = heap_free_list_; cur; cur = cur->next) {
         if (cur->real_size() > best) best = cur->real_size();
@@ -173,6 +182,7 @@ embed::Size embed::memory_manager::heap_largest_free() const noexcept {
 }
 
 embed::Size embed::memory_manager::heap_usable_size(const void* ptr) const noexcept {
+    Lock lock;
     if (ptr == nullptr || !initialized_) return 0u;
 
     const auto* raw = static_cast<const uint8_t*>(ptr);
@@ -188,6 +198,7 @@ embed::Size embed::memory_manager::heap_usable_size(const void* ptr) const noexc
 }
 
 bool embed::memory_manager::heap_check() const noexcept {
+    Lock lock;
     if (!initialized_) return false;
 
     const uint8_t* begin = heap_start_;
@@ -219,6 +230,7 @@ bool embed::memory_manager::heap_check() const noexcept {
 }
 
 embed::Size embed::memory_manager::task_stack_free(TaskHandler t) noexcept {
+    Lock lock;
     task_slot* info = find_slot(t);
     if (!info) return 0;
 
@@ -230,11 +242,13 @@ embed::Size embed::memory_manager::task_stack_free(TaskHandler t) noexcept {
 }
 
 embed::Size embed::memory_manager::task_stack_high_water(TaskHandler t) noexcept {
+    Lock lock;
     task_slot* info = find_slot(t);
     return info ? info->high_water : 0u;
 }
 
 bool embed::memory_manager::task_stack_overflow(TaskHandler t) noexcept {
+    Lock lock;
     task_slot* info = find_slot(t);
     if (!info || info->stack_base == nullptr) return false;
     // Дно стека (младший адрес) хранит kStackGuardMagic; затёрто — переполнение.
@@ -242,6 +256,7 @@ bool embed::memory_manager::task_stack_overflow(TaskHandler t) noexcept {
 }
 
 void embed::memory_manager::task_update_high_water(TaskHandler t) noexcept {
+    Lock lock;
     task_slot* info = find_slot(t);
     if (!info || info->stack_base == nullptr || info->stack_words == 0u) return;
     const Size free_words = task_stack_free(t);
@@ -249,18 +264,21 @@ void embed::memory_manager::task_update_high_water(TaskHandler t) noexcept {
 }
 
 void embed::memory_manager::task_reset_high_water(TaskHandler t) noexcept {
+    Lock lock;
     task_slot* info = find_slot(t);
     if (info == nullptr) return;
     info->high_water = info->stack_words;
 }
 
 void embed::memory_manager::reset_all_high_water() noexcept {
+    Lock lock;
     for (Size i = 0; i < kMaxTrackedTasks; ++i) {
         slots_[i].high_water = slots_[i].stack_words;
     }
 }
 
 void embed::memory_manager::update_all_high_water() noexcept {
+    Lock lock;
     for (Size i = 0; i < kMaxTrackedTasks; ++i) {
         if (slots_[i].task != nullptr) task_update_high_water(slots_[i].task);
     }
@@ -285,6 +303,10 @@ bool embed::memory_manager::ext_rom_erase(uint32_t offset, uint32_t len) noexcep
 }
 
 uint32_t* embed::memory_manager::task_stack_init(TaskHandler t, uint32_t* stack, Size words) noexcept {
+    Lock lock;
+#if MCFRAME_TEST_HOOKS
+    if (heap_hook_ != nullptr) heap_hook_(heap_hook_ctx_);
+#endif
     if (!t || !stack || words == 0u) return nullptr;
 
     // Запись учёта: 1) по задаче; 2) по базе стека (регион stack_alloc());
@@ -329,6 +351,10 @@ uint32_t* embed::memory_manager::task_stack_init(TaskHandler t, uint32_t* stack,
 }
 
 void embed::memory_manager::task_unregister(TaskHandler t) noexcept {
+    Lock lock;
+#if MCFRAME_TEST_HOOKS
+    if (heap_hook_ != nullptr) heap_hook_(heap_hook_ctx_);
+#endif
     task_slot* slot = find_slot(t);
     if (slot == nullptr) return;
 
@@ -344,6 +370,10 @@ void embed::memory_manager::task_unregister(TaskHandler t) noexcept {
 }
 
 uint32_t* embed::memory_manager::stack_alloc(Size words) noexcept {
+    Lock lock;
+#if MCFRAME_TEST_HOOKS
+    if (heap_hook_ != nullptr) heap_hook_(heap_hook_ctx_);
+#endif
     if (!initialized_ || words == 0u || stack_pool_size_ == 0u) return nullptr;
 
     // Запись учёта нужна ДО выдачи региона, иначе регион уходит без учёта.
@@ -364,6 +394,10 @@ uint32_t* embed::memory_manager::stack_alloc(Size words) noexcept {
 }
 
 embed::Status embed::memory_manager::stack_free(uint32_t* stack) noexcept {
+    Lock lock;
+#if MCFRAME_TEST_HOOKS
+    if (heap_hook_ != nullptr) heap_hook_(heap_hook_ctx_);
+#endif
     if (stack == nullptr) return Status::InvalidArg;
     if (!initialized_ || stack_pool_size_ == 0u) return Status::Unavailable;
 
@@ -386,6 +420,7 @@ embed::Status embed::memory_manager::stack_free(uint32_t* stack) noexcept {
 
 embed::Status embed::memory_manager::init(Size heap_bytes, Size stack_pool_words,
                                           Size ext_ram_words, Size ext_rom_bytes) noexcept {
+    Lock lock;
     if (initialized_) return Status::AlreadyExists;
 
     for (Size i = 0; i < kMaxTrackedTasks; ++i) slots_[i] = task_slot{};

@@ -32,6 +32,21 @@ void check_eq(const char* what, T got, T expected) {
                       static_cast<long long>(expected));
 }
 
+#if MCFRAME_TEST_HOOKS
+unsigned heap_probe_calls = 0u;
+uint32_t heap_probe_level = 0u;
+
+// Вызывается из memory_manager под Lock: фиксирует уровень критической секции.
+void heap_lock_probe(void*) {
+    const uint32_t level = embed::platform::ops().critical_enter();
+    embed::platform::ops().critical_exit(level);
+    heap_probe_level = level;
+    ++heap_probe_calls;
+}
+#endif
+
+uint32_t critical_level_probe();
+
 void test_big_math() {
     (void)std::puts("big_math:");
     using embed::BigInt;
@@ -126,6 +141,63 @@ void test_memory() {
     check("куча цела после полного освобождения", embed::g_memory_manager.heap_check());
     check("вся память возвращена",
           embed::g_memory_manager.heap_free_bytes() == before);
+}
+
+void test_heap_locking() {
+    (void)std::puts("heap locking:");
+#if MCFRAME_TEST_HOOKS
+    using embed::g_memory_manager;
+    using embed::task;
+
+    g_memory_manager.set_heap_hook(&heap_lock_probe, nullptr);
+    heap_probe_calls = 0;
+    heap_probe_level = 0;
+
+    void* p = g_memory_manager.heap_alloc(24u);
+    check("heap_alloc() выполняется под Lock",
+          p != nullptr && heap_probe_calls == 1 && heap_probe_level >= 1u);
+    heap_probe_level = 0;
+    g_memory_manager.heap_free(p);
+    check("heap_free() выполняется под Lock",
+          heap_probe_calls == 2 && heap_probe_level >= 1u);
+
+    // Вложенный Lock (вызов из уже защищённого участка) безопасен.
+    heap_probe_level = 0;
+    void* q = nullptr;
+    {
+        embed::Lock outer;
+        q = g_memory_manager.heap_alloc(16u);
+        check("вложенный Lock: уровень == 2", heap_probe_level == 2u);
+        check("вложенный Lock: внешний уровень сохранён",
+              critical_level_probe() == 1u);
+    }
+    g_memory_manager.heap_free(q);
+    check("после вложенного Lock уровень 0", critical_level_probe() == 0u);
+
+    // Пул стеков и реестр задач тоже защищены.
+    heap_probe_level = 0;
+    uint32_t* st = g_memory_manager.stack_alloc(32u);
+    check("stack_alloc() под Lock",
+          st != nullptr && heap_probe_level >= 1u);
+    static task ht;
+    ht.reset();
+    auto hbody = [](void*) noexcept {};
+    check("ht.init()", ht.init(hbody, nullptr, "ht", 32u, 0u) == embed::Status::Ok);
+    heap_probe_level = 0;
+    check("task_stack_init() под Lock",
+          g_memory_manager.task_stack_init(&ht, st, 32u) != nullptr &&
+          heap_probe_level >= 1u);
+    heap_probe_level = 0;
+    g_memory_manager.task_unregister(&ht);
+    check("task_unregister() под Lock", heap_probe_level >= 1u);
+    heap_probe_level = 0;
+    check("stack_free() под Lock",
+          g_memory_manager.stack_free(st) == embed::Status::Ok &&
+          heap_probe_level >= 1u);
+
+    g_memory_manager.set_heap_hook(nullptr);
+    check("heap_check() после операций", g_memory_manager.heap_check());
+#endif
 }
 
 // Регресс: heap_coalesce() сливал только со следующим соседом; порядок free «A, C, B» оставлял несшитые блоки.
@@ -944,6 +1016,7 @@ int main() {
     (void)std::puts("=== MCFrame self-tests (mock) ===");
     test_big_math();
     test_memory();
+    test_heap_locking();
     test_heap_coalesce();
     test_scheduler();
     test_stack_pool();
