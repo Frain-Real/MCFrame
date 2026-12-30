@@ -90,6 +90,7 @@ if(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4")
     set(OS_PLATFORM_SOURCES
         platforms/stm32f4g4/platform_ops.cpp
         platforms/stm32f4g4/rtc_m4.cpp
+        platforms/stm32f4g4/power_m4.cpp
         platforms/stm32f4g4/usb_otg_fs.cpp)
     if(MCU_TARGET STREQUAL "stm32g4")
         list(APPEND OS_PLATFORM_SOURCES platforms/stm32g4/usb_fs_g4.cpp)
