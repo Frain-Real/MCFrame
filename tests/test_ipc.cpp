@@ -164,7 +164,11 @@ void test_blocking_ipc() {
 }
 
 // ─────────────────────── DeferredTimer ───────────────────────
-void timer_cb(void*) noexcept {}
+uint32_t timer_calls = 0u;
+
+void timer_cb(void*) noexcept {
+    ++timer_calls;
+}
 
 void test_deferred_timer() {
     (void)std::puts("deferred timer:");
@@ -181,6 +185,36 @@ void test_deferred_timer() {
     check("created", dt.created());
     check("remove", dt.remove() == embed::Status::Ok);
     check("removed", !dt.created());
+
+    // Обычное срабатывание: таймер кладёт работу, воркер её исполняет.
+    {
+        embed::DeferredTimer<2> normal;
+        check("create normal", normal.create(wq, 10u, true, &timer_cb) == embed::Status::Ok);
+        check("start normal", normal.start() == embed::Status::Ok);
+        for (unsigned i = 0u; i < 20u && wq.empty(); ++i) {
+            embed::config::OsTimer::TickIsr();
+        }
+        check("таймер поставил работу", wq.size() == 1u);
+        check("работа исполняет callback", wq.run_one() && timer_calls == 1u);
+        check("remove normal", normal.remove() == embed::Status::Ok);
+    }
+
+    // Регресс B9: таймер сработал и поставил работу, затем таймер удалили
+    // и объект уничтожили. remove() обязан дренировать очередь; отложенный
+    // invoke не должен обращаться к удалённому объекту и звать callback.
+    {
+        embed::DeferredTimer<2> doomed;
+        check("create doomed", doomed.create(wq, 10u, true, &timer_cb) == embed::Status::Ok);
+        check("start doomed", doomed.start() == embed::Status::Ok);
+        for (unsigned i = 0u; i < 20u && wq.empty(); ++i) {
+            embed::config::OsTimer::TickIsr();
+        }
+        check("doomed: работа в очереди", wq.size() == 1u);
+        check("doomed: remove", doomed.remove() == embed::Status::Ok);
+        check("doomed: remove дренировал очередь", wq.empty());
+    }
+    check("doomed: запоздавший вызов не тронул callback",
+          wq.drain() == 0u && timer_calls == 1u);
 }
 
 // ─────────────────────────── IPC ───────────────────────────
