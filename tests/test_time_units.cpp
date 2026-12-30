@@ -32,6 +32,28 @@ static_assert(Duration::from_ticks(3, 10).ms() == 30u, "3 тика по 10 мс 
 static_assert(Duration::from_ms(1500).ms_ceil() == 1500u, "ms_ceil миллисекунд");
 static_assert(Duration::from_us(1500).ms_ceil() == 2u, "1.5 мс округляется вверх до 2");
 static_assert(TimePoint::from_ms(100).ms() == 100u, "TimePoint ms");
+static_assert(Duration::from_ms(UINT64_MAX).us() == UINT64_MAX,
+              "from_ms насыщается, а не переполняется");
+static_assert(Duration::from_seconds(UINT64_MAX).us() == UINT64_MAX,
+              "from_seconds насыщается");
+static_assert(Duration::from_ticks(UINT64_MAX, 10u).us() == UINT64_MAX,
+              "from_ticks насыщается");
+static_assert(Duration::from_ticks(UINT64_MAX, 0xFFFFFFFFu).us() == UINT64_MAX,
+              "from_ticks насыщается на обоих множителях");
+static_assert(Duration::from_us(UINT64_MAX).ms_ceil() == UINT64_MAX,
+              "ms_ceil бесконечности не превращается в ноль");
+static_assert(Duration::from_us(UINT64_MAX - 1u).ms_ceil() != 0u,
+              "ms_ceil у границы диапазона не переполняется");
+static_assert(Duration::from_us(UINT64_MAX).ticks_ceil(10u) == 0xFFFFFFFFu,
+              "ticks_ceil насыщается на uint32_t");
+static_assert((Duration::from_us(UINT64_MAX) + Duration::from_us(1u)).is_infinite(),
+              "сложение насыщается");
+static_assert(TimePoint::from_ms(UINT64_MAX) + Duration::from_ms(1u)
+                  == TimePoint::from_ms(UINT64_MAX),
+              "TimePoint + Duration насыщается");
+static_assert(TimePoint::from_ms(0u) + Duration::from_us(UINT64_MAX)
+                  == TimePoint::from_ms(UINT64_MAX),
+              "TimePoint + бесконечность насыщается");
 
 } // namespace
 
@@ -51,6 +73,31 @@ int main() {
     check("TimePoint - TimePoint", (t1 - t0).ms() == 250u);
     check("отрицательная разница — ноль", (t0 - t1).is_zero());
     check("порядок TimePoint", t0 < t1);
+
+    // Большие значения не должны заворачиваться в ноль (иначе сон станет
+    // yield), а арифметика должна насыщаться на UINT64_MAX.
+    const Duration huge = Duration::from_us(UINT64_MAX);
+    check("бесконечный Duration распознан", huge.is_infinite());
+    check("ms_ceil бесконечности == UINT64_MAX", huge.ms_ceil() == UINT64_MAX);
+    check("ms бесконечности == UINT64_MAX", huge.ms() == UINT64_MAX);
+    check("ticks_ceil бесконечности насыщен",
+          huge.ticks_ceil(10u) == 0xFFFFFFFFu);
+    const Duration near = Duration::from_ms(UINT64_MAX / 2000u);
+    check("умножение на 1000 насыщается",
+          Duration::from_ms(UINT64_MAX).is_infinite());
+    const Duration half = Duration::from_us(UINT64_MAX / 2u + 10u);
+    Duration sum = half + half;
+    check("сложение Duration насыщается", sum.is_infinite());
+    sum = Duration::from_seconds(UINT64_MAX / 2000000u);
+    check("умножение Duration насыщается", (sum * 3u).is_infinite());
+    sum += near;
+    sum += near;
+    check("operator+= насыщается", sum.is_infinite());
+    check("TimePoint + большой Duration насыщается",
+          (TimePoint::from_ms(UINT64_MAX - 5u) + Duration::from_ms(10u)).ms()
+              == UINT64_MAX);
+    check("sleep_for-совместимый ms_ceil не ноль",
+          Duration::from_us(UINT64_MAX).ms_ceil() != 0u);
 
     check("тик по умолчанию не ноль", embed::scheduler::tick_ms() != 0u);
 
