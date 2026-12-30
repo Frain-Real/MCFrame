@@ -115,7 +115,10 @@ Status sync(Factory& factory, const char* server,
         out.epoch_seconds > window.max_epoch_s) {
         return Status::Corruption;
     }
-    const Status t = config::OsTimer::SyncTime(out.epoch_seconds, 0u);
+    // Дробная часть NTP — 32-битная доля секунды; переводим в миллисекунды.
+    const uint32_t ms = static_cast<uint32_t>(
+        (static_cast<uint64_t>(out.fraction) * 1000ull) >> 32u);
+    const Status t = config::OsTimer::SyncTime(out.epoch_seconds, ms);
     if (t != Status::Ok) return t;
     (void)rtc::WallClock::instance().persist();
     return Status::Ok;

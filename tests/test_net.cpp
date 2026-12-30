@@ -2015,6 +2015,24 @@ void test_sntp() {
           sntp::sync(f, "pool.ntp.org", 100u, window_out, narrow) == Status::Ok);
     check("clock updated inside window",
           config::OsTimer::NowEpochSeconds() == kEpoch + 1u);
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* req, Size, UdpScriptSocket& s) {
+        uint8_t resp[48]{};
+        build_sntp_reply(resp, req, kGoodFlags, 1u, 6u, kPrecision, 0u, 0u,
+                         kEpoch + 3u, true);
+        put_u32(resp + 44u, 0x80000000u);
+        s.push(resp, sizeof(resp));
+    });
+    sntp::Result frac_out{};
+    check("sync with fraction",
+          sntp::sync(f, "pool.ntp.org", 100u, frac_out) == Status::Ok);
+    uint64_t sec = 0u;
+    uint32_t ms = 0u;
+    check("fraction applied as milliseconds",
+          config::OsTimer::NowEpochMs(sec, ms) == Status::Ok &&
+          sec == kEpoch + 3u && ms == 500u);
 }
 
 }
