@@ -26,7 +26,9 @@ from pathlib import Path
 
 SOF0, SOF1, VER = 0x4F, 0x54, 1
 OP_INFO, OP_START, OP_DATA, OP_END = 1, 2, 3, 4
+OP_SIGN, OP_ABORT, OP_ERASE = 5, 6, 7
 OP_VERIFY, OP_ACTIVATE, OP_CONFIRM, OP_STATE = 8, 9, 10, 11
+OP_READ = 12
 ACK, NAK = 0x80, 0x81
 AUTO_SLOT = 0xFFFF
 START_RESUME = 1 << 0
@@ -156,7 +158,7 @@ class MolpClient:
             return op, seq, payload
         raise TimeoutError("ответ не получен")
 
-    def request(self, op: int, payload: bytes = b"", flags: int = 0) -> Response:
+    def _exchange(self, op: int, payload: bytes = b"", flags: int = 0) -> tuple[Response, bytes]:
         self.t.write(frame(op, self.seq, payload, flags))
         self.seq = (self.seq + 1) & 0xFF
         while True:
@@ -169,7 +171,11 @@ class MolpClient:
                 continue
             if max_payload:
                 self.max_payload = min(self.max_payload, max_payload)
-            return Response(r_op, code, state, slot, max_payload, detail, nxt, crc, fw, off, cap)
+            return (Response(r_op, code, state, slot, max_payload, detail, nxt, crc, fw, off, cap),
+                    data[28:])
+
+    def request(self, op: int, payload: bytes = b"", flags: int = 0) -> Response:
+        return self._exchange(op, payload, flags)[0]
 
     def info(self) -> Response:
         r = self.request(OP_INFO, bytes([VER]))
@@ -203,6 +209,9 @@ class MolpClient:
 
     def state(self) -> Response:
         return self.request(OP_STATE)
+
+    def read(self, offset: int, length: int) -> tuple[Response, bytes]:
+        return self._exchange(OP_READ, struct.pack("<II", offset, length))
 
 
 @dataclass
@@ -241,12 +250,52 @@ def load_image(path: str) -> PackImage:
     return PackImage(data, 0, hashlib.sha256(data).digest(), zlib.crc32(data) & 0xFFFFFFFF)
 
 
+# Известные USB-VID/PID отладочных интерфейсов. Автовыбор не должен
+# угадывать среди произвольных COM-портов: если подходящих несколько,
+# честно просим указать --port.
+KNOWN_USB_IDS = {
+    (0x303A, 0x1001),  # ESP32-C3 USB Serial/JTAG
+    (0x303A, 0x0002),  # ESP32-S3 USB Serial/JTAG
+    (0x10C4, 0xEA60),  # CP210x
+    (0x1A86, 0x7523),  # CH340
+    (0x1A86, 0x55D4),  # CH9102
+    (0x0403, 0x6001),  # FTDI FT232
+    (0x0403, 0x6010),  # FTDI FT2232
+    (0x0483, 0x3748),  # ST-Link V2 (virtual COM)
+    (0x0483, 0x374B),  # ST-Link V2-1
+    (0x0483, 0x374E),  # ST-Link V3
+}
+
+
+def select_serial_port(ports: list) -> str:
+    """Выбрать один порт; ports — объекты с device/vid/pid/description."""
+    if not ports:
+        raise RuntimeError("последовательные порты не найдены; укажите --port")
+    known = [p for p in ports if (getattr(p, "vid", None), getattr(p, "pid", None)) in KNOWN_USB_IDS]
+    candidates = known or list(ports)
+    if len(candidates) == 1:
+        return candidates[0].device
+    lines = []
+    for p in candidates:
+        lines.append(f"  {p.device} — {getattr(p, 'description', '') or 'без описания'}")
+    raise RuntimeError("найдено несколько последовательных портов; укажите --port:\n" + "\n".join(lines))
+
+
+def find_serial_port() -> str:
+    try:
+        from serial.tools import list_ports  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError("нужен pyserial для автовыбора порта: pip install pyserial") from exc
+    return select_serial_port(list(list_ports.comports()))
+
+
 def open_client(args: argparse.Namespace) -> MolpClient:
-    if args.port:
-        return MolpClient(SerialTransport(args.port, args.baud), args.timeout)
-    if args.host:
+    port = getattr(args, "port", None)
+    if port and port != "auto":
+        return MolpClient(SerialTransport(port, args.baud), args.timeout)
+    if getattr(args, "host", None):
         return MolpClient(TcpTransport(args.host, args.tcp_port, args.tls, args.cafile), args.timeout)
-    raise SystemExit("нужен --port или --host")
+    return MolpClient(SerialTransport(find_serial_port(), args.baud), args.timeout)
 
 
 def cmd_pack(args: argparse.Namespace) -> int:
@@ -257,9 +306,44 @@ def cmd_pack(args: argparse.Namespace) -> int:
     return 0
 
 
+def confirm_destructive(args: argparse.Namespace, action: str) -> None:
+    """Спросить подтверждение только в интерактивном терминале."""
+    if getattr(args, "yes", False) or not sys.stdin.isatty():
+        return
+    answer = input(f"{action} изменит прошивку устройства. Продолжить? [y/N] ")
+    if answer.strip().lower() not in ("y", "yes", "д", "да"):
+        raise SystemExit("отменено")
+
+
+def format_progress(offset: int, total: int, started: float) -> str:
+    elapsed = max(time.monotonic() - started, 1e-9)
+    rate = offset / elapsed
+    pct = 100 * offset // max(1, total)
+    eta = (total - offset) / rate if rate > 0 else 0.0
+    return (f"\r{min(pct, 100):3d}% {offset}/{total} "
+            f"{rate / 1024:.1f} КиБ/с ETA {eta:.1f}с")
+
+
+def readback_image(client: MolpClient, image: bytes) -> bytes:
+    parts: list[bytes] = []
+    offset = 0
+    while offset < len(image):
+        chunk_size = max(1, client.max_payload - 28)
+        want = min(chunk_size, len(image) - offset)
+        r, data = client.read(offset, want)
+        if not r.ok:
+            raise RuntimeError(f"READ at {offset}: {r.text}")
+        if not data:
+            raise RuntimeError(f"READ at {offset}: пустой ответ")
+        parts.append(data)
+        offset += len(data)
+    return b"".join(parts)
+
+
 def cmd_flash(args: argparse.Namespace) -> int:
     img = load_image(args.image)
     fw = args.fw_version if args.fw_version is not None else img.fw_version
+    confirm_destructive(args, "Прошивка")
     client = open_client(args)
     try:
         client.info()
@@ -267,21 +351,37 @@ def cmd_flash(args: argparse.Namespace) -> int:
         if not r.ok:
             raise RuntimeError(f"START: {r.text}")
         offset = r.next_offset
+        started = time.monotonic()
+        deadline = started + args.flash_timeout
+        retries = 0
         print(f"start: offset={offset} max_payload={client.max_payload}")
         while offset < len(img.image):
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"прошивка не завершилась за {args.flash_timeout:.1f} с")
             chunk = img.image[offset:offset + max(1, client.max_payload - 4)]
             try:
                 r = client.data(offset, chunk)
             except TimeoutError:
+                retries += 1
+                if retries > args.retries:
+                    raise TimeoutError(
+                        f"DATA: нет ответа после {args.retries} повторов, offset={offset}")
+                print(f"\rповтор DATA ({retries}/{args.retries}) на offset={offset}", end="", flush=True)
                 continue
             if not r.ok and r.code == 3:  # BadOffset
                 offset = r.next_offset
+                retries = 0
                 continue
             if not r.ok:
                 raise RuntimeError(f"DATA at {offset}: {r.text}")
+            if r.next_offset == offset and len(chunk) > 0:
+                retries += 1
+                if retries > args.retries:
+                    raise RuntimeError(f"DATA: устройство не приняло блок на offset={offset}")
+                continue
             offset = r.next_offset
-            pct = 100 * offset // max(1, len(img.image))
-            print(f"\r{min(pct, 100)}%", end="", flush=True)
+            retries = 0
+            print(format_progress(offset, len(img.image), started), end="", flush=True)
         print()
         r = client.end(img.image)
         if not r.ok:
@@ -290,6 +390,14 @@ def cmd_flash(args: argparse.Namespace) -> int:
             r = client.verify(img.image)
             if not r.ok:
                 raise RuntimeError(f"VERIFY: {r.text}")
+        if args.readback:
+            got = readback_image(client, img.image)
+            if got != img.image:
+                diff = next((i for i, (a, b) in enumerate(zip(got, img.image)) if a != b),
+                            min(len(got), len(img.image)))
+                raise RuntimeError(
+                    f"READBACK: образ не совпал (получено {len(got)} байт, первое отличие {diff})")
+            print(f"readback: {len(got)} байт совпали")
         if args.activate:
             r = client.activate()
             if not r.ok:
@@ -315,9 +423,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
 def cmd_monitor(args: argparse.Namespace) -> int:
     client = open_client(args)
     try:
-        while True:
+        count = 0
+        while args.count <= 0 or count < args.count:
             r = client.state()
             print(time.strftime("%H:%M:%S"), r.text, flush=True)
+            count += 1
+            if args.count > 0 and count >= args.count:
+                break
             time.sleep(args.interval)
     except KeyboardInterrupt:
         return 0
@@ -350,7 +462,11 @@ def main() -> int:
     p.add_argument("--fw-version", type=int)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--verify", action="store_true")
+    p.add_argument("--readback", action="store_true", help="прочитать слот обратно и сверить с файлом")
     p.add_argument("--activate", action="store_true")
+    p.add_argument("--yes", action="store_true", help="не спрашивать подтверждение")
+    p.add_argument("--retries", type=int, default=3, help="повторов DATA при таймауте")
+    p.add_argument("--flash-timeout", type=float, default=120.0, help="общий лимит времени прошивки, с")
     p.set_defaults(func=cmd_flash)
 
     p = sub.add_parser("verify")
@@ -366,6 +482,7 @@ def main() -> int:
     p.add_argument("--cafile")
     p.add_argument("--timeout", type=float, default=5.0)
     p.add_argument("--interval", type=float, default=1.0)
+    p.add_argument("--count", type=int, default=0, help="сколько раз опросить (0 — бесконечно)")
     p.set_defaults(func=cmd_monitor)
 
     args = ap.parse_args()
