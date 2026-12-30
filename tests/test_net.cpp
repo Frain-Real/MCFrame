@@ -9,6 +9,7 @@
 #include "os/net/tls.hpp"
 #include "os/shell/net_shell.hpp"
 #include "os/net/ca_store.hpp"
+#include "os/net/dhcp.hpp"
 #include "os/net/dns.hpp"
 #include "hal/mock/mock_hal.hpp"
 #include "os/net/sntp.hpp"
@@ -964,6 +965,233 @@ void test_dns() {
           out.addr[0] == 5 && out.addr[3] == 10);
 }
 
+uint32_t get_le32(const uint8_t* p) noexcept {
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+void put_le32(uint8_t* p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>(v);
+    p[1] = static_cast<uint8_t>(v >> 8);
+    p[2] = static_cast<uint8_t>(v >> 16);
+    p[3] = static_cast<uint8_t>(v >> 24);
+}
+
+uint8_t dhcp_option_type(const uint8_t* pkt, Size len) noexcept {
+    if (pkt == nullptr || len < 240u) return 0u;
+    Size pos = 240u;
+    while (pos < len) {
+        const uint8_t code = pkt[pos++];
+        if (code == 0u) continue;
+        if (code == 255u) break;
+        if (pos >= len) return 0u;
+        const uint8_t olen = pkt[pos++];
+        if (pos + olen > len) return 0u;
+        if (code == 53u && olen >= 1u) return pkt[pos];
+        pos = static_cast<Size>(pos + olen);
+    }
+    return 0u;
+}
+
+bool dhcp_option4(const uint8_t* pkt, Size len, uint8_t want, uint8_t out[4]) noexcept {
+    if (pkt == nullptr || len < 240u || out == nullptr) return false;
+    Size pos = 240u;
+    while (pos < len) {
+        const uint8_t code = pkt[pos++];
+        if (code == 0u) continue;
+        if (code == 255u) break;
+        if (pos >= len) return false;
+        const uint8_t olen = pkt[pos++];
+        if (pos + olen > len) return false;
+        if (code == want && olen >= 4u) {
+            for (uint8_t i = 0u; i < 4u; ++i) out[i] = pkt[pos + i];
+            return true;
+        }
+        pos = static_cast<Size>(pos + olen);
+    }
+    return false;
+}
+
+Size build_dhcp_reply(uint8_t* out, Size cap, const uint8_t* req, Size req_len,
+                      uint8_t type, const uint8_t ip[4], const uint8_t srv[4],
+                      const uint8_t mac[6], bool include_server,
+                      uint32_t xid_xor) noexcept {
+    if (out == nullptr || req == nullptr || req_len < 240u || cap < 340u) return 0u;
+    for (Size i = 0u; i < 240u; ++i) out[i] = 0u;
+    out[0] = 2u; out[1] = 1u; out[2] = 6u;
+    put_le32(out + 4u, get_le32(req + 4u) ^ xid_xor);
+    for (uint8_t i = 0u; i < 4u; ++i) out[16u + i] = ip[i];
+    for (uint8_t i = 0u; i < 6u; ++i) out[28u + i] = mac[i];
+    out[236] = 0x63u; out[237] = 0x82u; out[238] = 0x53u; out[239] = 0x63u;
+    Size pos = 240u;
+    out[pos++] = 53u; out[pos++] = 1u; out[pos++] = type;
+    if (include_server) {
+        out[pos++] = 54u; out[pos++] = 4u;
+        for (uint8_t i = 0u; i < 4u; ++i) out[pos++] = srv[i];
+    }
+    out[pos++] = 1u; out[pos++] = 4u;
+    out[pos++] = 255u; out[pos++] = 255u; out[pos++] = 255u; out[pos++] = 0u;
+    out[pos++] = 3u; out[pos++] = 4u;
+    out[pos++] = 10u; out[pos++] = 0u; out[pos++] = 0u; out[pos++] = 1u;
+    out[pos++] = 6u; out[pos++] = 4u;
+    out[pos++] = 8u; out[pos++] = 8u; out[pos++] = 8u; out[pos++] = 8u;
+    out[pos++] = 51u; out[pos++] = 4u;
+    out[pos++] = 0u; out[pos++] = 0u; out[pos++] = 0x0Eu; out[pos++] = 0x10u;
+    out[pos++] = 255u;
+    return pos;
+}
+
+void test_dhcp() {
+    std::puts("DHCP:");
+    MockFactory f;
+    DhcpClient client;
+    const uint8_t mac[6] = {2, 0x4D, 0x43, 0, 0, 1};
+    const uint8_t wrong_mac[6] = {2, 0x4D, 0x43, 0, 0, 2};
+    const uint8_t ip[4] = {10, 0, 0, 7};
+    const uint8_t wrong_ip[4] = {10, 0, 0, 8};
+    const uint8_t zero_ip[4] = {0, 0, 0, 0};
+    const uint8_t server[4] = {10, 0, 0, 1};
+    const uint8_t wrong_server[4] = {10, 0, 0, 2};
+    const net::Endpoint from{10, 0, 0, 1, 67};
+    auto fresh = [&]() {
+        f.udp.reset();
+        f.udp.set_from(from);
+    };
+
+    fresh();
+    uint32_t offer_xid = 0u;
+    int sends = 0;
+    bool same_xid = false;
+    bool req50 = false;
+    bool req54 = false;
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        ++sends;
+        const uint8_t msg = dhcp_option_type(req, n);
+        uint8_t resp[340]{};
+        if (msg == 1u) {
+            offer_xid = get_le32(req + 4u);
+            const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                             ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        } else if (msg == 3u) {
+            same_xid = get_le32(req + 4u) == offer_xid;
+            uint8_t oip[4]{};
+            uint8_t osrv[4]{};
+            req50 = dhcp_option4(req, n, 50u, oip) && oip[0] == 10u && oip[3] == 7u;
+            req54 = dhcp_option4(req, n, 54u, osrv) && osrv[0] == 10u && osrv[3] == 1u;
+            const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                             ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        }
+    });
+    DhcpLease lease{};
+    check("DHCP OFFER->REQUEST->ACK accepted",
+          client.acquire(f.udp, mac, lease, 100u) == Status::Ok);
+    check("DHCP lease fields", lease.ip[3] == 7u && lease.server[3] == 1u &&
+          lease.gw[3] == 1u && lease.dns[0] == 8u && lease.lease_s == 3600u);
+    check("DHCP request carries offered IP/server ID",
+          sends == 2 && same_xid && req50 && req54);
+
+    fresh();
+    sends = 0;
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        ++sends;
+        uint8_t resp[340]{};
+        const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                         ip, server, mac, true, 0u);
+        s.push(resp, rn);
+    });
+    lease = DhcpLease{};
+    check("DHCP OFFER alone not accepted",
+          client.acquire(f.udp, mac, lease, 100u) != Status::Ok);
+    check("DHCP REQUEST sent after OFFER", sends == 2);
+
+    fresh();
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        const uint8_t msg = dhcp_option_type(req, n);
+        uint8_t resp[340]{};
+        if (msg == 1u) {
+            Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                       ip, server, mac, true, 1u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                  ip, server, wrong_mac, true, 0u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                  ip, server, mac, false, 0u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                  zero_ip, server, mac, true, 0u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                  ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        } else if (msg == 3u) {
+            const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                             ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        }
+    });
+    lease = DhcpLease{};
+    check("DHCP bad OFFERs ignored",
+          client.acquire(f.udp, mac, lease, 100u) == Status::Ok &&
+          lease.ip[3] == 7u && lease.server[3] == 1u);
+
+    fresh();
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        const uint8_t msg = dhcp_option_type(req, n);
+        uint8_t resp[340]{};
+        if (msg == 1u) {
+            const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                             ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        } else if (msg == 3u) {
+            Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                       ip, server, mac, true, 1u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                  ip, server, wrong_mac, true, 0u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                  wrong_ip, server, mac, true, 0u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                  ip, wrong_server, mac, true, 0u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                  ip, server, mac, false, 0u);
+            s.push(resp, rn);
+            rn = build_dhcp_reply(resp, sizeof(resp), req, n, 5u,
+                                  ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        }
+    });
+    lease = DhcpLease{};
+    check("DHCP bad ACKs ignored",
+          client.acquire(f.udp, mac, lease, 100u) == Status::Ok &&
+          lease.ip[3] == 7u && lease.server[3] == 1u);
+
+    fresh();
+    f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
+        const uint8_t msg = dhcp_option_type(req, n);
+        uint8_t resp[340]{};
+        if (msg == 1u) {
+            const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
+                                             ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        } else if (msg == 3u) {
+            const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 7u,
+                                             zero_ip, server, mac, true, 0u);
+            s.push(resp, rn);
+        }
+    });
+    lease = DhcpLease{};
+    check("DHCP NAK rejected",
+          client.acquire(f.udp, mac, lease, 100u) == Status::Aborted);
+}
+
 void put_u32(uint8_t* p, uint32_t v) noexcept {
     p[0] = static_cast<uint8_t>(v >> 24);
     p[1] = static_cast<uint8_t>(v >> 16);
@@ -1106,6 +1334,7 @@ int main() {
     test_tcp_shell();
     test_http();
     test_dns();
+    test_dhcp();
     test_sntp();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
