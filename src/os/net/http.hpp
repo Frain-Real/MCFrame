@@ -26,6 +26,7 @@ struct Response {
     uint64_t content_length = 0u;
     char     content_type[64]{};
     bool     chunked = false;
+    bool     has_content_length = false;
 };
 
 /// Получатель тела. Возвращает false — приём прервать (ошибка/переполнение).
@@ -98,7 +99,7 @@ public:
         if (st != Status::Ok) { s->close(); return st; }
 
         if (resp.chunked) st = read_chunked(sink, sink_ctx, timeout_ms);
-        else if (resp.content_length > 0u) st = read_exact_body(resp.content_length, sink, sink_ctx, timeout_ms);
+        else if (resp.has_content_length) st = read_exact_body(resp.content_length, sink, sink_ctx, timeout_ms);
         else st = read_until_close(sink, sink_ctx, timeout_ms);
 
         s->close();
@@ -220,6 +221,7 @@ private:
                 const char* q = line + 15;
                 while (*q == ' ' || *q == '\t') ++q;
                 resp.content_length = parse_u64(q);
+                resp.has_content_length = true;
             } else if (starts_with_ci(line, "Transfer-Encoding:")) {
                 const char* q = line + 18;
                 while (*q == ' ' || *q == '\t') ++q;
@@ -285,7 +287,8 @@ private:
         for (;;) {
             Size got = 0u;
             const Status st = recv_some(buf, sizeof(buf), got, timeout_ms);
-            if (st == Status::Timeout) return sink == nullptr ? Status::Ok : st;
+            // Конец тела по закрытию соединения: Unavailable и Ok с got==0 —
+            // штатный EOF. Timeout — неполное тело, независимо от sink.
             if (st == Status::Unavailable) return Status::Ok;
             if (st != Status::Ok) return st;
             if (got == 0u) return Status::Ok;
