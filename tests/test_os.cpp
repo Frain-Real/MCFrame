@@ -545,6 +545,63 @@ void test_sleep_wake() {
           s.current_task() == &sa || sa.is_ready() || sb.is_ready());
 }
 
+void test_wake_before_block() {
+    (void)std::puts("wake before block:");
+    using embed::Status;
+    using embed::scheduler;
+    using embed::task;
+
+    scheduler& s = scheduler::instance();
+    auto body = [](void*) noexcept {};
+
+    // wakeup() для ready-задачи должен не просто вернуть Busy, а запомнить
+    // пробуждение: иначе задача, вытесненная между проверкой условия и
+    // block_on(), уснёт навсегда.
+    static task wr;
+    static uint32_t wr_stack[48];
+    wr.reset();
+    check("wr.init() == Ok",
+          wr.init(body, nullptr, "wr", 48u, 2u) == Status::Ok);
+    check("add_task(wr)", s.add_task(&wr, wr_stack, 48u));
+    check("wr готова", wr.is_ready());
+    check("wakeup(ready) == Ok", s.wakeup(&wr) == Status::Ok);
+    check("wake_pending для ready выставлен",
+          wr.wake_pending() && wr.is_ready());
+    wr.clear_wake_pending();
+
+    // Вытесненная (suspended) задача получает пробуждение и становится ready;
+    // пробуждение также должно быть отложено до block_on().
+    static task ws;
+    static uint32_t ws_stack[48];
+    ws.reset();
+    check("ws.init() == Ok",
+          ws.init(body, nullptr, "ws", 48u, 0u) == Status::Ok);
+    check("add_task(ws)", s.add_task(&ws, ws_stack, 48u));
+    ws.set_running();
+    ws.suspend();
+    check("ws suspended", ws.state() == embed::task_state::suspended);
+
+    const unsigned long long sleep_before = s.sleep_count();
+    check("wakeup(suspended) == Ok", s.wakeup(&ws) == Status::Ok);
+    check("suspended переведена в ready", ws.is_ready());
+    check("wake_pending для suspended выставлен", ws.wake_pending());
+
+    // В очереди готовых могут быть и другие задачи с тем же приоритетом:
+    // доводим переключения до момента, когда текущей станет именно ws.
+    for (unsigned i = 0; i < 16u && s.current_task() != &ws; ++i) {
+        (void)s.prepare_context_switch(nullptr);
+    }
+    check("ws стала текущей", s.current_task() == &ws && ws.is_running());
+    check("block_on() с wake_pending не усыпляет",
+          s.block_on(nullptr, 1u) == Status::Ok);
+    check("ws осталась running", ws.is_running());
+    check("wake_pending израсходован", !ws.wake_pending());
+    check_eq<unsigned long long>("sleep_count не изменился",
+                                 s.sleep_count(), sleep_before);
+
+    s.context_switch();
+}
+
 // Краевые случаи remove_task(current) и exit(): на mock проверяется учётная часть.
 void test_remove_current_and_exit() {
     (void)std::puts("remove current / exit:");
@@ -891,6 +948,7 @@ int main() {
     test_scheduler();
     test_stack_pool();
     test_sleep_wake();
+    test_wake_before_block();
     test_remove_current_and_exit();
     test_prepare_context_switch();
     test_utilities();

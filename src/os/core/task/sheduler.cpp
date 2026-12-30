@@ -431,14 +431,15 @@ Status scheduler::wakeup(TaskHandler t, uint32_t core_id) noexcept {
     Lock lock;
     if (!all_tasks_.contains(t) && t != &idle_tcb_) return Status::NotFound;
 
-    // Задача ещё running: запоминаем пробуждение (block_on вернётся сразу).
-    if (t->state() == task_state::running) {
+    // Пробуждение, пришедшее до входа в block_on(), должно быть доставлено:
+    // задача может быть running, вытеснена (suspended) или уже готова (ready)
+    // между проверкой условия и постановкой в очередь ожидания. Запоминаем
+    // его в wake_pending, чтобы следующий block_on() не уснул.
+    if (t->state() == task_state::running ||
+        t->state() == task_state::suspended ||
+        t->state() == task_state::ready) {
+        if (t->state() == task_state::suspended) t->resume();
         t->set_wake_pending();
-        return Status::Ok;
-    }
-
-    if (t->state() == task_state::suspended) {
-        t->resume();
         return Status::Ok;
     }
 
