@@ -237,6 +237,15 @@ static void test_rtc_read_midnight_consistent() noexcept {
            "midnight rollover yields coherent 2025-01-01 00:00:00, not stale TR");
 }
 
+static void test_zero_timeout() noexcept {
+    reset_all();
+    const uint32_t slept = embed::platform::power_deep_sleep(0u);
+    EXPECT(slept == 0u, "zero timeout does not sleep");
+    EXPECT(g_core.wfi_calls == 0u, "zero timeout does not enter WFI");
+    EXPECT(g_core.deep_wfi_calls == 0u, "zero timeout does not enter STOP");
+    EXPECT(!g_rtc.wake_enabled(), "zero timeout leaves wakeup timer disabled");
+}
+
 static void test_wakeup_timer_rounding() noexcept {
     // 1008 мс -> secs=2 -> WUTR=1; фактический сон зависит от фазы SSR.
     reset_all();
@@ -391,6 +400,7 @@ int main() {
     test_rtc_lsi_prescaler();
     test_rtc_hse_source_rejected();
     test_rtc_read_midnight_consistent();
+    test_zero_timeout();
     test_wakeup_timer_rounding();
     test_non_rtc_wakeup();
     test_rtc_wakeup_handler_and_vectors();

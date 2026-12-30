@@ -96,7 +96,7 @@ bool restore_clock(const ClockState& saved) noexcept {
 }
 
 uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
-    if (max_ms == 0u) max_ms = 1000u;
+    if (max_ms == 0u) return 0u;
     const Status rst = stm32f4g4::rtc::backend().init();
     if (rst == Status::HardwareError) return 0u;
 

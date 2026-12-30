@@ -157,6 +157,15 @@ static void test_g4_rtc_read_midnight_consistent() noexcept {
            "G4 midnight rollover read is coherent (not stale TR/new DR)");
 }
 
+static void test_g4_zero_timeout() noexcept {
+    reset_all();
+    const uint32_t slept = embed::platform::power_deep_sleep(0u);
+    EXPECT(slept == 0u, "G4 zero timeout does not sleep");
+    EXPECT(g_core.wfi_calls == 0u, "G4 zero timeout does not enter WFI");
+    EXPECT(g_core.deep_wfi_calls == 0u, "G4 zero timeout does not enter STOP");
+    EXPECT(!g_rtc.wake_enabled(), "G4 zero timeout leaves wakeup timer disabled");
+}
+
 static void test_g4_clock_restore_with_hse_pll() noexcept {
     reset_all();
     const uint32_t pllcfgr = 0x24003010u;
@@ -305,6 +314,7 @@ int main() {
     test_g4_rtc_uses_tamp_backup();
     test_g4_rtc_uninitialized();
     test_g4_rtc_read_midnight_consistent();
+    test_g4_zero_timeout();
     test_g4_clock_restore_with_hse_pll();
     test_g4_rounding_and_non_rtc();
     test_g4_rtc_wakeup_handler_and_vectors();
