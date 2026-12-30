@@ -240,12 +240,25 @@ void test_dfu() {
     check("GETSTATE",
           dev.setup(mk(0xA1, 5, 0, 0, 1)) == Status::Ok && hal.ep0_len == 1u &&
           hal.ep0[0] == static_cast<uint8_t>(usb::dfu::Dfu::State::DnloadSync));
-    check("GETSTATUS",
-          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok && hal.ep0_len == 6u);
+    check("GETSTATUS leaves DnloadSync to DnloadIdle",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok && hal.ep0_len == 6u &&
+          hal.ep0[4] == static_cast<uint8_t>(usb::dfu::Dfu::State::DnloadIdle));
     check("UPLOAD",
           dev.setup(mk(0xA1, 2, 0, 0, 4)) == Status::Ok && hal.ep0_len == 4u &&
           std::memcmp(hal.ep0, image, 4) == 0);
+    check("UPLOAD state", dfu.state() == usb::dfu::Dfu::State::UploadIdle);
+    check("GETSTATUS after UPLOAD returns to DfuIdle",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          hal.ep0[4] == static_cast<uint8_t>(usb::dfu::Dfu::State::DfuIdle));
     check("ABORT", dev.setup(mk(0x21, 6)) == Status::Ok);
+    check("ABORT resets download state", dfu.size() == 0u &&
+          dfu.state() == usb::dfu::Dfu::State::DfuIdle);
+    check("new DNLOAD starts clean",
+          dev.setup(mk(0x21, 1, 0, 0, 4), image, sizeof(image)) == Status::Ok &&
+          dfu.size() == 4u && dfu.state() == usb::dfu::Dfu::State::DnloadSync);
+    check("CLRSTATUS resets download",
+          dev.setup(mk(0x21, 4)) == Status::Ok && dfu.size() == 0u &&
+          dfu.state() == usb::dfu::Dfu::State::DfuIdle);
 }
 
 void test_interface_requests() {
@@ -347,10 +360,24 @@ void test_dfu_storage() {
     const uint8_t image[] = {1u, 2u, 3u, 4u};
     check("DFU DNLOAD block", dev.setup(mk(0x21, 1, 0, 0, 4), image, 4u) == Status::Ok);
     check("DFU flash write", mem[0] == 1u && mem[3] == 4u);
-    check("DFU MANIFEST", dev.setup(mk(0x21, 1, 0, 0, 0)) == Status::Ok &&
-          dfu.state() == usb::dfu::Dfu::State::Manifest);
+    check("DFU GETSTATUS after block",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DnloadIdle);
     check("DFU UPLOAD from flash", dev.setup(mk(0xA1, 2, 0, 0, 4)) == Status::Ok &&
           hal.ep0_len == 4u && hal.ep0[3] == 4u);
+    check("DFU GETSTATUS after UPLOAD",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DfuIdle);
+    check("DFU zero-length DNLOAD enters ManifestSync",
+          dev.setup(mk(0x21, 1, 0, 0, 0)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::ManifestSync);
+    check("DFU GETSTATUS reaches ManifestWaitReset",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          hal.ep0[4] == static_cast<uint8_t>(usb::dfu::Dfu::State::ManifestWaitReset) &&
+          dfu.state() == usb::dfu::Dfu::State::ManifestWaitReset);
+    check("DFU new DNLOAD after manifest starts clean",
+          dev.setup(mk(0x21, 1, 0, 0, 4), image, 4u) == Status::Ok &&
+          dfu.size() == 4u && mem[0] == 1u && mem[3] == 4u);
 }
 
 void test_cdc_transport() {
