@@ -188,6 +188,36 @@ typedef struct {
     volatile uint32_t GTPR;
 } USART_TypeDef;
 
+#if defined(MCFRAME_SOC_STM32G4)
+// G4 (RM0440): два блока линий; RTC wakeup (линия 20) живёт в блоке 1.
+// Поля IMR/EMR/RTSR/FTSR/SWIER/PR — алиасы банка 1 для общего кода.
+typedef struct {
+    union { volatile uint32_t IMR1; volatile uint32_t IMR; };
+    union { volatile uint32_t EMR1; volatile uint32_t EMR; };
+    union { volatile uint32_t RTSR1; volatile uint32_t RTSR; };
+    union { volatile uint32_t FTSR1; volatile uint32_t FTSR; };
+    union { volatile uint32_t SWIER1; volatile uint32_t SWIER; };
+    union { volatile uint32_t PR1; volatile uint32_t PR; };
+    volatile uint32_t RESERVED0;
+    volatile uint32_t RESERVED1;
+    volatile uint32_t IMR2;
+    volatile uint32_t EMR2;
+    volatile uint32_t RTSR2;
+    volatile uint32_t FTSR2;
+    volatile uint32_t SWIER2;
+    volatile uint32_t PR2;
+} EXTI_TypeDef;
+
+typedef struct {
+    volatile uint32_t MEMRMP;
+    volatile uint32_t CFGR1;
+    volatile uint32_t EXTICR[4];
+    volatile uint32_t SCSR;
+    volatile uint32_t CFGR2;
+    volatile uint32_t SWPR;
+    volatile uint32_t SKR;
+} SYSCFG_TypeDef;
+#else
 typedef struct {
     volatile uint32_t IMR;
     volatile uint32_t EMR;
@@ -202,6 +232,7 @@ typedef struct {
     volatile uint32_t PMC;
     volatile uint32_t EXTICR[4];
 } SYSCFG_TypeDef;
+#endif
 
 typedef struct {
     volatile uint32_t CR;
@@ -548,28 +579,53 @@ constexpr uint32_t RCC_AHB2ENR_RNGEN = 1u << 6;
 #define DMA2_Stream0 ((DMA_Stream_TypeDef*)0x40026410UL)
 #define DMA2_Stream3 ((DMA_Stream_TypeDef*)0x40026458UL)
 #endif
+#if defined(MCFRAME_SOC_STM32G4)
+#define EXTI   ((EXTI_TypeDef*)0x40010400UL)
+#define SYSCFG ((SYSCFG_TypeDef*)0x40010000UL)
+#define GPIOA ((GPIO_TypeDef*)0x48000000UL)
+#define GPIOB ((GPIO_TypeDef*)0x48000400UL)
+#define GPIOC ((GPIO_TypeDef*)0x48000800UL)
+#else
 #define EXTI   ((EXTI_TypeDef*)0x40013C00UL)
 #define SYSCFG ((SYSCFG_TypeDef*)0x40013800UL)
 #define GPIOA ((GPIO_TypeDef*)0x40020000UL)
 #define GPIOB ((GPIO_TypeDef*)0x40020400UL)
 #define GPIOC ((GPIO_TypeDef*)0x40020800UL)
+#endif
 #define SPI1   ((SPI_TypeDef*)0x40013000UL)
+#if defined(MCFRAME_SOC_STM32G4)
+#define USART1 ((USART_TypeDef*)0x40013800UL)
+#else
 #define USART1 ((USART_TypeDef*)0x40011000UL)
+#endif
 #define TIM2  ((TIM_TypeDef*)0x40000000UL)
 
-constexpr uint32_t RCC_AHB1ENR_GPIOAEN = 1u << 0;
-constexpr uint32_t RCC_AHB1ENR_GPIOBEN = 1u << 1;
-constexpr uint32_t RCC_AHB1ENR_GPIOCEN = 1u << 2;
 #if defined(MCFRAME_SOC_STM32G4)
+// На G4 GPIO тактируются AHB2ENR (в AHB1ENR — DMA1/DMAMUX1/ADC12).
+constexpr uint32_t RCC_AHB2ENR_GPIOAEN = 1u << 0;
+constexpr uint32_t RCC_AHB2ENR_GPIOBEN = 1u << 1;
+constexpr uint32_t RCC_AHB2ENR_GPIOCEN = 1u << 2;
+constexpr uint32_t RCC_AHB2ENR_GPIODEN = 1u << 3;
+constexpr uint32_t RCC_AHB2ENR_GPIOEEN = 1u << 4;
 constexpr uint32_t RCC_AHB1ENR_DMA1EN = 1u << 0;
 constexpr uint32_t RCC_AHB1ENR_DMAMUX1EN = 1u << 2;
 #else
+constexpr uint32_t RCC_AHB1ENR_GPIOAEN = 1u << 0;
+constexpr uint32_t RCC_AHB1ENR_GPIOBEN = 1u << 1;
+constexpr uint32_t RCC_AHB1ENR_GPIOCEN = 1u << 2;
+constexpr uint32_t RCC_AHB1ENR_GPIODEN = 1u << 3;
+constexpr uint32_t RCC_AHB1ENR_GPIOEEN = 1u << 4;
 constexpr uint32_t RCC_AHB1ENR_DMA2EN = 1u << 22;
 #endif
 constexpr uint32_t RCC_APB1ENR_TIM2EN = 1u << 0;
 constexpr uint32_t RCC_APB2ENR_SPI1EN = 1u << 12;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RCC_APB2ENR_SYSCFGEN = 1u << 0;
+constexpr uint32_t RCC_APB2ENR_USART1EN = 1u << 14;
+#else
 constexpr uint32_t RCC_APB2ENR_SYSCFGEN = 1u << 14;
 constexpr uint32_t RCC_APB2ENR_USART1EN = 1u << 4;
+#endif
 
 constexpr uint32_t SPI_CR1_CPHA = 1u << 0;
 constexpr uint32_t SPI_CR1_CPOL = 1u << 1;
@@ -657,17 +713,17 @@ typedef struct {
 #define SPI3   ((SPI_TypeDef*)0x40003C00UL)
 #define I2C1   ((I2C_TypeDef*)0x40005400UL)
 #define I2C2   ((I2C_TypeDef*)0x40005800UL)
-#define GPIOD  ((GPIO_TypeDef*)0x40020C00UL)
-#define GPIOE  ((GPIO_TypeDef*)0x40021000UL)
 #if defined(MCFRAME_SOC_STM32G4)
+#define GPIOD  ((GPIO_TypeDef*)0x48000C00UL)
+#define GPIOE  ((GPIO_TypeDef*)0x48001000UL)
 #define ADC1   ((ADC_TypeDef*)0x50000000UL)
 #else
+#define GPIOD  ((GPIO_TypeDef*)0x40020C00UL)
+#define GPIOE  ((GPIO_TypeDef*)0x40021000UL)
 #define ADC1   ((ADC_TypeDef*)0x40012000UL)
 #define DMA1   ((DMA_TypeDef*)0x40026000UL)
 #endif
 
-constexpr uint32_t RCC_AHB1ENR_GPIODEN = 1u << 3;
-constexpr uint32_t RCC_AHB1ENR_GPIOEEN = 1u << 4;
 constexpr uint32_t RCC_APB1ENR_SPI2EN  = 1u << 14;
 constexpr uint32_t RCC_APB1ENR_SPI3EN  = 1u << 15;
 constexpr uint32_t RCC_APB1ENR_USART2EN = 1u << 17;

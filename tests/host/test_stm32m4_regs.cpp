@@ -1,6 +1,7 @@
 // Компиляционная проверка реальной раскладки регистров stm32m4_min.h
 // (без fake-заглушек). Один файл проверяет F4 и G4 по MCFRAME_SOC_STM32G4.
 #include "stm32m4_min.h"
+#include "stm32_periph_m4.hpp"
 
 #include <cstddef>
 #include <cstdio>
@@ -31,6 +32,18 @@ static_assert(MCFRAME_RCC_BDCR_ADDR == 0x40021090UL, "BDCR address G4");
 static_assert(MCFRAME_RCC_CSR_ADDR == 0x40021094UL, "CSR address G4");
 static_assert(RCC_CR_HSION == (1u << 8), "G4 HSION bit");
 static_assert(RCC_CFGR_PPRE1 == (7u << 8), "G4 PPRE1");
+static_assert(offsetof(EXTI_TypeDef, RTSR1) == 0x08, "G4 EXTI RTSR1");
+static_assert(offsetof(EXTI_TypeDef, PR1) == 0x14, "G4 EXTI PR1");
+static_assert(offsetof(EXTI_TypeDef, IMR2) == 0x20, "G4 EXTI IMR2");
+static_assert(offsetof(SYSCFG_TypeDef, EXTICR) == 0x08, "G4 SYSCFG EXTICR");
+static_assert(RCC_APB2ENR_SYSCFGEN == (1u << 0), "G4 SYSCFGEN bit");
+static_assert(RCC_APB2ENR_USART1EN == (1u << 14), "G4 USART1EN bit");
+static_assert(RCC_AHB2ENR_GPIOAEN == (1u << 0), "G4 GPIOAEN AHB2 bit");
+static_assert(RCC_AHB2ENR_GPIOBEN == (1u << 1), "G4 GPIOBEN AHB2 bit");
+static_assert(RCC_AHB2ENR_GPIOCEN == (1u << 2), "G4 GPIOCEN AHB2 bit");
+static_assert(RCC_AHB2ENR_GPIODEN == (1u << 3), "G4 GPIODEN AHB2 bit");
+static_assert(RCC_AHB2ENR_GPIOEEN == (1u << 4), "G4 GPIOEEN AHB2 bit");
+static_assert(embed::stm32::kGpioOnAhb2, "G4 GPIO clocked through AHB2ENR");
 #else
 static_assert(offsetof(SCB_Type, VTOR) == 0x08, "SCB VTOR");
 static_assert(offsetof(RTC_TypeDef, TR) == 0x00, "RTC TR");
@@ -51,18 +64,35 @@ static_assert(MCFRAME_RCC_BDCR_ADDR == 0x40023870UL, "BDCR address F4");
 static_assert(MCFRAME_RCC_CSR_ADDR == 0x40023874UL, "CSR address F4");
 static_assert(RCC_CR_HSION == (1u << 0), "F4 HSION bit");
 static_assert(RCC_CFGR_PPRE1 == (7u << 10), "F4 PPRE1");
+static_assert(offsetof(EXTI_TypeDef, RTSR) == 0x08, "F4 EXTI RTSR");
+static_assert(offsetof(SYSCFG_TypeDef, EXTICR) == 0x08, "F4 SYSCFG EXTICR");
+static_assert(RCC_APB2ENR_SYSCFGEN == (1u << 14), "F4 SYSCFGEN bit");
+static_assert(RCC_APB2ENR_USART1EN == (1u << 4), "F4 USART1EN bit");
+static_assert(!embed::stm32::kGpioOnAhb2, "F4 GPIO clocked through AHB1ENR");
 #endif
 
 int main() {
 #if defined(MCFRAME_SOC_STM32G4)
     if (reinterpret_cast<uintptr_t>(RCC) != 0x40021000UL ||
-        reinterpret_cast<uintptr_t>(TAMP) != 0x40002400UL) {
+        reinterpret_cast<uintptr_t>(TAMP) != 0x40002400UL ||
+        reinterpret_cast<uintptr_t>(EXTI) != 0x40010400UL ||
+        reinterpret_cast<uintptr_t>(SYSCFG) != 0x40010000UL ||
+        reinterpret_cast<uintptr_t>(GPIOA) != 0x48000000UL ||
+        reinterpret_cast<uintptr_t>(GPIOC) != 0x48000800UL ||
+        reinterpret_cast<uintptr_t>(GPIOD) != 0x48000C00UL ||
+        reinterpret_cast<uintptr_t>(GPIOE) != 0x48001000UL ||
+        reinterpret_cast<uintptr_t>(USART1) != 0x40013800UL) {
         (void)std::puts("FAIL: G4 base address");
         return 1;
     }
     (void)std::puts("stm32m4 G4 register layout: OK");
 #else
-    if (reinterpret_cast<uintptr_t>(RCC) != 0x40023800UL) {
+    if (reinterpret_cast<uintptr_t>(RCC) != 0x40023800UL ||
+        reinterpret_cast<uintptr_t>(EXTI) != 0x40013C00UL ||
+        reinterpret_cast<uintptr_t>(SYSCFG) != 0x40013800UL ||
+        reinterpret_cast<uintptr_t>(GPIOA) != 0x40020000UL ||
+        reinterpret_cast<uintptr_t>(GPIOE) != 0x40021000UL ||
+        reinterpret_cast<uintptr_t>(USART1) != 0x40011000UL) {
         (void)std::puts("FAIL: F4 base address");
         return 1;
     }

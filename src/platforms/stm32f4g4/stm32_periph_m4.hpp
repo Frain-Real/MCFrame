@@ -54,27 +54,46 @@ inline GPIO_TypeDef* gpio_port(board::Port p) noexcept {
     }
 }
 
+#if defined(MCFRAME_SOC_STM32G4)
+// G4: GPIO висят на AHB2 (AHB1ENR — DMA1/DMAMUX1).
+constexpr bool kGpioOnAhb2 = true;
+#else
+constexpr bool kGpioOnAhb2 = false;
+#endif
+
 inline uint32_t gpio_rcc_bit(board::Port p) noexcept {
     switch (p) {
+#if defined(MCFRAME_SOC_STM32G4)
+        case board::Port::A: return RCC_AHB2ENR_GPIOAEN;
+        case board::Port::B: return RCC_AHB2ENR_GPIOBEN;
+        case board::Port::C: return RCC_AHB2ENR_GPIOCEN;
+        case board::Port::D: return RCC_AHB2ENR_GPIODEN;
+        case board::Port::E: return RCC_AHB2ENR_GPIOEEN;
+#else
         case board::Port::A: return RCC_AHB1ENR_GPIOAEN;
         case board::Port::B: return RCC_AHB1ENR_GPIOBEN;
         case board::Port::C: return RCC_AHB1ENR_GPIOCEN;
         case board::Port::D: return RCC_AHB1ENR_GPIODEN;
         case board::Port::E: return RCC_AHB1ENR_GPIOEEN;
+#endif
         default:             return 0u;
     }
 }
 
-inline void gpio_clock_enable(GPIO_TypeDef* port) noexcept {
-    if (port == GPIOA) RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
-    else if (port == GPIOB) RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN;
-    else if (port == GPIOC) RCC->AHB1ENR |= RCC_AHB1ENR_GPIOCEN;
-    else if (port == GPIOD) RCC->AHB1ENR |= RCC_AHB1ENR_GPIODEN;
-    else if (port == GPIOE) RCC->AHB1ENR |= RCC_AHB1ENR_GPIOEEN;
+inline void gpio_clock_enable(board::Port p) noexcept {
+    if constexpr (kGpioOnAhb2) {
+        RCC->AHB2ENR |= gpio_rcc_bit(p);
+    } else {
+        RCC->AHB1ENR |= gpio_rcc_bit(p);
+    }
 }
 
-inline void gpio_clock_enable(board::Port p) noexcept {
-    RCC->AHB1ENR |= gpio_rcc_bit(p);
+inline void gpio_clock_enable(GPIO_TypeDef* port) noexcept {
+    if (port == GPIOA) gpio_clock_enable(board::Port::A);
+    else if (port == GPIOB) gpio_clock_enable(board::Port::B);
+    else if (port == GPIOC) gpio_clock_enable(board::Port::C);
+    else if (port == GPIOD) gpio_clock_enable(board::Port::D);
+    else if (port == GPIOE) gpio_clock_enable(board::Port::E);
 }
 
 inline uint32_t now_ms() noexcept {
