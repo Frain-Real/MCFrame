@@ -25,7 +25,9 @@
 # из-за чего собрать прошивку этим скриптом было нельзя.
 #
 # LTO (межмодульная оптимизация): по умолчанию режим AUTO — включён для
-# Release/RelWithDebInfo/MinSizeRel и выключен в Debug (см. README, «LTO»).
+# Release/RelWithDebInfo/MinSizeRel и для stm32/stm32g4 (включая Debug:
+# загрузчик F1/G4 иначе не влезает), для остальных Debug выключен
+# (см. cmake/mcu_flags.cmake и README, «LTO»).
 # Явно: -DMCFRAME_LTO=ON|OFF|AUTO
 set -euo pipefail
 
@@ -46,13 +48,36 @@ if [[ ! -f "${TOOLCHAIN}" ]]; then
     exit 1
 fi
 
-# LTO отключён явно? Тогда требования к архиватору не предъявляются.
-LTO_DISABLED=0
+# Режим LTO: повторяем логику mcu_flags.cmake, чтобы проверять gcc-ar и
+# давать верные подсказки. Явный -DMCFRAME_LTO имеет приоритет над AUTO.
+LTO_MODE="AUTO"
 for arg in ${EXTRA_CMAKE_ARGS[@]+"${EXTRA_CMAKE_ARGS[@]}"}; do
     case "${arg}" in
-        -DMCFRAME_LTO=OFF|-DMCFRAME_LTO=off|-DMCFRAME_LTO=0) LTO_DISABLED=1 ;;
+        -DMCFRAME_LTO=*|-DMCFRAME_LTO:STRING=*)
+            lto_arg="${arg#*=}"
+            case "${lto_arg}" in
+                ON|on|1) LTO_MODE="ON" ;;
+                OFF|off|0) LTO_MODE="OFF" ;;
+                AUTO|auto) LTO_MODE="AUTO" ;;
+            esac
+            ;;
     esac
 done
+
+# Нужен ли LTO для ARM-цели при текущих TARGET/BUILD_TYPE.
+lto_enabled_for_arm() {
+    case "${LTO_MODE}" in
+        ON) return 0 ;;
+        OFF) return 1 ;;
+    esac
+    case "${BUILD_TYPE}" in
+        Release|RelWithDebInfo|MinSizeRel) return 0 ;;
+    esac
+    case "${TARGET}" in
+        stm32|stm32g4) return 0 ;;
+    esac
+    return 1
+}
 
 if [[ "${TARGET}" == "esp32c3" ]]; then
     # C3 в матрице — Phase 7. При отсутствии RISC-V toolchain CMake возьмёт
@@ -66,14 +91,14 @@ elif [[ "${TARGET}" != "mock" ]]; then
         echo "Ubuntu/Debian: sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib" >&2
         exit 1; }
 
-    # LTO собирает ARM-цели (stm32, stm32f4, stm32g4) не в Debug; для этого
-    # нужен gcc-ar.
+    # Для LTO нужен gcc-ar. AUTO включает LTO у stm32/stm32g4 и в Debug,
+    # поэтому проверяем фактический режим, а не только тип сборки.
     case "${TARGET}" in
         stm32|stm32f4|stm32g4)
-            if [[ "${BUILD_TYPE}" != "Debug" && "${LTO_DISABLED}" -eq 0 ]]; then
+            if lto_enabled_for_arm; then
                 command -v arm-none-eabi-gcc-ar >/dev/null 2>&1 || {
                     echo "Не найден arm-none-eabi-gcc-ar — он нужен для LTO." >&2
-                    echo "Соберите Debug или добавьте аргумент -DMCFRAME_LTO=OFF." >&2
+                    echo "Установите binutils-arm-none-eabi или добавьте -DMCFRAME_LTO=OFF." >&2
                     exit 1; }
             fi
             ;;
@@ -94,7 +119,7 @@ if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
             echo "          ctest --test-dir ${BUILD_DIR} --output-on-failure"
             ;;
         stm32)
-            echo "  Нужны: arm-none-eabi-gcc; для Release/LTO — arm-none-eabi-gcc-ar;"
+            echo "  Нужны: arm-none-eabi-gcc; для LTO — arm-none-eabi-gcc-ar;"
             echo "         для прошивки — st-flash (STM32CubeProgrammer/OpenOCD тоже подходят)."
             echo "  Соберутся: ${BUILD_DIR}/example_fw.bin/.hex (flat, 0x08000000)"
             echo "             и ${BUILD_DIR}/bootloader_fw.bin/.hex (с 0x08000000)."
@@ -102,7 +127,7 @@ if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
             ;;
         stm32f4|stm32g4)
             echo "  STM32F4/G4 — Phase 3; нужны: arm-none-eabi-gcc;"
-            echo "  для Release/LTO — arm-none-eabi-gcc-ar; для прошивки — st-flash/OpenOCD."
+            echo "  для LTO — arm-none-eabi-gcc-ar; для прошивки — st-flash/OpenOCD."
             echo "  Соберутся self-test ${BUILD_DIR}/firmware/phase2/phase2_fw.elf,"
             echo "             ${BUILD_DIR}/firmware/phase3/phase3_fw.elf и загрузчик."
             ;;
