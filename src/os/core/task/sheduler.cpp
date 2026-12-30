@@ -1,4 +1,5 @@
 #include "sheduler.hpp"
+#include "../primitives/mutex.hpp"
 #include "../memory/memory_manager.hpp"
 #include "../../power/power.hpp"
 #include "../../fault/fault.hpp"
@@ -508,7 +509,9 @@ Status scheduler::set_priority_locked(TaskHandler t, uint32_t priority,
 
 Status scheduler::set_priority(TaskHandler t, uint32_t priority) noexcept {
     Lock lock;
-    return set_priority_locked(t, priority, true);
+    const Status st = set_priority_locked(t, priority, true);
+    if (st == Status::Ok) pi::task_priority_changed(t);
+    return st;
 }
 
 Status scheduler::set_effective_priority(TaskHandler t, uint32_t priority) noexcept {

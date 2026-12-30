@@ -3,6 +3,7 @@
 #include "os/core/ipc/mailbox.hpp"
 #include "os/core/ipc/message_queue.hpp"
 #include "os/core/memory/memory_manager.hpp"
+#include "os/core/primitives/mutex.hpp"
 #include "os/core/task/sheduler.hpp"
 #include "os/core/work/work_queue.hpp"
 #include "os/log/log.hpp"
@@ -120,6 +121,147 @@ void test_stats_round_robin() {
     check("remove peer", s.remove_task(&g_peer) == Status::Ok);
     s.context_switch();
     check("main снова текущая", s.current_task() == &g_main);
+}
+
+#if MCFRAME_TEST_HOOKS
+struct PiHookCtx {
+    embed::scheduler* s = nullptr;
+    embed::task* owner = nullptr;
+    embed::task* waiter = nullptr;
+    uint32_t owner_after_set = 0u;
+    bool raise_waiter = false;
+    bool lower_owner = false;
+    uint32_t new_priority = 0u;
+};
+
+void pi_block_hook(void* arg) noexcept {
+    auto* c = static_cast<PiHookCtx*>(arg);
+    if (c->raise_waiter) {
+        (void)c->s->set_priority(c->waiter, c->new_priority);
+        c->owner_after_set = c->owner->priority();
+    } else if (c->lower_owner) {
+        (void)c->s->set_priority(c->owner, c->new_priority);
+        c->owner_after_set = c->owner->priority();
+    }
+    // Двигаем тик: ожидающий выходит по таймауту, тест не должен зависнуть.
+    c->s->advance_ticks(1u);
+}
+#endif
+
+// PI: смена приоритета ожидающего/владельца пересчитывает наследование, а
+// восстановление идёт по текущей базе, а не по устаревшему saved_*.
+void test_mutex_priority_inheritance() {
+#if MCFRAME_TEST_HOOKS
+    (void)std::puts("mutex PI / set_priority:");
+
+    using embed::Status;
+    using embed::TaskHandler;
+    using embed::mutex;
+    using embed::scheduler;
+    using embed::task;
+
+    scheduler& s = scheduler::instance();
+    TaskHandler owner = s.current_task();
+    check("есть текущая задача-владелец", owner != nullptr);
+    if (owner == nullptr) return;
+
+    check("owner base = 4", s.set_priority(owner, 4u) == Status::Ok);
+    mutex m;
+    check("owner захватил m", m.lock() == Status::Ok);
+
+    static task waiter;
+    static uint32_t waiter_stack[96];
+    waiter.reset();
+    check("waiter prio2 init",
+          waiter.init(&body, nullptr, "pi_waiter", 96u, 2u) == Status::Ok);
+    check("add waiter", s.add_task(&waiter, waiter_stack, 96u));
+
+    s.context_switch();
+    check("waiter стал текущим", s.current_task() == &waiter);
+
+    // (a) Ожидающий поднят 2 -> 1, пока стоит в очереди мьютекса.
+    PiHookCtx ctx{};
+    ctx.s = &s;
+    ctx.owner = owner;
+    ctx.waiter = &waiter;
+    ctx.raise_waiter = true;
+    ctx.new_priority = 1u;
+    s.set_block_hook(&pi_block_hook, &ctx);
+    const Status st = m.lock(1u);
+    s.set_block_hook(nullptr, nullptr);
+
+    check("lock(1) завершился по таймауту", st == Status::Timeout);
+    check_eq<unsigned long long>("владелец унаследовал новый приоритет 1",
+                                 ctx.owner_after_set, 1ull);
+    check_eq<unsigned long long>("после таймаута владелец вернулся к базе",
+                                 owner->priority(), owner->base_priority());
+    check_eq<unsigned long long>("база владельца осталась 4",
+                                 owner->base_priority(), 4ull);
+    check_eq<unsigned long long>("приоритет ожидающего 1",
+                                 waiter.priority(), 1ull);
+
+    (void)s.remove_task(&waiter);
+    s.context_switch();
+    check("owner снова текущая", s.current_task() == owner);
+    m.unlock();
+    check("m освобождён", !m.locked());
+
+    // (b) set_priority(владелец, 2) при активном ceiling: восстановление на 2, не 5.
+    check("owner base = 5", s.set_priority(owner, 5u) == Status::Ok);
+    mutex mceil(false, 3u);
+    check("owner захватил mceil", mceil.lock() == Status::Ok);
+    check_eq<unsigned long long>("ceiling поднял владельца до 3",
+                                 owner->priority(), 3ull);
+    check("set_priority(owner, 2) при ceiling",
+          s.set_priority(owner, 2u) == Status::Ok);
+    check_eq<unsigned long long>("действующий приоритет 2",
+                                 owner->priority(), 2ull);
+    mceil.unlock();
+    check_eq<unsigned long long>("unlock восстановил текущую базу 2",
+                                 owner->priority(), 2ull);
+    check_eq<unsigned long long>("база владельца 2",
+                                 owner->base_priority(), 2ull);
+
+    // (c) set_priority(владелец, 2) при активном boost от ожидающего 1.
+    check("owner base = 5 для boost", s.set_priority(owner, 5u) == Status::Ok);
+    mutex mboost;
+    check("owner захватил mboost", mboost.lock() == Status::Ok);
+
+    static task waiter2;
+    static uint32_t waiter2_stack[96];
+    waiter2.reset();
+    check("waiter2 prio1 init",
+          waiter2.init(&body, nullptr, "pi_waiter2", 96u, 1u) == Status::Ok);
+    check("add waiter2", s.add_task(&waiter2, waiter2_stack, 96u));
+    s.context_switch();
+    check("waiter2 стал текущим", s.current_task() == &waiter2);
+
+    PiHookCtx ctx2{};
+    ctx2.s = &s;
+    ctx2.owner = owner;
+    ctx2.waiter = &waiter2;
+    ctx2.lower_owner = true;
+    ctx2.new_priority = 2u;
+    s.set_block_hook(&pi_block_hook, &ctx2);
+    const Status st2 = mboost.lock(1u);
+    s.set_block_hook(nullptr, nullptr);
+
+    check("mboost lock(1) по таймауту", st2 == Status::Timeout);
+    check_eq<unsigned long long>("boost от ожидающего 1 сохранён после set_priority",
+                                 ctx2.owner_after_set, 1ull);
+    check_eq<unsigned long long>("таймаут восстановил текущую базу 2",
+                                 owner->priority(), 2ull);
+    check_eq<unsigned long long>("база владельца 2 (boost)",
+                                 owner->base_priority(), 2ull);
+
+    (void)s.remove_task(&waiter2);
+    s.context_switch();
+    check("owner снова текущая после waiter2", s.current_task() == owner);
+    mboost.unlock();
+    check("mboost освобождён", !mboost.locked());
+
+    check("вернуть owner base 5", s.set_priority(owner, 5u) == Status::Ok);
+#endif
 }
 
 void test_blocking_ipc() {
@@ -856,6 +998,7 @@ void test_diagnostics_commands() {
 int main() {
     (void)std::puts("=== MCFrame P1 tests (ipc/shell) ===");
     test_stats_round_robin();
+    test_mutex_priority_inheritance();
     test_blocking_ipc();
     test_message_queue();
     test_mailbox();

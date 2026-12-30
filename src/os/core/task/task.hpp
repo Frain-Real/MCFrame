@@ -21,7 +21,13 @@ namespace embed {
 
     class task;
     class wait_queue;
+    class mutex;
     using TaskHandler = task*;
+
+    namespace pi {
+        /// Уведомить PI-связи о смене назначенного приоритета задачи (mutex.hpp).
+        void task_priority_changed(TaskHandler t) noexcept;
+    }
 
     static constexpr uint32_t kAnyCore = 0xFFFFFFFFu;
 
@@ -62,6 +68,11 @@ namespace embed {
         // priority_ — действующий; base_priority_ — назначенный приложением.
         uint32_t    base_priority_ = 0;
 
+        // PI-связи (обслуживает mutex): мьютекс, на котором задача ждёт, и
+        // цепочка удерживаемых мьютексов через mutex::pi_next_.
+        mutex*      pi_wait_mutex_ = nullptr;
+        mutex*      pi_held_head_  = nullptr;
+
         // Дно стека хранит kStackGuardMagic (см. platform_stack_paint).
         uint32_t*   stack_base_ = nullptr;
 
@@ -101,6 +112,8 @@ namespace embed {
             timed_out_   = false;
             deadline_armed_ = false;
             wake_pending_   = false;
+            pi_wait_mutex_ = nullptr;
+            pi_held_head_  = nullptr;
             stack_base_  = nullptr;
             runtime_ticks_ = 0u;
             switches_      = 0u;
@@ -128,6 +141,8 @@ namespace embed {
             timed_out_   = false;
             deadline_armed_ = false;
             wake_pending_   = false;
+            pi_wait_mutex_ = nullptr;
+            pi_held_head_  = nullptr;
             stack_base_  = nullptr;
             runtime_ticks_ = 0u;
             switches_      = 0u;
