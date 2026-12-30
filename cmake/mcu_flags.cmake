@@ -119,3 +119,7 @@ else()
     message(STATUS "MCFrame: LTO выключен (запрошено ${MCFRAME_LTO})")
 endif()
 
+# F1 slot: 51 КБ на приложение; -Oz для библиотеки экономит место под backup.
+if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "slot")
+    target_compile_options(mcu_flags INTERFACE -Oz)
+endif()
