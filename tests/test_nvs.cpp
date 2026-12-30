@@ -805,6 +805,58 @@ int main() {
         }
     }
 
+    // Откат на прошивку с NVS v2: миграция v3 односторонняя. Сразу после
+    // миграции старый банк NVB2 ещё лежит рядом (старая прошивка может его
+    // прочитать), но первая же компакция v3 затирает его. После этого старый
+    // init видит два незнакомых NVB3-банка и форматирует NVS — Wi-Fi и
+    // настройки теряются. Тест фиксирует это поведение.
+    {
+        static uint8_t down_data[2u * kBank]{};
+        std::memset(down_data, 0xFF, sizeof(down_data));
+        ota::MemoryStorage down_mem;
+        down_mem.attach(down_data, sizeof(down_data), false);
+        uint8_t dkey[32]{};
+        for (uint32_t i = 0u; i < sizeof(dkey); ++i) dkey[i] = static_cast<uint8_t>(0x40u + i);
+        nvs::AesCtrHmac dcipher(dkey);
+        nvs::Config dcfg{&down_mem, kBank};
+        dcfg.cipher = &dcipher;
+        const char* dk = "rollback_key";
+        const char* dv = "ROLLBACK-VAL";
+        check("rollback v2 fixture",
+              test_write_legacy_v2_bank(down_data, sizeof(down_data), 0u, dkey,
+                                        dk, dv, 0x02u, 1u,
+                                        test_make_nonce(1u, 0u, nvs::kBankHeaderSize)));
+        nvs::Store ds;
+        check("rollback init", ds.init(dcfg) == Status::Ok);
+        check("rollback v3 bank written",
+              test_get_u32(down_data + kBank) == nvs::kBankMagic &&
+              test_get_u16(down_data + kBank + 4u) == nvs::kFormatVersion);
+        check("rollback old v2 bank survives migration",
+              test_get_u32(down_data) == 0x4E564232u);
+
+        bool compacted = false;
+        for (uint32_t i = 0u; i < 200u; ++i) {
+            if (ds.set(dk, dv, std::strlen(dv)) != Status::Ok) break;
+            if (ds.bank_seq() > 2u) { compacted = true; break; }
+        }
+        check("rollback v3 compaction happened", compacted);
+        check("rollback old v2 bank overwritten",
+              test_get_u32(down_data) == nvs::kBankMagic &&
+              test_get_u16(down_data + 4u) == nvs::kFormatVersion);
+
+        // Старый (v2) init распознаёт только NVB1/NVB2; NVB3 для него невалиден.
+        bool old_v2_readable = false;
+        for (uint32_t b = 0u; b < 2u; ++b) {
+            const uint8_t* hdr = down_data + b * kBank;
+            if (test_get_u32(hdr) == 0x4E564232u &&
+                test_get_u16(hdr + 4u) == 2u) {
+                old_v2_readable = true;
+            }
+        }
+        check("rollback old v2 firmware would format NVS", !old_v2_readable);
+        ds.deinit();
+    }
+
     // format() не переиспользует nonce: seq банка продолжает расти, и запись
     // на той же позиции с тем же ключом шифруется другим потоком.
     {

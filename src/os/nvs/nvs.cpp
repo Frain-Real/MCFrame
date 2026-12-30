@@ -449,6 +449,9 @@ Status Store::init(const Config& cfg) noexcept {
     const bool v0 = load_bank(0u, f0, s0, q0, bf0) == Status::Ok;
     const bool v1 = load_bank(1u, f1, s1, q1, bf1) == Status::Ok;
     if (!v0 && !v1) {
+        // Оба банка не распознаны. Так выглядит откат на старую прошивку
+        // после миграции NVS v2 -> v3 (NVB2 не читает NVB3) — старый код тоже
+        // отформатирует NVS здесь. Миграция односторонняя (см. nvs.hpp).
         schema_ = (cfg.schema_version == 0u) ? 1u : cfg.schema_version;
         const Status st = format();
         if (st != Status::Ok) return st;

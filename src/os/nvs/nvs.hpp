@@ -28,6 +28,11 @@ inline constexpr uint32_t kBankHeaderSize = 32u;
 inline constexpr uint32_t kRecordHeaderSize = 24u;
 inline constexpr uint32_t kMaxCipherOverhead = 32u;
 inline constexpr uint32_t kRecordMagic = 0x4E565232u;
+// Формат банка v3 (NVB3). Миграция v2 -> v3 ОДНОСТОРОННЯЯ: прошивка с NVS v2
+// (NVB2) не знает NVB3, считает оба банка невалидными и при init() форматирует
+// NVS, теряя Wi-Fi/настройки. Сразу после миграции старый v2-банк ещё лежит
+// рядом (до первой компакции), но затем затирается. Откат на прошивку до v3
+// должен рассчитывать на потерю NVS или на отдельную резервную копию.
 inline constexpr uint32_t kBankMagic   = 0x4E564233u;
 inline constexpr uint16_t kFormatVersion = 3u;
 inline constexpr uint16_t kBankFlagEncrypted = 1u << 0;
