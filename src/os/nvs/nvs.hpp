@@ -156,6 +156,8 @@ private:
     struct Entry {
         uint32_t hash = 0u;
         uint32_t offset = 0u;      ///< начало записи
+        uint32_t bank = 0u;        ///< банк, где лежит запись
+        uint32_t seq = 0u;         ///< seq банка на момент записи
         uint16_t value_len = 0u;   ///< длина значения (для encrypted — с тегом)
         uint8_t  key_len = 0u;
         uint8_t  flags = 0u;
@@ -167,7 +169,7 @@ private:
     static constexpr uint16_t kFlagEncrypted = 1u << 1;
 
     Status load_bank(uint32_t bank, uint16_t& format, uint16_t& schema,
-                     uint32_t& seq) noexcept;
+                     uint32_t& seq, uint32_t& flags) noexcept;
     Status scan() noexcept;
     Status append(uint32_t bank, uint32_t& pos, const char* key,
                   const void* data, Size len, uint16_t flags) noexcept;
