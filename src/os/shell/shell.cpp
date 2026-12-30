@@ -583,14 +583,14 @@ void Console::execute(const char* text) noexcept {
     if (text == nullptr) return;
 
     const char* p = text;
-    while (*p == ' ') ++p;
+    while (*p == ' ' || *p == '\t') ++p;
     if (*p == '\0') return;
 
     const char* name = p;
-    while (*p != '\0' && *p != ' ') ++p;
+    while (*p != '\0' && *p != ' ' && *p != '\t') ++p;
     const Size name_len = static_cast<Size>(p - name);
 
-    while (*p == ' ') ++p;
+    while (*p == ' ' || *p == '\t') ++p;
     const char* args = p;
 
     const Command* cmd = find(name, name_len);
@@ -598,7 +598,7 @@ void Console::execute(const char* text) noexcept {
         write("unknown command: ");
         char tmp[Console::kLineMax];
         Size n = 0u;
-        while (name[n] != '\0' && n + 1u < sizeof(tmp)) {
+        while (n < name_len && n + 1u < sizeof(tmp)) {
             tmp[n] = name[n];
             ++n;
         }
@@ -611,7 +611,7 @@ void Console::execute(const char* text) noexcept {
         write("denied: dangerous command disabled: ");
         char tmp[Console::kLineMax];
         Size n = 0u;
-        while (name[n] != '\0' && n + 1u < sizeof(tmp)) {
+        while (n < name_len && n + 1u < sizeof(tmp)) {
             tmp[n] = name[n];
             ++n;
         }
@@ -625,7 +625,7 @@ void Console::execute(const char* text) noexcept {
         write("dangerous command requires --yes: ");
         char tmp[Console::kLineMax];
         Size n = 0u;
-        while (name[n] != '\0' && n + 1u < sizeof(tmp)) {
+        while (n < name_len && n + 1u < sizeof(tmp)) {
             tmp[n] = name[n];
             ++n;
         }

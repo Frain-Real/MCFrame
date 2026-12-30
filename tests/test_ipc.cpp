@@ -976,6 +976,21 @@ void test_shell_editor_extended() {
           contains(out.buf, "  dummy "));
     sh.reset_input();
 
+    // execute() считает Tab разделителем: имя и аргументы режутся по нему.
+    g_capture_args[0] = '\0';
+    sh.execute("dummy\tbeta");
+    check("execute: Tab отделяет имя от аргумента",
+          std::strcmp(g_capture_args, "beta") == 0);
+    g_capture_args[0] = '\0';
+    sh.execute("dummy  gamma");
+    check("execute: двойной пробел пропускается", std::strcmp(g_capture_args, "gamma") == 0);
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("nope\tx");
+    check("execute: имя команды не включает аргументы после Tab",
+          contains(out.buf, "unknown command: nope") &&
+          !contains(out.buf, "nope\tx"));
+
     // Tab в пустой строке по-прежнему перечисляет команды (включая builtins).
     out.len = 0u;
     out.buf[0] = '\0';
