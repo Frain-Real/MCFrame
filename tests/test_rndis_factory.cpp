@@ -497,6 +497,33 @@ int main() {
     check("tcp rst during recv closes socket", c2 != nullptr && !c2->open());
     if (c2 != nullptr) c2->close();
 
+    // --- Stale/out-of-range ACK must not update the send window ---
+    net::Socket* c3 = nullptr;
+    check("tcp8 create", f.create(net::Protocol::Tcp, c3) == Status::Ok && c3 != nullptr);
+    peer.synack_done = false;
+    check("tcp8 connect", c3 != nullptr && c3->connect(remote, 50u) == Status::Ok);
+    peer.host_seq = 0x5001u;
+    const uint32_t c3_start = peer.peer_ack;
+    Size c3sent = 0u;
+    check("tcp8 send 100",
+          c3 != nullptr && c3->send(sendbuf, 100u, c3sent) == Status::Ok && c3sent == 100u);
+    peer.peer_ack = c3_start - 1u;
+    peer.send_tcp(0x10u, peer.host_seq, nullptr, 0u, 0u);
+    c3sent = 0u;
+    check("tcp stale ack does not close window",
+          c3 != nullptr && c3->send(sendbuf, 100u, c3sent) == Status::Ok && c3sent == 100u);
+    peer.peer_ack = c3_start + 1000u;
+    peer.send_tcp(0x10u, peer.host_seq, nullptr, 0u, 0u);
+    c3sent = 0u;
+    check("tcp ack beyond sent data ignored",
+          c3 != nullptr && c3->send(sendbuf, 50u, c3sent) == Status::Ok && c3sent == 50u);
+    peer.peer_ack = c3_start + 250u;
+    peer.send_tcp(0x10u, peer.host_seq, nullptr, 0u, 1024u);
+    c3sent = 0u;
+    check("tcp valid ack updates window",
+          c3 != nullptr && c3->send(sendbuf, 2048u, c3sent) == Status::Ok && c3sent == 1024u);
+    if (c3 != nullptr) c3->close();
+
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return failed == 0 ? 0 : 1;

@@ -619,8 +619,8 @@ inline void RndisSocket::on_tcp(const uint8_t* src, uint16_t, const uint8_t* dat
         if (static_cast<int32_t>(ack - snd_una_) >= 0 &&
             static_cast<int32_t>(seq_ - ack) >= 0) {
             snd_una_ = ack;
+            peer_window_ = win;
         }
-        peer_window_ = win;
     }
     const Size dlen = tlen - ihl;
     if (dlen > 0u) {
