@@ -48,6 +48,11 @@ public:
         configured_ = true;
     }
 
+    void unconfigured() noexcept override {
+        for (Size i = 0u; i < count_; ++i) children_[i]->unconfigured();
+        configured_ = false;
+    }
+
     void suspended() noexcept override {
         for (Size i = 0u; i < count_; ++i) children_[i]->suspended();
     }

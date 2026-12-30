@@ -95,6 +95,7 @@ public:
     }
 
     void configured() noexcept override { configured_ = true; }
+    void unconfigured() noexcept override { configured_ = false; }
     bool is_configured() const noexcept { return configured_; }
 
     void on_out(const uint8_t* data, Size len) noexcept {

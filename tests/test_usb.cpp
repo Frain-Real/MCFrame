@@ -41,6 +41,7 @@ public:
     }
     void stall_ep0() noexcept override { stalled = true; }
     Status set_address(uint8_t a) noexcept override { address = a; return Status::Ok; }
+    usb::Speed speed() const noexcept override { return speed_; }
 
     uint8_t ep0[256]{};
     Size ep0_len = 0u;
@@ -51,6 +52,7 @@ public:
     uint32_t fail_after = 0xFFFFFFFFu;
     bool stalled = false;
     uint8_t address = 0xFFu;
+    usb::Speed speed_ = usb::Speed::Full;
     uint32_t suspends = 0u;
     uint32_t resumes = 0u;
     Status suspend() noexcept override { ++suspends; return Status::Ok; }
@@ -207,6 +209,37 @@ void test_core_cdc() {
     check("SET_CONFIGURATION", dev.setup(mk(0x00, 9, 1)) == Status::Ok && dev.configured() &&
           hal.ep0_len == 0u);
     check("class configured", acm.is_configured());
+    check("SET_CONFIGURATION invalid value",
+          dev.setup(mk(0x00, 9, 2)) == Status::InvalidArg);
+    check("GET_DESCRIPTOR wrong direction",
+          dev.setup(mk(0x00, 6, 0x0100, 0, 8)) == Status::InvalidArg);
+    check("SET_CONFIGURATION wrong direction",
+          dev.setup(mk(0x80, 9, 1)) == Status::InvalidArg);
+    check("GET_STATUS bad recipient",
+          dev.setup(mk(0x83, 0, 0, 0, 2)) == Status::InvalidArg);
+    check("SET_FEATURE halt endpoint",
+          dev.setup(mk(0x02, 3, 0, 0x81, 0)) == Status::Ok);
+    check("GET_STATUS endpoint halted",
+          dev.setup(mk(0x82, 0, 0, 0x81, 2)) == Status::Ok && hal.ep0_len == 2u &&
+          hal.ep0[0] == 1u);
+    check("CLEAR_FEATURE halt endpoint",
+          dev.setup(mk(0x02, 1, 0, 0x81, 0)) == Status::Ok &&
+          dev.setup(mk(0x82, 0, 0, 0x81, 2)) == Status::Ok && hal.ep0[0] == 0u);
+    check("GET_DESCRIPTOR string bad language id",
+          dev.setup(mk(0x80, 6, 0x0301, 0x0407, 64)) == Status::InvalidArg);
+    check("GET_DESCRIPTOR qualifier full-speed unsupported",
+          dev.setup(mk(0x80, 6, 0x0600, 0, 64)) == Status::NotSupported);
+    hal.speed_ = usb::Speed::High;
+    check("GET_DESCRIPTOR qualifier high-speed",
+          dev.setup(mk(0x80, 6, 0x0600, 0, 64)) == Status::Ok && hal.ep0_len == 10u &&
+          hal.ep0[0] == 10u && hal.ep0[1] == 6u && hal.ep0[8] == 1u);
+    hal.speed_ = usb::Speed::Full;
+    check("SET_CONFIGURATION 0 unconfigures",
+          dev.setup(mk(0x00, 9, 0)) == Status::Ok && !dev.configured() &&
+          !acm.is_configured());
+    check("reconfigure",
+          dev.setup(mk(0x00, 9, 1)) == Status::Ok && dev.configured() &&
+          acm.is_configured());
 
     uint8_t line[7] = {0x00, 0xC2u, 0x01u, 0x00, 0x00, 0x00, 0x08u};
     check("SET_LINE_CODING",

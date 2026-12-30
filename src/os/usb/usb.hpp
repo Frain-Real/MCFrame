@@ -48,6 +48,8 @@ public:
 
     /// Применить адрес после status stage SET_ADDRESS (OTG FS пишет DCFG).
     virtual Status set_address(uint8_t) noexcept { return Status::Ok; }
+    /// Скорость шины (для device qualifier / other-speed descriptor).
+    virtual Speed speed() const noexcept { return Speed::Full; }
     /// Опционально: suspend/resume контроллера.
     virtual Status suspend() noexcept { return Status::NotSupported; }
     virtual Status resume() noexcept { return Status::NotSupported; }
@@ -67,6 +69,7 @@ public:
                            const uint8_t*& in, Size& in_len) noexcept = 0;
 
     virtual void configured() noexcept {}
+    virtual void unconfigured() noexcept {}
     virtual void set_interface(uint16_t) noexcept {}
     /// Composite: базовый номер первого интерфейса класса (для ссылок CDC Union).
     virtual void set_interface_base(uint8_t) noexcept {}
@@ -125,11 +128,25 @@ public:
 
         ctrl_wlength_ = s.length;
         if (s.standard()) {
+            const uint8_t recipient = static_cast<uint8_t>(s.type & 0x1Fu);
+            const uint8_t in_req = (s.request == 0x00u || s.request == 0x06u ||
+                                    s.request == 0x08u || s.request == 0x0Au);
+            const uint8_t out_req = (s.request == 0x01u || s.request == 0x03u ||
+                                     s.request == 0x05u || s.request == 0x09u ||
+                                     s.request == 0x0Bu);
+            if ((in_req && !s.in()) || (out_req && s.in())) return Status::InvalidArg;
             switch (s.request) {
-                case 0x00: return get_status(s);
-                case 0x01: return status_ok();
-                case 0x03: return status_ok();
+                case 0x00:
+                    if (recipient > 2u) return Status::InvalidArg;
+                    return get_status(s);
+                case 0x01:
+                    if (recipient != 0u && recipient != 2u) return Status::InvalidArg;
+                    return feature(s, false);
+                case 0x03:
+                    if (recipient != 0u && recipient != 2u) return Status::InvalidArg;
+                    return feature(s, true);
                 case 0x05: {
+                    if (recipient != 0u) return Status::InvalidArg;
                     address_ = static_cast<uint8_t>(s.value & 0x7Fu);
                     const Status st = status_ok();
                     if (st == Status::Ok) {
@@ -138,16 +155,29 @@ public:
                     }
                     return st;
                 }
-                case 0x06: return get_descriptor(s);
-                case 0x08: return get_configuration();
-                case 0x09:
-                    configured_ = (s.value != 0u);
+                case 0x06:
+                    if (recipient != 0u) return Status::InvalidArg;
+                    return get_descriptor(s);
+                case 0x08:
+                    if (recipient != 0u) return Status::InvalidArg;
+                    return get_configuration();
+                case 0x09: {
+                    if (recipient != 0u || s.value > 1u) return Status::InvalidArg;
                     for (Size i = 0u; i < kMaxInterfaces; ++i) alt_setting_[i] = 0u;
-                    if (configured_) cls_->configured();
+                    if (s.value == 0u) {
+                        if (configured_) cls_->unconfigured();
+                        configured_ = false;
+                    } else {
+                        configured_ = true;
+                        cls_->configured();
+                    }
                     return status_ok();
+                }
                 case 0x0A:
+                    if (recipient != 1u) return Status::InvalidArg;
                     return get_interface(s);
                 case 0x0B:
+                    if (recipient != 1u) return Status::InvalidArg;
                     return set_interface(s);
                 default: break;
             }
@@ -183,10 +213,38 @@ private:
     Status status_ok() noexcept { return hal_->ep0_write(nullptr, 0u); }
 
     Status get_status(const Setup& s) noexcept {
-        // Для устройства: self-powered=0, remote wakeup выключен.
-        (void)s;
-        static const uint8_t st[2] = {0u, 0u};
+        // Для устройства: self-powered=0, remote wakeup выключен; для endpoint —
+        // бит HALT из состояния, которым управляют SET/CLEAR_FEATURE.
+        uint8_t st[2] = {0u, 0u};
+        const uint8_t recipient = static_cast<uint8_t>(s.type & 0x1Fu);
+        if (recipient == 2u) {
+            st[0] = halted(s.index) ? 1u : 0u;
+        }
         return ep0_reply(st, sizeof(st));
+    }
+
+    static Size halt_index(uint16_t ep) noexcept {
+        return (static_cast<Size>(ep & 0x80u) ? 16u : 0u) | (ep & 0x0Fu);
+    }
+
+    bool halted(uint16_t ep) const noexcept {
+        if ((ep & 0x0Fu) == 0u) return false;
+        return halted_[halt_index(ep)];
+    }
+
+    Status feature(const Setup& s, bool set) noexcept {
+        const uint8_t recipient = static_cast<uint8_t>(s.type & 0x1Fu);
+        if (recipient == 2u) {
+            if (s.value != 0u || (s.index & 0x0Fu) == 0u) return Status::InvalidArg;
+            halted_[halt_index(s.index)] = set;
+            return status_ok();
+        }
+        if (recipient == 0u) {
+            if (s.value != 1u) return Status::InvalidArg;   // DEVICE_REMOTE_WAKEUP
+            remote_wakeup_ = set;
+            return status_ok();
+        }
+        return Status::InvalidArg;
     }
 
     Status get_interface(const Setup& s) noexcept {
@@ -213,6 +271,22 @@ private:
             const uint8_t* d = cls_->config_descriptor(n);
             return (d == nullptr) ? Status::Unavailable : ep0_reply(d, n);
         }
+        if (type == 6u) {                         // DEVICE_QUALIFIER
+            if (hal_->speed() != Speed::High) return Status::NotSupported;
+            const uint8_t q[10] = {
+                10u, 6u, static_cast<uint8_t>(dd_.bcdUSB & 0xFFu),
+                static_cast<uint8_t>(dd_.bcdUSB >> 8), dd_.bDeviceClass,
+                dd_.bDeviceSubClass, dd_.bDeviceProtocol, 64u,
+                dd_.bNumConfigurations, 0u
+            };
+            return ep0_reply(q, sizeof(q));
+        }
+        if (type == 7u) {                         // OTHER_SPEED_CONFIGURATION
+            if (hal_->speed() != Speed::High) return Status::NotSupported;
+            Size n = 0u;
+            const uint8_t* d = cls_->config_descriptor(n);
+            return (d == nullptr) ? Status::Unavailable : ep0_reply(d, n);
+        }
         if (type == 3u) {
             static const uint8_t lang[4] = {4u, 3u, 0x09u, 0x04u};
             static const uint8_t manufacturer[] = {
@@ -225,7 +299,13 @@ private:
             static const uint8_t serial[] = {
                 10u, 3u, '0',0,'0',0,'0',0,'1',0
             };
-            switch (s.value & 0xFFu) {
+            const uint8_t sidx = static_cast<uint8_t>(s.value & 0xFFu);
+            if (sidx == 0u) {
+                if (s.index != 0u) return Status::InvalidArg;
+            } else if (s.index != 0x0409u) {
+                return Status::InvalidArg;
+            }
+            switch (sidx) {
                 case 0u: return ep0_reply(lang, sizeof(lang));
                 case 1u: return ep0_reply(manufacturer, sizeof(manufacturer));
                 case 2u: return ep0_reply(product, sizeof(product));
@@ -250,6 +330,8 @@ private:
     static constexpr Size kMaxInterfaces = 16u;
     uint8_t alt_setting_[kMaxInterfaces]{};
     uint16_t ctrl_wlength_ = 0u;
+    bool halted_[32]{};
+    bool remote_wakeup_ = false;
     uint8_t last_[256]{};
     Size    last_len_ = 0u;
     bool    last_valid_ = false;
