@@ -1,32 +1,11 @@
 // platforms/stm32/uart_stm32.hpp
 #pragma once
-// ---------------------------------------------------------------------------
-// Драйвер USART1/2/3 (STM32F103) с ТРЕМЯ РЕАЛЬНЫМИ стратегиями.
-//
-//   Polling — автомат двигает pollOnIrq(), который async::AsyncPort вызывает
-//             в цикле ожидания; RXNEIE/TXEIE/TCIE/IDLEIE и NVIC ВЫКЛЮЧЕНЫ,
-//             DMA не участвует;
-//   Async   — прерывания USARTx (RXNE/TXE/TC/IDLE) через USARTx_IRQHandler;
-//   Dma     — DMA1: каналы USART1 Ch4/5, USART2 Ch7/6, USART3 Ch2/1.
-//             а только ждёт завершения. Приём завершается по IDLE (пачка
-//             закончилась) или по заполнению буфера, передача — по TC, то
-//             есть когда последний байт вышел из сдвигового регистра.
-//
-// АВТОМАТ ОДИН НА ВСЕ РЕЖИМЫ: handleIrq() читает SR и двигает обмен.
-// Стратегия определяет лишь то, КТО его вызывает и кто завершает операцию.
-// Раздельные «режим прерываний» и «режим DMA» почти неизбежно расходятся —
-// здесь этого не может быть по построению.
-//
-// ВЫБОР СТРАТЕГИИ
-//   * Config::strategy            — при configure();
-//   * usePolling()/useInterrupts()/useDma() — смена на лету (нужен простой);
-//   * strategy()                  — что выбрано сейчас (это же читает порт).
-//
-// Проверка: tests/host/test_stm32_hal.cpp (USART1) и
-// tests/host/test_uart_multi.cpp (USART2/3) — те же три стратегии на модели
-// регистров. На модели прогоняются
-// те же автоматы, что уходят в прошивку.
-// ---------------------------------------------------------------------------
+// Драйвер USART1/2/3 (STM32F103), стратегии Polling/Async/Dma. Автомат один:
+// handleIrq() читает SR и двигает обмен, стратегия определяет только, кто его
+// вызывает и кто завершает. Приём завершается по IDLE или заполнению буфера,
+// передача — по TC (последний байт вышел из сдвигового регистра).
+// DMA1: USART1 Ch4/5, USART2 Ch7/6, USART3 Ch2/1.
+// Проверка: tests/host/test_stm32_hal.cpp и test_uart_multi.cpp.
 #include "../../os/async/async_port.hpp"   // async::Strategy
 #include "../../os/interfaces/iuart.hpp"
 #include "../../os/interfaces/dma_manager.hpp"
@@ -36,18 +15,14 @@
 
 namespace embed::stm32 {
 
-/// Номера каналов DMA для каждого USART (по RM0008).
+// Номера каналов DMA для каждого USART (RM0008).
 struct UartDmaMap {
     config::DmaRequest tx;
     config::DmaRequest rx;
 };
 
-// ─────────────────────────── Общие traits USART ─────────────────────────────
-//
-// Драйвер ОДИН на все три USART: отличается только база регистров, шина
-// тактирования (APB2/APB1), номер IRQ, частота и каналы DMA. Всё остальное —
-// один и тот же автомат, поэтому USART2/3 получают ровно те же стратегии
-// Polling/Async/Dma и те же гарантии, что USART1.
+// Один драйвер на все USART: отличаются база регистров, APB2/APB1, IRQ,
+// частота и каналы DMA; автомат и стратегии общие.
 struct Uart1Traits {
     static auto* reg() noexcept { return USART1; }
     static constexpr uint32_t irq = static_cast<uint32_t>(USART1_IRQn);
@@ -81,13 +56,10 @@ class UartDriver : public IUart<UartDriver<Traits>> {
 public:
     static constexpr bool            kHasDma   = true;
     static constexpr Size            kMaxChunk = 0u;   // без ограничения блока
-    /// Стратегия по умолчанию: прерывания. DMA включается явно — он требует
-    /// свободного канала и настроенного контроллера.
+    // По умолчанию прерывания; DMA включается явно.
     static constexpr async::Strategy kDefaultStrategy = async::Strategy::Async;
 
-    /// Запросы DMA этого интерфейса (RM0008). Нужны в том числе арбитру
-    /// каналов (dma_arbiter.hpp): он по ним понимает, какие каналы займёт
-    /// работа и с кем этот интерфейс делит канал.
+    // Запросы DMA (RM0008) для арбитра каналов (dma_arbiter.hpp).
     static constexpr config::DmaRequest kTxRequest = Traits::kTxRequest;
     static constexpr config::DmaRequest kRxRequest = Traits::kRxRequest;
 
@@ -95,11 +67,8 @@ public:
     using Parity   = typename Base::Parity;
     using StopBits = typename Base::StopBits;
 
-    /// Конфигурация = базовая + выбор стратегии.
-    ///
-    /// Конструктор от Base::Config нужен, чтобы вызов configure() через
-    /// интерфейс (IUart<UartDriver1>&) не срезал поле strategy: базовый
-    /// Config превращается в этот с умолчаниями.
+    // Конструктор от Base::Config не даёт срезать strategy при configure()
+    // через интерфейс (IUart<UartDriver1>&).
     struct Config : Base::Config {
         async::Strategy strategy = kDefaultStrategy;
 
@@ -112,11 +81,8 @@ public:
         return d;
     }
 
-    /// Текущая стратегия (её читает async::UartPort, чтобы понять,
-    /// нужно ли опрашивать интерфейс в цикле ожидания).
+    // Текущая стратегия; её читает async::UartPort для цикла ожидания.
     static async::Strategy strategy() noexcept { return instance().strategy_; }
-
-    // ─────────────────────────── Настройка ───────────────────────────
 
     Status configure(const Config& cfg) noexcept {
         if (cfg.baudRate == 0u) return Status::InvalidArg;
@@ -150,8 +116,8 @@ public:
 
         U()->CR1 |= USART_CR1_UE;      // включить USART
 
-        // Стратегия применяется последней: она включает/снимает прерывания,
-        // а значит должна видеть уже настроенный периферийный блок.
+        // Стратегия применяется последней: прерывания должны видеть
+        // настроенный периферийный блок.
         return selectStrategy(cfg.strategy);
     }
 
@@ -172,7 +138,7 @@ public:
         return Status::NotSupported;
     }
 
-    /// Смена скорости на лету (пересчёт BRR).
+    // Смена скорости на лету (пересчёт BRR).
     Status setBaudRate(uint32_t baud) noexcept {
         if (baud == 0u) return Status::InvalidArg;
         // USART1 — APB2 (72 МГц), USART2/3 — APB1 (36 МГц) при SYSCLK 72 МГц.
@@ -181,11 +147,8 @@ public:
         return Status::Ok;
     }
 
-    // ─────────────────────── Выбор стратегии ───────────────────────
-
-    /// Переключить стратегию. Требуется простой: способ завершения операции
-    /// нельзя менять на середине передачи — иначе байты «потеряются» между
-    /// двумя механизмами.
+    // Переключить стратегию; требуется простой, иначе байты теряются между
+    // двумя механизмами.
     Status selectStrategy(async::Strategy s) noexcept {
         if (s == async::Strategy::Dma && !kHasDma) return Status::NotSupported;
         if (tx_busy_ || rx_busy_) return Status::Busy;
@@ -195,9 +158,8 @@ public:
         U()->CR1 &= ~(USART_CR1_RXNEIE | USART_CR1_TXEIE |
                          USART_CR1_TCIE   | USART_CR1_IDLEIE);
 
-        // NVIC нужен прерываниям и DMA: у DMA-передачи завершение приходит
-        // по TC из USART1_IRQHandler, а не из обработчика канала DMA.
-        // В Polling он ВЫКЛЮЧЕН — это и есть отличие режима опроса.
+        // NVIC нужен и DMA: завершение передачи приходит по TC из
+        // USARTx_IRQHandler. В Polling он выключен.
         if (s == async::Strategy::Polling) {
             nvic_disable(static_cast<uint32_t>(Traits::irq));
         } else {
@@ -208,16 +170,14 @@ public:
         return Status::Ok;
     }
 
-    /// Опрос регистров: ни прерываний, ни DMA.
+    // Опрос регистров: ни прерываний, ни DMA.
     Status usePolling() noexcept { return selectStrategy(async::Strategy::Polling); }
-    /// Прерывания RXNE/TXE/TC/IDLE.
+    // Прерывания RXNE/TXE/TC/IDLE.
     Status useInterrupts() noexcept { return selectStrategy(async::Strategy::Async); }
-    /// DMA1 Ch4 (TX) / Ch5 (RX).
+    // DMA1 Ch4 (TX) / Ch5 (RX).
     Status useDma() noexcept { return selectStrategy(async::Strategy::Dma); }
 
-    // ─────────────────────── Асинхронные операции ───────────────────────
-
-    /// Привязать объект завершения (владелец — порт, см. async_port.hpp).
+    // Привязать объект завершения (владелец — порт, async_port.hpp).
     Status setCompletion(async::completion& token) noexcept {
         pending_ = &token;
         return Status::Ok;
@@ -238,8 +198,7 @@ public:
 
         switch (strategy_) {
             case async::Strategy::Dma: {
-                // Канал занят или нет контроллера — честно сообщаем Busy,
-                // а не делаем вид, что передача пошла.
+                // Канал занят или контроллера нет — возвращаем Busy.
                 const Status st = startTxDma(len);
                 if (st != Status::Ok) {
                     tx_busy_ = false;
@@ -248,14 +207,14 @@ public:
                 return Status::Ok;
             }
             case async::Strategy::Async:
-                // Байты отдаёт прерывание TXE: DR пуст уже сейчас, поэтому
-                // первое прерывание придёт сразу после включения TXEIE.
+                // Байты отдаёт прерывание TXE; DR пуст, прерывание придёт
+                // сразу после включения TXEIE.
                 U()->CR1 |= USART_CR1_TXEIE;
                 return Status::Ok;
 
             case async::Strategy::Polling:
             default:
-                // Ничего не включаем: байты отдаст pollOnIrq().
+                // Байты отдаст pollOnIrq().
                 return Status::Ok;
         }
     }
@@ -270,9 +229,8 @@ public:
         rx_pos_ = 0u;
         rx_busy_ = true;
 
-        // Залипший IDLE от прошлой операции поднял бы прерывание сразу и
-        // «звонил» бы до первого байта (обработчику нечего завершать).
-        // Снимаем до включения IDLEIE — тогда чтение DR ничего не украдёт.
+        // Сначала снимаем залипший IDLE от прошлой операции, иначе он
+        // поднимет прерывание до первого байта.
         clearIdleFlag();
 
         switch (strategy_) {
@@ -285,8 +243,8 @@ public:
                 return Status::Ok;
             }
             case async::Strategy::Async:
-                // RXNE — байты, IDLE — конец пачки (иначе read() с буфером
-                // больше пакета ждал бы заполнения буфера или таймаута).
+                // RXNE — байты, IDLE — конец пачки (иначе read() ждал бы
+                // заполнения буфера или таймаута).
                 U()->CR1 |= USART_CR1_RXNEIE | USART_CR1_IDLEIE;
                 return Status::Ok;
 
@@ -304,8 +262,8 @@ public:
         rx_busy_       = false;
         tx_all_queued_ = false;
 
-        // Прерванная операция обязана завершиться, иначе задача, ждущая
-        // completion, проснётся только по таймауту.
+        // Прерванная операция обязана завершиться, иначе ожидающий
+        // проснётся только по таймауту.
         if (pending_ != nullptr) {
             async::completion* p = pending_;
             pending_ = nullptr;
@@ -314,10 +272,7 @@ public:
         return Status::Ok;
     }
 
-    // ─────────────────── Точки входа прерываний/опроса ───────────────────
-
-    /// Обработчик USART1_IRQHandler. Та же функция обслуживает и стратегию
-    /// Polling (её вызывает pollOnIrq() из цикла ожидания порта).
+    // USARTx_IRQHandler (и pollOnIrq() для стратегии Polling).
     void onIrq() noexcept { handleIrq(); }
     void onRxIrq() noexcept { handleIrq(); }
     void onTxIrq() noexcept { handleIrq(); }
@@ -325,7 +280,7 @@ public:
 
     void onErrorIrq(Status st) noexcept { failOperation(st); }
 
-    /// Вызывается из обработчика DMA (см. dmaTxCallback/dmaRxCallback).
+    // Вызывается из обработчика DMA (dmaTxCallback/dmaRxCallback).
     void onTxDmaComplete(Size n) noexcept {
         (void)n;
         tx_all_queued_ = true;
@@ -334,23 +289,23 @@ public:
     }
     void onRxDmaComplete(Size n) noexcept { finishRx(n); }
 
-    /// Все байты отданы в DR (драйвером или DMA) — осталось дождаться TC.
+    // Все байты отданы в DR (драйвером или DMA) — осталось дождаться TC.
     bool txQueued() const noexcept { return tx_all_queued_; }
-    /// Приём обслуживает DMA (драйвер не читает DR).
+    // Приём обслуживает DMA (драйвер не читает DR).
     bool rxByDma() const noexcept { return rx_dma_active_; }
 
     static auto* U() noexcept { return Traits::reg(); }
 
 private:
-    /// Сколько байт обработчик вычитывает из DR за один вызов.
+    // Сколько байт обработчик вычитывает из DR за один вызов.
     static constexpr unsigned kRxBurst = 64u;
 
-    /// Единственная точка, двигающая обмен.
+    // Единственная точка, двигающая обмен.
     void handleIrq() noexcept {
         const uint32_t sr = U()->SR;
 
         // Ошибки раньше событий: пока ORE не снят, приёмный регистр
-        // заблокирован, и «нормальные» ветки всё равно ничего не сделают.
+        // заблокирован.
         if ((sr & (USART_SR_ORE | USART_SR_FE | USART_SR_NE)) != 0u) {
             (void)U()->SR;
             (void)U()->DR;                 // ORE снимается чтением DR
@@ -358,11 +313,8 @@ private:
             return;
         }
 
-        // ── Приём: RXNE обслуживает драйвер, только если нет DMA-RX ──
-        // Вычитываем ВСЁ, что уже пришло: если один вызов обработчика застал
-        // несколько байт (ядро было занято), оставлять их в DR нельзя —
-        // следующий байт даст ORE. Ограничение сверху защищает от
-        // зацикливания, если RXNE почему-то не снимается.
+        // Приём: RXNE обслуживает драйвер, если нет DMA-RX. Вычитываем всё
+        // пришедшее (иначе ORE); kRxBurst защищает от зацикливания.
         if (!rx_dma_active_) {
             for (unsigned guard = 0u; guard < kRxBurst; ++guard) {
                 if ((U()->SR & USART_SR_RXNE) == 0u) break;
@@ -378,16 +330,12 @@ private:
             }
         }
 
-        // ── Конец пачки: линия замолчала (IDLE) ──
-        // Проверяется ПОСЛЕ вычитывания DR: если пришёл и последний байт,
-        // и IDLE, операция должна завершиться уже с ним в буфере.
-        // Так завершается приём и на железе, и в mock-модели (bus().rx_idle):
-        // read(buf, 64) на 4 принятых байтах возвращает 4, а не ждёт 64.
+        // Конец пачки (IDLE) проверяется после вычитывания DR, чтобы
+        // последний байт попал в буфер; read(64) на 4 байтах вернёт 4.
         if ((sr & USART_SR_IDLE) != 0u) {
             (void)U()->SR;
             // IDLE снимается чтением SR и DR, но при DMA-приёме DR читает
-            // DMA: чтение здесь «украло» бы у него уже принятый байт.
-            // Операцию всё равно завершаем — дальше IDLEIE будет снят.
+            // DMA — чтение украло бы байт; операцию всё равно завершаем.
             if (!rx_dma_active_) (void)U()->DR;
             if (rx_busy_) {
                 const Size got = rxReceived();
@@ -398,7 +346,7 @@ private:
             }
         }
 
-        // ── Передача: байты в DR кладёт драйвер, только если нет DMA-TX ──
+        // Передача: DR пишет драйвер, только если нет DMA-TX.
         if (!tx_dma_active_ && tx_busy_ && !tx_all_queued_ &&
             tx_pos_ < tx_len_ && (sr & USART_SR_TXE) != 0u) {
             U()->DR = tx_buf_[tx_pos_++];
@@ -412,24 +360,22 @@ private:
             }
         }
 
-        // TC читается ЗАНОВО: запись в DR выше сбрасывает TC, а sr снят до
-        // неё. Со старым значением передача «завершилась» бы в тот момент,
-        // когда последний байт ещё не вышел из сдвигового регистра.
+        // TC читается заново: запись в DR выше сбрасывает TC, а sr снят до
+        // неё; со старым значением передача завершилась бы рано.
         const uint32_t sr_now = U()->SR;
         if (tx_busy_ && tx_all_queued_ && (sr_now & USART_SR_TC) != 0u) {
             finishTx(tx_len_);
         }
     }
 
-    /// Снять флаг IDLE: по RM0008 он снимается чтением SR, затем DR.
-    /// DR читается только если флаг действительно установлен.
+    // Снять IDLE: по RM0008 чтением SR, затем DR (только если флаг стоит).
     void clearIdleFlag() noexcept {
         if ((U()->SR & USART_SR_IDLE) == 0u) return;
         (void)U()->SR;
         (void)U()->DR;
     }
 
-    /// Сколько байт принято: у DMA это capacity - CNDTR, у драйвера — rx_pos_.
+    // Сколько байт принято: у DMA capacity - CNDTR, у драйвера rx_pos_.
     Size rxReceived() const noexcept {
         if (!rx_dma_active_ || !rx_dma_.valid()) return rx_pos_;
         const Size left = platform_dma_bytes_remaining(rx_dma_.id());
@@ -451,7 +397,7 @@ private:
         post(Status::Ok, n);
     }
 
-    /// Ошибка приёма/передачи: снимаем операцию и сообщаем статус.
+    // Ошибка приёма/передачи: снимаем операцию и сообщаем статус.
     void failOperation(Status st) noexcept {
         U()->CR1 &= ~(USART_CR1_RXNEIE | USART_CR1_TXEIE |
                          USART_CR1_TCIE   | USART_CR1_IDLEIE);
@@ -469,8 +415,6 @@ private:
         if (st == Status::Ok) (void)p->post_ok(n);
         else                  (void)p->post_error(st);
     }
-
-    // ─────────────────────────────── DMA ───────────────────────────────
 
     Status startTxDma(Size len) noexcept {
         DmaManager& mgr = DmaManager::instance();
@@ -545,9 +489,8 @@ private:
         U()->CR1 &= ~USART_CR1_TCIE;
         tx_dma_active_ = false;
         if (tx_dma_.valid()) {
-            // Сначала гасим канал (EN=0), потом отпускаем СВОЮ ссылку:
-            // канал может остаться за арбитром, и включённым его оставлять
-            // нельзя — иначе он среагирует на запрос другой периферии.
+            // Сначала гасим канал (EN=0), потом отпускаем ссылку: иначе он
+            // среагирует на запрос другой периферии.
             (void)tx_dma_.stop();
             (void)DmaManager::instance().release(tx_dma_);
             tx_dma_ = DmaChannel{};
@@ -569,8 +512,7 @@ private:
         stopRxDma();
     }
 
-    /// Колбэк DMA. Контекст — DmaCallbackContext (см. dma_manager.hpp):
-    /// указатель на драйвер лежит в поле user, а не в самом аргументе.
+    // Контекст — DmaCallbackContext (dma_manager.hpp): драйвер в поле user.
     static void dmaTxCallback(void* ctx) noexcept {
         const auto* c = static_cast<const DmaCallbackContext*>(ctx);
         if (c == nullptr) return;
@@ -580,8 +522,8 @@ private:
             self->failOperation(Status::HardwareError);
             return;
         }
-        // DMA закончился, но последний байт ещё может оставаться в сдвиговом
-        // регистре, поэтому завершать операцию рано: ждём прерывание TC.
+        // DMA закончился, но последний байт может быть в сдвиговом регистре:
+        // завершаем по прерыванию TC.
         self->tx_all_queued_ = true;
         U()->CR1 |= USART_CR1_TCIE;
         self->handleIrq();

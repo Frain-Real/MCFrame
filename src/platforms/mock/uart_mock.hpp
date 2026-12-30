@@ -1,26 +1,13 @@
-// platforms/mock/uart_mock.hpp
 #pragma once
-// ---------------------------------------------------------------------------
-// Mock-драйвер UART: та же логика, что у STM32, но «железо» эмулируется
-// (см. mock_bus.hpp). Позволяет прогонять прикладной код и проверять
-// связку с async IO без платы.
-//
-// Все три стратегии реализованы честно:
-//   Polling — завершает pollOnIrq();
-//   Async   — завершают onRxIrq()/onTxIrq() (тест/эмулятор их вызывает);
-//   Dma     — завершает onDmaComplete().
-// Приложение при этом пишет один и тот же линейный код.
-// ---------------------------------------------------------------------------
+// Mock-драйвер UART: логика как у STM32, шина из mock_bus.hpp. Polling
+// завершает pollOnIrq(), Async — onRxIrq()/onTxIrq(), Dma — onDmaComplete().
 #include "../../os/async/async_port.hpp"   // async::Strategy
 #include "../../os/interfaces/iuart.hpp"
 #include "mock_bus.hpp"
 
 namespace embed::mock {
 
-/// Драйвер mock-UART.
-///
-/// Strategy выбирается шаблоном, чтобы один и тот же тест прогонялся
-/// по всем трём путям и доказывал, что результат от режима не зависит.
+// Strategy выбирается шаблоном, чтобы один тест шёл по всем трём путям.
 template <async::Strategy Strat = async::Strategy::Polling>
 class UartMock : public IUart<UartMock<Strat>> {
 public:
@@ -32,12 +19,7 @@ public:
     using Parity  = typename Base::Parity;
     using StopBits = typename Base::StopBits;
 
-    /// Конфигурация = базовая + запрошенная стратегия.
-    ///
-    /// У mock стратегия задана шаблоном (это «железо»), поэтому поле только
-    /// проверяется: запрос другой стратегии — честный NotSupported, а не
-    /// молчаливая подмена. На STM32 это же поле РЕАЛЬНО выбирает режим
-    /// (uart_stm32.hpp), поэтому прикладной код одинаков для обеих платформ.
+    // Стратегия задана шаблоном: запрос другой — NotSupported, а не подмена.
     struct Config : Base::Config {
         async::Strategy strategy = Strat;
 
@@ -49,12 +31,10 @@ public:
         return d;
     }
 
-    /// Стратегия драйвера: читается async::UartPort и приложением.
+    // Стратегия драйвера: читается async::UartPort и приложением.
     static constexpr async::Strategy strategy() noexcept { return Strat; }
 
     UartBus& bus() noexcept { return g_uart_bus; }
-
-    // ─────────────────────────── Настройка ───────────────────────────
 
     Status configure(const Config& cfg) noexcept {
         if (cfg.strategy != Strat) return Status::NotSupported;   // не наше «железо»
@@ -71,14 +51,8 @@ public:
         return Status::NotSupported;
     }
 
-    // ─────────────────────── Асинхронные операции ───────────────────────
-
-    /// Привязать объект завершения.
-    ///
-    /// Заменяет предыдущий, а не отказывает: порт владеет объектом всё
-    /// время операции, поэтому «старый» указатель всегда либо уже
-    /// отработал, либо относится к прерванной операции. Отказ здесь
-    /// оставлял бы в драйвере висячий указатель на чужой объект.
+    // Заменяет предыдущий объект завершения: порт владеет им всё время
+    // операции, отказ оставил бы висячий указатель.
     Status setCompletion(async::completion& token) noexcept {
         pending_ = &token;
         return Status::Ok;
@@ -96,8 +70,7 @@ public:
         tx_pos_ = 0u;
         tx_busy_ = true;
 
-        // Мгновенная передача: завершаем сразу, как это делает DMA с
-        // нулевой задержкой или FIFO, вместивший весь буфер.
+        // Мгновенная передача: как DMA с нулевой задержкой или FIFO.
         if (bus().tx_ticks_per_byte == 0u) {
             if (bus().fail_next_tx) {
                 bus().fail_next_tx = false;
@@ -145,9 +118,7 @@ public:
         return Status::Ok;
     }
 
-    // ─────────────────── Точки входа опроса/прерываний ───────────────────
-
-    /// Обслуживание: опрос флагов (стратегия Polling).
+    // Опрос флагов (стратегия Polling).
     void pollOnIrq() noexcept {
         (void)bus().tick();
         pumpRead();
@@ -162,13 +133,12 @@ public:
         (void)finish(st, 0u);
     }
 
-    /// Колбэк «DMA»: завершение приходит извне, как в реальном драйвере.
+    // Колбэк «DMA»: завершение приходит извне, как в реальном драйвере.
     void onDmaComplete(Size transferred) noexcept {
         (void)finish(Status::Ok, transferred);
     }
 
-    /// Сколько байт «в сдвиговом регистре» — используется тестами,
-    /// чтобы проверить завершение передачи.
+    // Сдвиговый регистр опустел: используется тестами для завершения передачи.
     void onShiftingEmpty() noexcept {
         if (tx_busy_) {
             tx_busy_ = false;
@@ -180,12 +150,8 @@ public:
     bool opened()     const noexcept { return opened_; }
 
 private:
-    /// Дочитываем всё, что есть в приёмнике.
-    ///
-    /// Завершение наступает в двух случаях:
-    ///   * буфер заполнен полностью;
-    ///   * пришли данные и линия замолчала (bus().rx_idle) — так работает
-    ///     обычный UART и так же ведёт себя HAL по прерыванию IDLE.
+    // Дочитываем приёмник; завершение — при полном буфере или простое линии
+    // (bus().rx_idle, как HAL по прерыванию IDLE).
     void pumpRead() noexcept {
         if (!rx_busy_ || pending_ == nullptr) return;
 
@@ -202,7 +168,7 @@ private:
         (void)finish(Status::Ok, rx_pos_);
     }
 
-    /// Продвигаем передачу: каждый вызов «железа» отправляет байт.
+    // Продвигаем передачу: каждый вызов «железа» отправляет байт.
     void pumpWrite() noexcept {
         if (!tx_busy_ || pending_ == nullptr) return;
         if (bus().tx_ticks_per_byte == 0u) return;   // уже завершено
@@ -242,7 +208,7 @@ private:
     bool opened_ = false;
 };
 
-/// Готовые псевдонимы для тестов и приложений на mock-платформе.
+// Готовые псевдонимы для тестов и приложений на mock-платформе.
 using UartMockPolling = UartMock<async::Strategy::Polling>;
 using UartMockAsync   = UartMock<async::Strategy::Async>;
 using UartMockDma     = UartMock<async::Strategy::Dma>;

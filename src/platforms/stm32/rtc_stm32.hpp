@@ -4,9 +4,9 @@
 
 namespace embed::stm32::rtc {
 
-/// Аппаратный RTC STM32F1 в backup-домене. Счётчик — секунды Unix epoch,
-/// признак достоверности — BKP->DR1. Пресейлер и тактирование настраивает
-/// power::init() (LSE/LSI); до этого backend отвечает TimeNotSynced.
+// RTC STM32F1 в backup-домене: секунды Unix epoch, достоверность — BKP->DR1.
+// Пресейлер и тактирование настраивает power::init() (LSE/LSI); до этого
+// backend отвечает TimeNotSynced.
 class Backend final : public embed::rtc::Backend {
 public:
     Status read(uint64_t& epoch_sec) noexcept override;

@@ -1,4 +1,3 @@
-// platforms/mock/mock_interface.cpp
 #include "mock_interface.hpp"
 
 #include "../../os/utilities.hpp"
@@ -12,7 +11,7 @@ embed::Status MockInterface::read(void* buffer, embed::Size size,
 
     if (buffer == nullptr || size == 0u) {
         bytesRead = 0u;
-        return embed::Status::InvalidArg;   // прежде молча возвращался Ok
+        return embed::Status::InvalidArg;
     }
 
     const embed::Size n = (size < kDataSize) ? size : kDataSize;

@@ -1,58 +1,33 @@
-// platforms/mock/mock_bus.hpp
 #pragma once
-// ---------------------------------------------------------------------------
-// Эмуляция аппаратных шин для mock-сборки (тесты и отладка на ПК).
-//
-// ЗАЧЕМ: чтобы UART/I2C-драйверы, их автоматы и связка с async IO
-// проверялись без железа. Эмулируется именно ПОВЕДЕНИЕ шины:
-//   * у UART есть приёмный и передающий регистры, флаги готовности,
-//     ошибки (переполнение, кадр) и задержка передачи;
-//   * у I2C есть адресация, NACK от отсутствующего устройства, ответ
-//     зарегистрированных устройств и ошибки шины.
-//
-// Стратегия (Polling/Async/Dma) влияет только на то, КТО завершает
-// операцию, а не на результат — это и проверяют тесты.
-// ---------------------------------------------------------------------------
+// Эмуляция шин UART/I2C для mock-сборки: буферы, флаги, задержка передачи,
+// NACK, ошибки шины. Стратегия влияет только на то, кто завершает операцию.
 #include "../../os/common.hpp"
 
 #include <cstring>
 
 namespace embed::mock {
 
-// ────────────────────────────── UART ────────────────────────────────────────
-
-/// Модель UART: буферы, флаги, задержка, инъекция ошибок.
 struct UartBus {
     static constexpr Size kFifo = 256u;
 
-    // ── Приём ──
     uint8_t rx[kFifo]{};
     Size    rx_len  = 0u;
     Size    rx_read = 0u;
 
-    // ── Передача ──
     uint8_t tx[kFifo]{};
     Size    tx_len = 0u;
 
-    // ── Поведение ──
-    /// Сколько «операций железа» нужно на передачу одного байта.
-    /// 0 — мгновенно. Больше нуля — проверяет, что драйвер ждёт,
-    /// а не предполагает готовность.
+    // Операций «железа» на байт; 0 — мгновенно, больше нуля проверяет ожидание.
     uint32_t tx_ticks_per_byte = 0u;
     uint32_t tx_elapsed = 0u;
     Size     tx_shifting = 0u;      // сколько байт «в сдвиговом регистре»
 
-    /// Следующая операция завершится ошибкой (переполнение/кадр).
+    // Следующая операция завершится ошибкой (переполнение/кадр).
     bool fail_next_tx = false;
     bool fail_next_rx = false;
 
-    /// Линия свободна: принятый пакет закончился.
-    ///
-    /// Нужно, чтобы read() возвращался, когда пришли данные и линия
-    /// замолчала, а не ждал заполнения всего буфера. Так ведёт себя
-    /// настоящий UART (по простому признаку простоя линии), и именно
-    /// поэтому read(buf, 64) на 4 принятых байтах возвращает 4, а не
-    /// висит до таймаута.
+    // Линия свободна (пакет закончился): read() возвращает принятое,
+    // не дожидаясь заполнения буфера — как настоящий UART по простою линии.
     bool rx_idle = true;
 
     void reset() {
@@ -66,8 +41,7 @@ struct UartBus {
         rx_idle = true;
     }
 
-    /// Положить данные «в приёмник». Считается, что пакет завершён,
-    /// поэтому линия помечается свободной.
+    // Положить данные в приёмник; пакет считается завершённым.
     void feed(const void* data, Size len) {
         const auto* p = static_cast<const uint8_t*>(data);
         for (Size i = 0u; i < len && rx_len < kFifo; ++i) {
@@ -84,19 +58,19 @@ struct UartBus {
 
     Size rx_available() const noexcept { return rx_len - rx_read; }
 
-    /// Забрать один байт из приёмника.
+    // Забрать один байт из приёмника.
     bool popByte(uint8_t& out) {
         if (rx_available() == 0u) return false;
         out = rx[rx_read++];
         return true;
     }
 
-    /// «Принять» байт от передатчика.
+    // «Принять» байт от передатчика.
     void pushTx(uint8_t b) {
         if (tx_len < kFifo) tx[tx_len++] = b;
     }
 
-    /// Продвинуть «передачу» на один шаг. Возвращает число переданных байт.
+    // Продвинуть передачу на шаг; вернуть число переданных байт.
     Size tick() {
         if (tx_ticks_per_byte == 0u) return 0u;      // мгновенная передача
         if (++tx_elapsed < tx_ticks_per_byte) return 0u;
@@ -107,9 +81,7 @@ struct UartBus {
 
 inline UartBus g_uart_bus{};
 
-// ─────────────────────────────── I2C ────────────────────────────────────────
-
-/// Виртуальное устройство на шине I2C.
+// Виртуальное устройство на шине I2C.
 struct I2cDevice {
     using Handler = bool (*)(void* ctx, bool read,
                              const uint8_t* tx, Size tx_len,
@@ -121,22 +93,19 @@ struct I2cDevice {
     bool    present = true;        // false — устройство «не отвечает» (NACK)
 };
 
-/// Модель шины I2C: адресация, устройства, ошибки.
 struct I2cBus {
     static constexpr unsigned kMaxDevices = 8u;
 
     I2cDevice devices[kMaxDevices]{};
     unsigned  device_count = 0u;
 
-    /// Регистры эмулируемого устройства: адрес регистра -> значение.
-    /// Используется обработчиком register_device().
+    // Регистры эмулируемого устройства: адрес регистра -> значение.
     static constexpr Size kRegs = 32u;
     uint8_t regs[kRegs]{};
 
-    /// Следующая операция завершится ошибкой шины (BERR/ARLO).
+    // Следующая операция завершится ошибкой шины (BERR/ARLO).
     bool fail_next = false;
-    /// Шина «залипла»: любая операция возвращает HardwareError,
-    /// пока не вызовут recover().
+    // Шина «залипла»: HardwareError до вызова recover().
     bool bus_stuck = false;
 
     void reset() {
@@ -147,10 +116,8 @@ struct I2cBus {
         bus_stuck = false;
     }
 
-    /// Простейшее устройство «регистровая модель»:
-    /// запись двух байт = (адрес регистра, значение), чтение — по
-    /// последнему записанному адресу. Этого достаточно для проверки
-    /// writeRead() и readRegister().
+    // Регистровая модель: запись двух байт = (адрес, значение), чтение — по
+    // последнему записанному адресу.
     static bool register_model_handler(void* ctx, bool read,
                                        const uint8_t* tx, Size tx_len,
                                        uint8_t* rx, Size rx_len,
@@ -173,7 +140,7 @@ struct I2cBus {
 
     uint8_t last_reg = 0u;
 
-    /// Зарегистрировать устройство с регистровой моделью.
+    // Зарегистрировать устройство с регистровой моделью.
     bool register_device(uint8_t address) {
         if (device_count >= kMaxDevices) return false;
         if (find(address) != nullptr) return false;
@@ -186,7 +153,7 @@ struct I2cBus {
         return true;
     }
 
-    /// Зарегистрировать своё устройство.
+    // Зарегистрировать своё устройство.
     bool register_device(uint8_t address, I2cDevice::Handler h, void* ctx) {
         if (device_count >= kMaxDevices) return false;
         devices[device_count].address = address & 0x7Fu;
@@ -204,7 +171,7 @@ struct I2cBus {
         return nullptr;
     }
 
-    /// Выполнить обмен так, как это сделала бы шина.
+    // Выполнить обмен как на шине.
     Status transfer(uint8_t address, bool read,
                     const uint8_t* tx, Size tx_len,
                     uint8_t* rx, Size rx_len, Size& done) {
