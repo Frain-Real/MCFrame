@@ -32,6 +32,7 @@ public:
         (void)d; (void)cap; got = 0u; return Status::NotSupported;
     }
     Status ep_write(uint8_t e, const void* d, Size n) noexcept override {
+        if (writes >= fail_after) return Status::Aborted;
         ep = e; ep_len = n; if (n <= sizeof(out)) std::memcpy(out, d, n); ++writes;
         return Status::Ok;
     }
@@ -47,6 +48,7 @@ public:
     Size ep_len = 0u;
     uint8_t ep = 0u;
     uint32_t writes = 0u;
+    uint32_t fail_after = 0xFFFFFFFFu;
     bool stalled = false;
     uint8_t address = 0xFFu;
     uint32_t suspends = 0u;
@@ -222,6 +224,21 @@ void test_core_cdc() {
     Size sent = 0u;
     check("CDC write", acm.write(hal, "pong", 4u, sent) == Status::Ok && sent == 4u &&
           hal.ep == usb::cdc::Acm::kEpIn && hal.ep_len == 4u);
+
+    uint8_t flood[300]{};
+    std::memset(flood, 'x', sizeof(flood));
+    acm.on_out(flood, sizeof(flood));
+    char sink[300]{};
+    check("CDC buffer full drops counted",
+          acm.read(sink, sizeof(sink)) == 256u && acm.dropped() == 44u);
+
+    MockHal fail_hal;
+    fail_hal.fail_after = 1u;
+    uint8_t long_out[200]{};
+    Size psent = 0u;
+    check("CDC write partial reports sent",
+          acm.write(fail_hal, long_out, sizeof(long_out), psent) == Status::Aborted &&
+          psent == 64u);
 }
 
 void test_dfu() {
@@ -443,6 +460,11 @@ void test_cdc_transport() {
     acm.on_out(cmd, sizeof(cmd) - 1u);
     port.poll();
     check("CDC shell poll", true);
+    MockHal down;
+    down.fail_after = 0u;
+    usb::cdc::AcmConsole port_down(acm, down);
+    usb::cdc::AcmConsole::writer(&port_down, "hello");
+    check("CDC console reports dropped output", port_down.dropped() == 5u);
 }
 
 void test_rndis() {

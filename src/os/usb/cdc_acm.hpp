@@ -98,7 +98,12 @@ public:
     bool is_configured() const noexcept { return configured_; }
 
     void on_out(const uint8_t* data, Size len) noexcept {
-        for (Size i = 0u; i < len && count_ < sizeof(buf_); ++i) {
+        if (data == nullptr) return;
+        for (Size i = 0u; i < len; ++i) {
+            if (count_ >= sizeof(buf_)) {
+                ++rx_dropped_;
+                continue;
+            }
             const Size pos = (head_ + count_) % sizeof(buf_);
             buf_[pos] = data[i];
             ++count_;
@@ -106,9 +111,17 @@ public:
     }
 
     Status write(Hal& hal, const void* data, Size len, Size& sent) noexcept {
-        const Status st = hal.ep_write(ep_in_, data, len);
-        sent = (st == Status::Ok) ? len : 0u;
-        return st;
+        sent = 0u;
+        if (data == nullptr && len != 0u) return Status::InvalidArg;
+        const auto* p = static_cast<const uint8_t*>(data);
+        while (sent < len) {
+            Size chunk = len - sent;
+            if (chunk > kMaxPacket) chunk = kMaxPacket;
+            const Status st = hal.ep_write(ep_in_, p + sent, chunk);
+            if (st != Status::Ok) return st;
+            sent += chunk;
+        }
+        return Status::Ok;
     }
 
     Size read(void* dst, Size cap) noexcept {
@@ -131,8 +144,10 @@ public:
 
     uint16_t line_state() const noexcept { return line_state_; }
     const uint8_t* line_coding() const noexcept { return line_; }
+    Size dropped() const noexcept { return rx_dropped_; }
 
 private:
+    static constexpr Size kMaxPacket = 64u;
     uint8_t config_[67]{};
     uint8_t ep_out_ = kEpOut;
     uint8_t ep_in_ = kEpIn;
@@ -165,6 +180,7 @@ private:
     uint8_t buf_[kBuffer]{};
     Size head_ = 0u;
     Size count_ = 0u;
+    Size rx_dropped_ = 0u;
 };
 
 } // namespace embed::usb::cdc
