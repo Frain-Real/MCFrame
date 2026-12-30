@@ -202,7 +202,7 @@ Status Spi::configure(const hal::SpiConfig& cfg) noexcept {
     return Status::Ok;
 }
 
-Status Spi::transfer(const void* tx, void* rx, Size n, Timeout) noexcept {
+Status Spi::transfer(const void* tx, void* rx, Size n, Timeout timeout) noexcept {
     if (dev_ == nullptr || n == 0u || (tx == nullptr && rx == nullptr)) {
         return Status::InvalidArg;
     }
@@ -210,7 +210,26 @@ Status Spi::transfer(const void* tx, void* rx, Size n, Timeout) noexcept {
     t.length = n * 8u;
     t.tx_buffer = tx;
     t.rx_buffer = rx;
-    return spi_device_transmit(dev_, &t) == ESP_OK ? Status::Ok : Status::HardwareError;
+    if (spi_device_queue_trans(dev_, &t, 0) != ESP_OK) return Status::HardwareError;
+
+    TickType_t wait = portMAX_DELAY;
+    if (timeout != WaitForever) {
+        const uint64_t ticks =
+            (timeout + static_cast<Timeout>(portTICK_PERIOD_MS) - 1u) /
+            static_cast<Timeout>(portTICK_PERIOD_MS);
+        wait = ticks >= static_cast<uint64_t>(portMAX_DELAY)
+            ? portMAX_DELAY : static_cast<TickType_t>(ticks);
+    }
+    spi_transaction_t* done = nullptr;
+    const esp_err_t st = spi_device_get_trans_result(dev_, &done, wait);
+    if (st == ESP_ERR_TIMEOUT) {
+        // Транзакция уже стоит в очереди драйвера; дожидаемся её, чтобы
+        // не оставить устройство с незавершённым обменом, и сообщаем
+        // вызывающему таймаут.
+        (void)spi_device_get_trans_result(dev_, &done, portMAX_DELAY);
+        return Status::Timeout;
+    }
+    return st == ESP_OK ? Status::Ok : Status::HardwareError;
 }
 
 Status Spi::lock(Timeout) noexcept {
