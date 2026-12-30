@@ -267,7 +267,8 @@ inline void cmd_ota(Console& c, const char* args) noexcept {
 
 inline void add_ota_commands(Console& c) noexcept {
     static const Command cmds[] = {
-        {"ota", "OTA status; ota status | activate <slot> --yes | rollback --yes", &cmd_ota},
+        {"ota", "OTA status; ota status | activate <slot> --yes | rollback --yes",
+         &cmd_ota, 0u, "status activate rollback"},
     };
     (void)c.add(cmds, 1u);
 }

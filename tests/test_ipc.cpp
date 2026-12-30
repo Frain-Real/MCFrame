@@ -571,14 +571,14 @@ void test_shell_line_endings() {
     // Переполнение: сообщение есть, усечённая команда не исполняется.
     out.len = 0u;
     out.buf[0] = '\0';
-    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
+    for (unsigned i = 0u; i < embed::shell::Console::kLineMax + 5u; ++i) sh.feed('a');
     sh.feed('\n');
     check("overflow: есть сообщение", contains(out.buf, "line too long"));
     check("overflow: команда отброшена", !contains(out.buf, "unknown command"));
 
     out.len = 0u;
     out.buf[0] = '\0';
-    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
+    for (unsigned i = 0u; i < embed::shell::Console::kLineMax + 5u; ++i) sh.feed('a');
     sh.feed('\r');
     out.len = 0u;
     out.buf[0] = '\0';
@@ -616,6 +616,144 @@ void test_shell_command_tables() {
 
 void feed_text(embed::shell::Console& sh, const char* text) {
     while (*text != '\0') sh.feed(*text++);
+}
+
+unsigned g_noop_runs = 0u;
+char g_capture_args[128] = {};
+
+void cmd_noop(embed::shell::Console& c, const char*) noexcept {
+    ++g_noop_runs;
+    c.write("ran\n");
+}
+
+void cmd_capture(embed::shell::Console& c, const char* args) noexcept {
+    embed::Size i = 0u;
+    if (args != nullptr) {
+        while (args[i] != '\0' && i + 1u < sizeof(g_capture_args)) {
+            g_capture_args[i] = args[i];
+            ++i;
+        }
+    }
+    g_capture_args[i] = '\0';
+    c.write("captured\n");
+}
+
+void test_shell_editor_extended() {
+    (void)std::puts("shell editor extended:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+    static const embed::shell::Command cmds[] = {
+        {"dummy", "test", &cmd_capture, 0u, "alpha alpine beta"},
+        {"other", "test", &cmd_noop},
+        {"привет", "utf8 test", &cmd_noop},
+    };
+    check("extended table", sh.add(cmds, 3u));
+
+    // UTF-8: набор, курсор и backspace по символам, не по байтам.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    g_noop_runs = 0u;
+    feed_text(sh, "привет");
+    check("utf8: эхо", contains(out.buf, "привет"));
+    feed_text(sh, "\x1b[D\x1b[D");
+    sh.feed('\b');
+    feed_text(sh, "в");
+    sh.feed('\r');
+    check("utf8: команда исполнена", g_noop_runs == 1u &&
+          !contains(out.buf, "unknown"));
+
+    // Строка длиннее старых 63 символов исполняется целиком.
+    char longname[81];
+    for (unsigned i = 0u; i < 80u; ++i) longname[i] = 'v';
+    longname[80] = '\0';
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, longname);
+    sh.feed('\r');
+    check("длинная строка 80 символов не усечена",
+          contains(out.buf, "unknown command: ") &&
+          contains(out.buf, longname));
+
+    // ESC, затем Ctrl+C: прерывание не теряется в CSI-состоянии.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help");
+    sh.feed(0x1b);
+    sh.feed('[');
+    sh.feed(0x03);
+    check("ESC + Ctrl+C", contains(out.buf, "^C") &&
+          !contains(out.buf, "commands:"));
+
+    // Ctrl+A/E, Ctrl+U, Ctrl+W.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "elp");
+    sh.feed(0x01);
+    feed_text(sh, "h");
+    sh.feed(0x05);
+    sh.feed('\r');
+    check("ctrl+a/e", contains(out.buf, "commands:"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "junk");
+    sh.feed(0x15);
+    feed_text(sh, "help\r");
+    check("ctrl+u", contains(out.buf, "commands:"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "help extra");
+    sh.feed(0x17);
+    sh.feed('\r');
+    check("ctrl+w", contains(out.buf, "commands:") &&
+          !contains(out.buf, "unknown"));
+
+    // История: правка загруженной строки сохраняется при навигации.
+    sh.clear_history();
+    sh.reset_input();
+    feed_text(sh, "help\r");
+    feed_text(sh, "ps\r");
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "\x1b[A");
+    sh.feed('\b');
+    feed_text(sh, "\x1b[B\x1b[A");
+    feed_text(sh, "s\r");
+    check("history: правка сохраняется", contains(out.buf, "prio/base"));
+
+    // История больше 4 записей.
+    sh.clear_history();
+    sh.reset_input();
+    feed_text(sh, "help\rps\rfree\rstats\rlog\r");
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "\x1b[A\x1b[A\x1b[A\x1b[A\x1b[A");
+    sh.feed('\r');
+    check("history: 5 записей доступны", contains(out.buf, "commands:"));
+
+    // Tab дополняет аргументы по args_hint и перечисляет совпадения.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "dummy al");
+    sh.feed('\t');
+    check("tab args: список совпадений",
+          contains(out.buf, "alpha") && contains(out.buf, "alpine"));
+    feed_text(sh, "ph");
+    sh.feed('\t');
+    check("tab args: единственное совпадение",
+          contains(out.buf, "dummy alpha "));
+    sh.feed('\r');
+    check("tab args: команда с аргументом",
+          contains(g_capture_args, "alpha"));
+
+    // Tab в пустой строке по-прежнему перечисляет команды (включая builtins).
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.reset_input();
+    sh.feed('\t');
+    check("tab: пустая строка перечисляет команды",
+          contains(out.buf, "help") && contains(out.buf, "dummy"));
 }
 
 unsigned g_danger_runs = 0u;
@@ -771,12 +909,19 @@ void test_shell_line_editor() {
 
     out.len = 0u;
     out.buf[0] = '\0';
-    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
-    feed_text(sh, "\x1b[D");
-    sh.feed('\b');
-    sh.feed('b');
+    for (unsigned i = 0u; i < embed::shell::Console::kLineMax + 5u; ++i) sh.feed('a');
     check("overflow: одно сообщение", count_substr(out.buf, "line too long") == 1u);
     check("overflow: сказано о сбросе", contains(out.buf, "command discarded"));
+    // Backspace снимает переполнение и возвращает к редактированию.
+    sh.feed('\b');
+    sh.feed(0x03);
+    check("overflow: backspace снимает переполнение",
+          contains(out.buf, "^C") &&
+          count_substr(out.buf, "line too long") == 1u);
+    // Enter во время переполнения отбрасывает строку целиком.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    for (unsigned i = 0u; i < embed::shell::Console::kLineMax + 5u; ++i) sh.feed('a');
     sh.feed('\r');
     check("overflow: ничего не исполнено", !contains(out.buf, "unknown command"));
     out.len = 0u;
@@ -939,6 +1084,7 @@ int main() {
     test_shell_line_endings();
     test_shell_command_tables();
     test_shell_line_editor();
+    test_shell_editor_extended();
     test_dangerous_confirmation();
     test_diagnostics_commands();
 
