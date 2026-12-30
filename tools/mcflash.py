@@ -193,7 +193,21 @@ class Response:
 
     @property
     def text(self) -> str:
-        return f"code={self.code} state={self.state} slot={self.slot} next={self.next_offset}"
+        return (f"code={self.code} state={self.state} slot={self.slot} "
+                f"next={self.next_offset} detail={self.detail}")
+
+
+@dataclass
+class Info:
+    proto_version: int
+    iface: int
+    caps: int
+    max_payload: int
+    page_size: int
+    fw_version: int
+    slot_offset: tuple[int, int]
+    slot_capacity: tuple[int, int]
+    image_limit: int
 
 
 class Transport:
@@ -299,11 +313,36 @@ class MolpClient:
     def request(self, op: int, payload: bytes = b"", flags: int = 0) -> Response:
         return self._exchange(op, payload, flags)[0]
 
-    def info(self) -> Response:
-        r = self.request(OP_INFO, bytes([VER]))
-        if not r.ok:
-            raise RuntimeError(f"INFO отклонён: {r.text}")
-        return r
+    def info(self) -> Info:
+        # INFO отвечает не Response, а отдельной 32-байтовой структурой:
+        # первые байты — версия/возможности, а не code/state. Разбираем её
+        # отдельно, иначе code=version(1) выглядит как отказ INFO.
+        self.t.write(frame(OP_INFO, self.seq, bytes([VER])))
+        self.seq = (self.seq + 1) & 0xFF
+        while True:
+            r_op, _r_seq, data = self._read_frame()
+            if r_op not in (ACK, NAK):
+                continue
+            if r_op == NAK:
+                if len(data) < 28:
+                    continue
+                code, state, slot, max_payload, detail, nxt, crc, fw, off, cap = (
+                    struct.unpack("<BBHHHIIIII", data[:28]))
+                if code == 1:  # посторонний BadFrame
+                    continue
+                raise RuntimeError(
+                    f"INFO отклонён: code={code} state={state} slot={slot} "
+                    f"next={nxt} detail={detail}")
+            if len(data) < 32:
+                continue
+            (version, iface, caps, max_payload, page_size, fw_version,
+             off0, off1, cap0, cap1, image_limit) = struct.unpack(
+                 "<HBBHHIIIIII", data[:32])
+            info = Info(version, iface, caps, max_payload, page_size, fw_version,
+                        (off0, off1), (cap0, cap1), image_limit)
+            if max_payload:
+                self.max_payload = min(self.max_payload, max_payload)
+            return info
 
     def start(self, image: bytes, fw_version: int, resume: bool) -> Response:
         sha = hashlib.sha256(image).digest()
@@ -338,9 +377,11 @@ class MolpClient:
     def activate(self) -> Response:
         return self.request(OP_ACTIVATE, struct.pack("<H", AUTO_SLOT))
 
-    def verify(self, image: bytes) -> Response:
+    def verify(self, image: bytes, slot: int = 0) -> Response:
+        # VERIFY не поддерживает kSlotAuto: устройство проверяет только 0/1,
+        # поэтому слот обязан передать хост (после START он известен из ответа).
         payload = struct.pack("<IIHBB32s", len(image), zlib.crc32(image) & 0xFFFFFFFF,
-                              AUTO_SLOT, HASH_SHA256, 0, hashlib.sha256(image).digest())
+                              slot, HASH_SHA256, 0, hashlib.sha256(image).digest())
         return self.request(OP_VERIFY, payload)
 
     def state(self) -> Response:
@@ -467,10 +508,21 @@ def cmd_pack(args: argparse.Namespace) -> int:
 
 
 def confirm_destructive(args: argparse.Namespace, action: str) -> None:
-    """Спросить подтверждение только в интерактивном терминале."""
-    if getattr(args, "yes", False) or not sys.stdin.isatty():
+    """Подтвердить изменение прошивки.
+
+    Без TTY нельзя молча соглашаться: в скриптах/CI это делало защиту
+    бессмысленной. Нужен явный --yes или --non-interactive.
+    """
+    if getattr(args, "yes", False) or getattr(args, "non_interactive", False):
         return
-    answer = input(f"{action} изменит прошивку устройства. Продолжить? [y/N] ")
+    if not sys.stdin.isatty():
+        raise SystemExit(
+            f"{action}: нет терминала для подтверждения; "
+            "укажите --yes или --non-interactive")
+    try:
+        answer = input(f"{action} изменит прошивку устройства. Продолжить? [y/N] ")
+    except EOFError:
+        answer = ""
     if answer.strip().lower() not in ("y", "yes", "д", "да"):
         raise SystemExit("отменено")
 
@@ -514,21 +566,32 @@ def cmd_sign(args: argparse.Namespace) -> int:
 def cmd_flash(args: argparse.Namespace) -> int:
     img = load_image(args.image)
     fw = args.fw_version if args.fw_version is not None else img.fw_version
-    confirm_destructive(args, "Прошивка")
+    fw_changed = args.fw_version is not None and args.fw_version != img.fw_version
     sig = img.signature
     if args.private_key:
         priv = int.from_bytes(read_hex_key(args.private_key, 32), "big")
         if not (1 <= priv < _N):
             raise ValueError("непригодный приватный ключ")
         sig = ecdsa_sign(priv, sign_message(img.image, fw))
+        if fw_changed:
+            print(f"re-sign: подпись пересчитана для fw={fw}")
+    elif fw_changed and sig:
+        # В START уйдёт новая версия, а подпись .mcfp подписана под старую:
+        # устройство отвергнет SIGN как Auth. Лучше отказать до записи.
+        raise RuntimeError(
+            f"--fw-version={fw} меняет подписанное поле образа (подпись для "
+            f"fw={img.fw_version}); укажите --private-key для переподписи "
+            "или подпишите .mcfp заново")
     if args.require_signature and not sig:
         raise RuntimeError("нужна подпись: укажите --private-key или подписанный .mcfp")
+    confirm_destructive(args, "Прошивка")
     client = open_client(args)
     try:
         client.info()
         r = client.start(img.image, fw, args.resume)
         if not r.ok:
             raise RuntimeError(f"START: {r.text}")
+        slot = r.slot if r.slot in (0, 1) else 0
         offset = r.next_offset
         started = time.monotonic()
         deadline = started + args.flash_timeout
@@ -565,12 +628,13 @@ def cmd_flash(args: argparse.Namespace) -> int:
         r = client.end(img.image)
         if not r.ok:
             raise RuntimeError(f"END: {r.text}")
+        print(f"end: {r.text}")
         if sig:
             r = client.sign(sig)
             if not r.ok:
                 raise RuntimeError(f"SIGN: {r.text}")
         if args.verify:
-            r = client.verify(img.image)
+            r = client.verify(img.image, slot)
             if not r.ok:
                 raise RuntimeError(f"VERIFY: {r.text}")
         if args.readback:
@@ -601,14 +665,16 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if img.signature_kind != SIGN_KIND_ECDSA_P256:
             print("verify: неизвестный вид подписи")
             return 1
-        ok = ecdsa_verify(pub, sign_message(img.image, img.fw_version), img.signature)
+        fw = args.fw_version if args.fw_version is not None else img.fw_version
+        ok = ecdsa_verify(pub, sign_message(img.image, fw), img.signature)
         print("verify: подпись верна" if ok else "verify: подпись не сошлась")
         return 0 if ok else 1
     client = open_client(args)
     try:
         client.info()
-        r = client.verify(img.image)
-        print(r.text)
+        slot = getattr(args, "slot", 0)
+        r = client.verify(img.image, slot)
+        print(f"verify: slot={slot} {r.text}")
         return 0 if r.ok else 1
     finally:
         client.t.close()
@@ -666,6 +732,8 @@ def main() -> int:
     p.add_argument("--readback", action="store_true", help="прочитать слот обратно и сверить с файлом")
     p.add_argument("--activate", action="store_true")
     p.add_argument("--yes", action="store_true", help="не спрашивать подтверждение")
+    p.add_argument("--non-interactive", action="store_true",
+                   help="не спрашивать подтверждение (для скриптов; заменяет --yes)")
     p.add_argument("--retries", type=int, default=3, help="повторов DATA при таймауте")
     p.add_argument("--flash-timeout", type=float, default=120.0, help="общий лимит времени прошивки, с")
     p.add_argument("--private-key")
@@ -675,6 +743,10 @@ def main() -> int:
     p = sub.add_parser("verify")
     io_args(p)
     p.add_argument("--public-key", help="проверить подпись локально этим ключом")
+    p.add_argument("--slot", type=int, choices=(0, 1), default=0,
+                   help="слот для проверки на устройстве (0 или 1)")
+    p.add_argument("--fw-version", type=int, default=None,
+                   help="версия для локальной проверки подписи (по умолчанию из .mcfp)")
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("monitor")
