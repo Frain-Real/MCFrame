@@ -135,12 +135,14 @@ public:
         return handle_ != nullptr && xQueueReceive(handle_, &out, 0u) == pdTRUE;
     }
     bool push_from_isr(const T& value) noexcept {
+        if (handle_ == nullptr) return false;
         BaseType_t woken = pdFALSE;
         const bool ok = xQueueSendFromISR(handle_, &value, &woken) == pdTRUE;
         portYIELD_FROM_ISR(woken);
         return ok;
     }
     bool pop_from_isr(T& out) noexcept {
+        if (handle_ == nullptr) return false;
         BaseType_t woken = pdFALSE;
         const bool ok = xQueueReceiveFromISR(handle_, &out, &woken) == pdTRUE;
         portYIELD_FROM_ISR(woken);
@@ -169,7 +171,11 @@ public:
     Status set_from_isr(uint32_t bits) noexcept {
         if (handle_ == nullptr) return Status::Unavailable;
         BaseType_t woken = pdFALSE;
-        (void)xEventGroupSetBitsFromISR(handle_, bits, &woken);
+        // xEventGroupSetBitsFromISR откладывает установку через daemon-таймер
+        // и возвращает pdFAIL, если команда не поместилась: молча терять биты
+        // нельзя — сообщаем ошибку, чтобы вызывающий повторил/учёл потерю.
+        const BaseType_t ok = xEventGroupSetBitsFromISR(handle_, bits, &woken);
+        if (ok != pdPASS) return Status::Aborted;
         portYIELD_FROM_ISR(woken);
         return Status::Ok;
     }
