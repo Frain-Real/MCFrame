@@ -52,6 +52,8 @@ def check_sdkconfig(label: str, values: dict):
         "CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP": "n",
         "CONFIG_NVS_ENCRYPTION": "y",
         "CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC": "y",
+        # OTA: новый образ подтверждается после health-check; откат включён.
+        "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE": "y",
         # Политика BLE: приложение требует Mitm-pairing, поэтому Security
         # Manager и оба способа pairing включены. Debug-ключи SC запрещены.
         "CONFIG_BT_NIMBLE_SECURITY_ENABLE": "y",
@@ -112,6 +114,14 @@ def main() -> int:
     if end > 0x400000:
         print("partitions.csv exceeds 4 MB", file=sys.stderr)
         return 1
+    has_factory = False
+    for raw in parts.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = [f.strip() for f in line.split(",")]
+        if len(fields) >= 3 and fields[2] == "factory":
+            has_factory = True
 
     defaults_text = (ROOT / "sdkconfig.defaults").read_text()
     defaults, duplicates = parse_sdkconfig(defaults_text)
@@ -165,6 +175,18 @@ def main() -> int:
         if "sm_mitm = (cfg.security == hal::BleSecurity::Mitm) ? 1 : 0" not in ble_text:
             print("ble_esp.cpp: Mitm policy does not configure sm_mitm",
                   file=sys.stderr)
+            return 1
+
+    # Anti-rollback по номеру версии требует OTA-only разметку (без factory)
+    # и прожига eFuse secure_version. Пока в разметке есть factory-слот,
+    # опция выключена; случайное включение поймаем здесь.
+    for label, values in (("sdkconfig.defaults", defaults),
+                          ("sdkconfig", generated_values)):
+        if values is None:
+            continue
+        if values.get("CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK", "n") == "y" and has_factory:
+            print(f"{label}: CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK requires "
+                  "OTA-only partition table (without factory)", file=sys.stderr)
             return 1
 
     print("ESP32-C3 project: static checks OK")

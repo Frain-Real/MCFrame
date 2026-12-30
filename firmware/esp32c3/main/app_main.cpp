@@ -55,6 +55,20 @@ Status g_ble_status = Status::Unavailable;
 uint32_t g_next_retry_ms = 0u;
 bool g_wifi_subscribed = false;
 bool g_onboarding_shown = false;
+// Счётчик итераций shell-задачи: health-check после OTA убеждается, что
+// планировщик и консоль живы, а не только что loop дошёл до конца.
+volatile uint32_t g_shell_heartbeat = 0u;
+
+constexpr uint32_t kOtaHealthWindowMs = 60u * 1000u;
+constexpr uint32_t kOtaHealthPollMs = 1000u;
+constexpr uint32_t kOtaHealthStallMs = 5000u;
+constexpr uint32_t kOtaHealthMinHeap = 8192u;
+StaticTask_t g_ota_health_task_storage{};
+StackType_t g_ota_health_stack[3072]{};
+
+uint32_t uptime_ms() noexcept {
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+}
 
 void shell_write(void* /*ctx*/, const char* text) noexcept {
     if (text == nullptr) return;
@@ -271,27 +285,102 @@ void shell_task(void* /*ctx*/) noexcept {
             if (!embed::shell::drop_lf_after_cr(c)) g_shell.feed(c);
         }
         embed::shell::wifi_scan_poll(g_shell);
-        const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+        const uint32_t now_ms = uptime_ms();
         if (embed::shell::provisioning_expire(now_ms)) {
             ESP_LOGW(kTag, "BLE provisioning window expired");
         }
         retry_subsystems(now_ms);
+        g_shell_heartbeat = g_shell_heartbeat + 1u;
         (void)esp_task_wdt_reset();
     }
 }
 
-void confirm_ota() noexcept {
+bool ota_pending_verify() noexcept {
     const esp_partition_t* running = esp_ota_get_running_partition();
-    if (running == nullptr) return;
+    if (running == nullptr) return false;
     esp_ota_img_states_t st{};
-    if (esp_ota_get_state_partition(running, &st) != ESP_OK) return;
-    if (st == ESP_OTA_IMG_PENDING_VERIFY) {
-        if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
-            ESP_LOGE(kTag, "OTA confirm failed");
-        } else {
-            ESP_LOGI(kTag, "OTA image confirmed");
+    if (esp_ota_get_state_partition(running, &st) != ESP_OK) return false;
+    return st == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+// Политика OTA на C3:
+// - TLS: ota_https.cpp проверяет сертификат по ISRG Root X1,
+//   CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n (загрузка только по HTTPS).
+// - Целостность: esp_https_ota_finish -> esp_ota_end -> esp_image_verify
+//   проверяет hash/checksum образа. Подпись приложения проверяется только
+//   при SECURE_SIGNED_APPS*/SECURE_BOOT; они выключены, потому что требуют
+//   ключ подписи в сборочном контуре и подписи всех образов.
+// - Anti-rollback: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y. Новый образ
+//   стартует как PENDING_VERIFY и подтверждается лишь после окна стабильной
+//   работы и самопроверки; при неудаче помечается invalid и загружается
+//   предыдущий слот. Anti-rollback по номеру версии
+//   (BOOTLOADER_APP_ANTI_ROLLBACK) выключен: он требует OTA-only разметку
+//   без factory и прожиг eFuse secure_version.
+void ota_health_task(void* /*ctx*/) noexcept {
+    const uint32_t start = uptime_ms();
+    uint32_t last_hb = g_shell_heartbeat;
+    uint32_t last_progress = start;
+    bool shell_ok = true;
+    while (static_cast<uint32_t>(uptime_ms() - start) < kOtaHealthWindowMs) {
+        vTaskDelay(pdMS_TO_TICKS(kOtaHealthPollMs));
+        const uint32_t now = uptime_ms();
+        const uint32_t hb = g_shell_heartbeat;
+        if (hb != last_hb) {
+            last_hb = hb;
+            last_progress = now;
+        } else if (static_cast<uint32_t>(now - last_progress) >= kOtaHealthStallMs) {
+            shell_ok = false;
+            break;
         }
     }
+
+    const uint32_t heap = static_cast<uint32_t>(esp_get_free_heap_size());
+    const bool heap_ok = heap >= kOtaHealthMinHeap;
+    const bool wifi_ok = g_wifi_status == Status::Ok;
+    const bool ble_ok = g_ble_status == Status::Ok;
+    if (!ota_pending_verify()) {
+        ESP_LOGW(kTag, "OTA health-check: image is not pending verification");
+        return;
+    }
+    if (!shell_ok || !heap_ok || !wifi_ok || !ble_ok) {
+        char line[192]{};
+        (void)std::snprintf(line, sizeof(line),
+                            "ota: health-check failed (shell=%s wifi=%s ble=%s heap=%lu); rolling back\n",
+                            shell_ok ? "ok" : "stalled",
+                            embed::shell::status_text(g_wifi_status),
+                            embed::shell::status_text(g_ble_status),
+                            static_cast<unsigned long>(heap));
+        console_write_line(line);
+        ESP_LOGE(kTag, "OTA health-check failed: shell=%s wifi=%s ble=%s heap=%lu",
+                 shell_ok ? "ok" : "stalled",
+                 embed::shell::status_text(g_wifi_status),
+                 embed::shell::status_text(g_ble_status),
+                 static_cast<unsigned long>(heap));
+        (void)esp_ota_mark_app_invalid_rollback_and_reboot();
+        return;
+    }
+    if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
+        ESP_LOGE(kTag, "OTA confirm failed");
+        console_write_line("ota: image confirm failed; left pending\n");
+        return;
+    }
+    ESP_LOGI(kTag, "OTA image confirmed after %lu s healthy run",
+             static_cast<unsigned long>(kOtaHealthWindowMs / 1000u));
+    console_write_line("ota: image confirmed (health-check passed)\n");
+}
+
+void schedule_ota_confirm() noexcept {
+    if (!ota_pending_verify()) return;
+    const TaskHandle_t task = xTaskCreateStatic(
+        &ota_health_task, "ota-health",
+        sizeof(g_ota_health_stack) / sizeof(g_ota_health_stack[0]),
+        nullptr, 2u, g_ota_health_stack, &g_ota_health_task_storage);
+    if (task == nullptr) {
+        ESP_LOGE(kTag, "OTA health-check task init failed; image left pending");
+        console_write_line("ota: health-check task failed; image not confirmed\n");
+        return;
+    }
+    console_write_line("ota: new image pending; confirming after 60 s health check\n");
 }
 
 #if defined(CONFIG_NVS_ENCRYPTION) && CONFIG_NVS_ENCRYPTION
@@ -406,6 +495,6 @@ extern "C" void app_main(void) {
         ESP_LOGE(kTag, "shell task init failed: %d", static_cast<int>(st));
         (void)esp_ota_mark_app_invalid_rollback_and_reboot();
     }
-    confirm_ota();
+    schedule_ota_confirm();
     ESP_LOGI(kTag, "MCFrame C3 ready");
 }
