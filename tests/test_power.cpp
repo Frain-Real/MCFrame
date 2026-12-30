@@ -368,6 +368,46 @@ void test_deep_sleep_time_accounting() {
     check("AdvanceMs(0) == Ok", OsTimer::AdvanceMs(0u) == Status::Ok);
 }
 
+void test_deep_sleep_fractional() {
+    (void)std::puts("дробный deep sleep и per-core тики:");
+
+    scheduler& s = scheduler::instance();
+    mock::PowerModel& m = mock::power_model();
+
+    OsTimer::Config cfg{};
+    cfg.min_tick_ms = 1u;
+    cfg.max_tick_ms = 1000u;
+    cfg.default_tick_ms = 10u;
+    check("OsTimer::Init(тик 10 мс)", OsTimer::Init(cfg) == Status::Ok);
+    check("OsTimer::Start", OsTimer::Start() == Status::Ok);
+
+    m.deep_horizon_ms = 5000u;
+    m.deep_granularity_ms = 0u;
+    m.deep_slept_ms = 25u;
+    P0().set_wake_hint_ms(40u);
+
+    const uint64_t now0 = OsTimer::NowMs();
+    const uint64_t ticks0 = s.tick_count();
+    const uint32_t core0 = s.core_tick_count(0u);
+
+    P0().on_idle();
+    check_eq<unsigned long long>("время ОС +25 мс", OsTimer::NowMs() - now0, 25ull);
+    check_eq<unsigned long long>("25 мс -> 2 тика", s.tick_count() - ticks0, 2ull);
+    check_eq<uint32_t>("per-core тик тоже +2", s.core_tick_count(0u) - core0, 2u);
+
+    // Второй сон добавляет 25 мс: 2 + 2 = 4 тика потеряли бы 5 мс,
+    // накопленный остаток (5 + 25 = 30) даёт третий тик.
+    P0().on_idle();
+    check_eq<unsigned long long>("время ОС +50 мс", OsTimer::NowMs() - now0, 50ull);
+    check_eq<unsigned long long>("50 мс -> 5 тиков (остаток не потерян)",
+                                 s.tick_count() - ticks0, 5ull);
+    check_eq<uint32_t>("per-core тик +5", s.core_tick_count(0u) - core0, 5u);
+
+    m.deep_slept_ms = 0u;
+    P0().set_wake_hint_ms(0u);
+    check("OsTimer::Stop", OsTimer::Stop() == Status::Ok);
+}
+
 void test_stats_summary() {
     (void)std::puts("итоговая статистика:");
 
@@ -405,6 +445,7 @@ int main() {
     test_deep_sleep_policy();
     test_deep_sleep_time_accounting();
     test_stats_summary();
+    test_deep_sleep_fractional();
 
     (void)std::printf("\nвсего проверок: %d, провалено: %d\n", g_total, g_failed);
     if (g_failed != 0) (void)std::puts("FAIL");

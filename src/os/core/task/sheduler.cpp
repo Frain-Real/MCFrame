@@ -36,6 +36,7 @@ Status scheduler::init() noexcept {
     all_tasks_.clear();
     started_     = false;
     tick_count_  = 0u;
+    advance_remainder_ms_ = 0u;
     initialized_ = true;
 
     return create_idle_task();
@@ -618,10 +619,32 @@ void scheduler::advance_ticks(uint32_t ticks) noexcept {
 
     Lock lock;
     tick_count_ += ticks;
+    // Round-robin-счётчик ведётся на каждое ядро; скачок времени обязан
+    // сдвигать и его, иначе после deep sleep квант считался бы с задержкой.
+    for (uint32_t i = 0; i < core_count_; ++i) {
+        cores_[i].tick_count += ticks;
+    }
     g_memory_manager.update_all_high_water();
     process_sleep_list(ticks);
 
     // Разбуженные попадают в ready, но вытесняет вызывающая сторона (idle делает yield()).
+}
+
+void scheduler::advance_ms(uint32_t ms) noexcept {
+    if (!started_ || ms == 0u) return;
+
+    uint32_t tick_ms = config::OsTimer::TickMs();
+    if (tick_ms == 0u) tick_ms = 1u;
+
+    uint32_t ticks = 0u;
+    {
+        Lock lock;
+        const uint64_t total =
+            static_cast<uint64_t>(advance_remainder_ms_) + ms;
+        ticks = static_cast<uint32_t>(total / tick_ms);
+        advance_remainder_ms_ = static_cast<uint32_t>(total % tick_ms);
+    }
+    if (ticks != 0u) advance_ticks(ticks);
 }
 
 uint32_t scheduler::next_sleep_ticks() const noexcept {

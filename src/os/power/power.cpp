@@ -236,13 +236,11 @@ void Supervisor::account_deep_sleep(uint32_t slept_ms) noexcept {
     }
 
     // SysTick в STOP не считал: сдвигаем время на измеренное платформой.
-    const uint32_t tick_ms = config::OsTimer::TickMs();
     (void)config::OsTimer::AdvanceMs(slept_ms);
 
-    if (tick_ms != 0u) {
-        // Спящие задачи измеряют срок в тиках: без «догона» ждали бы столько же.
-        scheduler::instance().advance_ticks(slept_ms / tick_ms);
-    }
+    // Спящие задачи измеряют срок в тиках: без «догона» ждали бы столько же.
+    // Дробные мс копятся в планировщике, чтобы не терять время на каждом сне.
+    scheduler::instance().advance_ms(slept_ms);
 
     // Источники со своим сроком узнают о сне после продвижения времени.
     notify_slept(slept_ms);

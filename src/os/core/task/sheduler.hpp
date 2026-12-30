@@ -154,6 +154,10 @@ public:
     /// глубокого сна). Только из контекста задачи (idle), не из прерывания.
     void advance_ticks(uint32_t ticks) noexcept;
 
+    /// Продвинуть время после глубокого сна по миллисекундам: целые тики
+    /// применяются сразу, дробный остаток копится до следующего вызова.
+    void advance_ms(uint32_t ms) noexcept;
+
     TaskHandler current_task() noexcept {
         const uint32_t core = platform::ops().current_core();
         return (core < core_count_) ? cores_[core].current : nullptr;
@@ -182,6 +186,10 @@ public:
         return cores_[core_id].ready_count;
     }
     Size sleep_count() const noexcept { return sleep_list_.size(); }
+    /// Локальный счётчик тиков ядра (round-robin); диагностика для тестов.
+    uint32_t core_tick_count(uint32_t core_id) const noexcept {
+        return (core_id < core_count_) ? cores_[core_id].tick_count : 0u;
+    }
     uint64_t tick_count() const noexcept
     {
         Lock lock;
@@ -218,6 +226,7 @@ private:
     bool                 started_    = false;
     bool                 initialized_ = false;
     uint64_t             tick_count_ = 0;
+    uint32_t             advance_remainder_ms_ = 0u;  // дробный остаток deep sleep
     uint32_t             time_slice_ticks_ = config::kTimeSliceTicks;
 #if MCFRAME_TEST_HOOKS
     BlockHook            block_hook_ = nullptr;
