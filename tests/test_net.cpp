@@ -602,6 +602,31 @@ void test_dns() {
           out.addr[0] == 5 && out.addr[3] == 10);
 }
 
+void put_u32(uint8_t* p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>(v >> 24);
+    p[1] = static_cast<uint8_t>(v >> 16);
+    p[2] = static_cast<uint8_t>(v >> 8);
+    p[3] = static_cast<uint8_t>(v);
+}
+
+void build_sntp_reply(uint8_t* resp, const uint8_t* req, uint8_t flags,
+                      uint8_t stratum, uint8_t poll, uint8_t precision,
+                      uint32_t root_delay, uint32_t root_dispersion,
+                      uint32_t epoch, bool echo_origin) noexcept {
+    for (uint8_t i = 0u; i < 48u; ++i) resp[i] = 0u;
+    resp[0] = flags;
+    resp[1] = stratum;
+    resp[2] = poll;
+    resp[3] = precision;
+    put_u32(resp + 4u, root_delay);
+    put_u32(resp + 8u, root_dispersion);
+    if (echo_origin) {
+        for (uint8_t i = 0u; i < 8u; ++i) resp[24u + i] = req[40u + i];
+    }
+    const uint64_t ntp = 2208988800ull + epoch;
+    put_u32(resp + 40u, static_cast<uint32_t>(ntp));
+}
+
 void test_sntp() {
     std::puts("SNTP:");
     config::OsTimer::Config tc{};
@@ -611,24 +636,98 @@ void test_sntp() {
     rtc::WallClock::instance().attach(&rtc_backend);
 
     MockFactory f;
-    uint8_t resp[48]{};
-    resp[0] = (0u << 6) | (4u << 3) | 4u;   // LI=0 VN=4 mode=server
-    resp[1] = 1u;                            // stratum
-    const uint32_t ntp = 2208988800u + 1767225600u;
-    resp[40] = static_cast<uint8_t>(ntp >> 24);
-    resp[41] = static_cast<uint8_t>(ntp >> 16);
-    resp[42] = static_cast<uint8_t>(ntp >> 8);
-    resp[43] = static_cast<uint8_t>(ntp);
-    f.udp.push(resp, sizeof(resp));
+    const net::Endpoint server{127, 0, 0, 1, 123};
+    constexpr uint8_t kGoodFlags = (0u << 6) | (4u << 3) | 4u;
+    constexpr uint8_t kPrecision = static_cast<uint8_t>(-20);
+    constexpr uint32_t kEpoch = 1767225600u;
 
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* req, Size, UdpScriptSocket& s) {
+        uint8_t resp[48]{};
+        build_sntp_reply(resp, req, kGoodFlags, 1u, 6u, kPrecision, 0u, 0u, kEpoch, true);
+        s.push(resp, sizeof(resp));
+    });
     sntp::Result out{};
     check("query", sntp::query(f, "pool.ntp.org", 100u, out) == Status::Ok);
-    check("epoch", out.epoch_seconds == 1767225600ull && out.stratum == 1u);
+    check("epoch", out.epoch_seconds == kEpoch && out.stratum == 1u);
 
-    f.udp.push(resp, sizeof(resp));
+    auto run_bad = [&](const char* what, uint8_t flags, uint8_t stratum,
+                       uint8_t poll, uint8_t precision, uint32_t root_delay,
+                       uint32_t root_dispersion, bool echo_origin) {
+        f.udp.reset();
+        f.udp.set_from(server);
+        f.udp.set_on_send([&](const uint8_t* req, Size, UdpScriptSocket& s) {
+            uint8_t resp[48]{};
+            build_sntp_reply(resp, req, flags, stratum, poll, precision,
+                             root_delay, root_dispersion, kEpoch, echo_origin);
+            s.push(resp, sizeof(resp));
+        });
+        sntp::Result bad{};
+        check(what, sntp::query(f, "pool.ntp.org", 100u, bad) != Status::Ok);
+    };
+    run_bad("bad origin rejected", kGoodFlags, 1u, 6u, kPrecision, 0u, 0u, false);
+    run_bad("bad stratum rejected", kGoodFlags, 16u, 6u, kPrecision, 0u, 0u, true);
+    run_bad("bad poll rejected", kGoodFlags, 1u, 3u, kPrecision, 0u, 0u, true);
+    run_bad("bad precision rejected", kGoodFlags, 1u, 6u, 5u, 0u, 0u, true);
+    run_bad("bad leap rejected", 0xE4u, 1u, 6u, kPrecision, 0u, 0u, true);
+    run_bad("bad root delay rejected", kGoodFlags, 1u, 6u, kPrecision,
+            6u * 65536u, 0u, true);
+    run_bad("bad root dispersion rejected", kGoodFlags, 1u, 6u, kPrecision,
+            0u, 6u * 65536u, true);
+    run_bad("bad version rejected", 0x14u, 1u, 6u, kPrecision, 0u, 0u, true);
+
+    f.udp.reset();
+    f.udp.set_from(net::Endpoint{127, 0, 0, 1, 124});
+    f.udp.set_on_send([&](const uint8_t* req, Size, UdpScriptSocket& s) {
+        uint8_t resp[48]{};
+        build_sntp_reply(resp, req, kGoodFlags, 1u, 6u, kPrecision, 0u, 0u, kEpoch, true);
+        s.push(resp, sizeof(resp));
+    });
+    sntp::Result bad_source{};
+    check("wrong source rejected",
+          sntp::query(f, "pool.ntp.org", 100u, bad_source) != Status::Ok);
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* req, Size, UdpScriptSocket& s) {
+        uint8_t resp[48]{};
+        build_sntp_reply(resp, req, kGoodFlags, 1u, 6u, kPrecision, 0u, 0u, kEpoch, true);
+        s.push(resp, sizeof(resp));
+    });
     check("sync", sntp::sync(f, "pool.ntp.org", 100u, out) == Status::Ok);
-    check("OS time set", config::OsTimer::NowEpochSeconds() == 1767225600ull);
+    check("OS time set", config::OsTimer::NowEpochSeconds() == kEpoch);
     check("RTC persisted", rtc_backend.valid());
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* req, Size, UdpScriptSocket& s) {
+        uint8_t resp[48]{};
+        build_sntp_reply(resp, req, kGoodFlags, 1u, 6u, kPrecision, 0u, 0u,
+                         kEpoch + 2u, true);
+        s.push(resp, sizeof(resp));
+    });
+    sntp::TimeWindow narrow{};
+    narrow.min_epoch_s = kEpoch;
+    narrow.max_epoch_s = kEpoch + 1u;
+    sntp::Result window_out{};
+    check("time outside window rejected",
+          sntp::sync(f, "pool.ntp.org", 100u, window_out, narrow) != Status::Ok);
+    check("clock unchanged after window reject",
+          config::OsTimer::NowEpochSeconds() == kEpoch);
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* req, Size, UdpScriptSocket& s) {
+        uint8_t resp[48]{};
+        build_sntp_reply(resp, req, kGoodFlags, 1u, 6u, kPrecision, 0u, 0u,
+                         kEpoch + 1u, true);
+        s.push(resp, sizeof(resp));
+    });
+    check("time inside custom window accepted",
+          sntp::sync(f, "pool.ntp.org", 100u, window_out, narrow) == Status::Ok);
+    check("clock updated inside window",
+          config::OsTimer::NowEpochSeconds() == kEpoch + 1u);
 }
 
 } // namespace
