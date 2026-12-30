@@ -17,6 +17,8 @@
 #include "os/core/primitives/semaphore.hpp"
 #include "os/core/task/sheduler.hpp"
 #include "os/fault/fault.hpp"
+#include "arch/armv7m/frame.hpp"
+#include "platforms/stm32/fault_frame.hpp"
 
 #include <cstdio>
 
@@ -130,6 +132,68 @@ void test_fault_record() {
     check("kind_name(HardFault) корректен",
           embed::fault::kind_name(embed::fault::Kind::HardFault)[0] == 'H');
     check("MCFRAME_ASSERT(true) не срабатывает", (MCFRAME_ASSERT(true), true));
+}
+
+// ──────────────────── раскладка фрейма исключения ────────────────────
+void test_fault_frame_decode() {
+    (void)std::puts("fault frame decode:");
+
+    using embed::stm32::decode_fault_frame;
+
+    // Базовый кадр: R0..xPSR. Значения уникальны, чтобы перепутать слова
+    // было заметно (раньше PC всегда читался из frame[6]).
+    uint32_t basic[8];
+    for (uint32_t i = 0u; i < 8u; ++i) basic[i] = 0x1000u + i;
+    const auto b = decode_fault_frame(basic, 0xFFFFFFF9u);
+    check("базовый кадр: не расширен", !b.extended);
+    check_eq<unsigned>("базовый кадр: 8 слов", b.words, 8u);
+    check_eq<unsigned long long>("базовый кадр: PC = frame[6]", b.pc, 0x1006ull);
+    check_eq<unsigned long long>("базовый кадр: LR = frame[5]", b.lr, 0x1005ull);
+    check_eq<unsigned long long>("базовый кадр: R0 = frame[0]", b.r0, 0x1000ull);
+    check_eq<unsigned long long>("базовый кадр: xPSR = frame[7]", b.psr, 0x1007ull);
+    check("базовый кадр: SP — база кадра",
+          b.sp == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(basic)));
+
+    // FPU-кадр: 18 слов префикса (S0–S15, FPSCR, reserved), затем базовый.
+    // 0xFFFFFFED — исключение из задачи с активным FPU-контекстом.
+    uint32_t fpu[26];
+    for (uint32_t i = 0u; i < 26u; ++i) fpu[i] = 0x2000u + i;
+    const auto f = decode_fault_frame(fpu, 0xFFFFFFEDu);
+    check("FPU-кадр: расширен", f.extended);
+    check_eq<unsigned>("FPU-кадр: 26 слов", f.words, 26u);
+    check_eq<unsigned long long>("FPU-кадр: PC = frame[24]", f.pc, 0x2018ull);
+    check_eq<unsigned long long>("FPU-кадр: LR = frame[23]", f.lr, 0x2017ull);
+    check_eq<unsigned long long>("FPU-кадр: R0 = frame[18]", f.r0, 0x2012ull);
+    check_eq<unsigned long long>("FPU-кадр: R12 = frame[22]", f.r12, 0x2016ull);
+    check_eq<unsigned long long>("FPU-кадр: xPSR = frame[25]", f.psr, 0x2019ull);
+    check_eq<unsigned long long>("FPU-кадр: старый PC-слот — не PC",
+                                 f.pc, 0x2018ull);
+    check("... и он отличается от frame[6]", f.pc != fpu[6]);
+
+    // Стыковка с build_task_frame(): после восстановления R4–R11 и
+    // S16–S31 SP указывает на S0, то есть на начало FPU-фрейма (sp + 24).
+    uint32_t stack[128];
+    for (uint32_t& w : stack) w = 0xDEADBEEFu;
+    static int marker = 0;
+    void (*fn)(void*) = &body;
+    uint32_t* sp = embed::arch::armv7m::build_task_frame(
+        stack + (sizeof(stack) / sizeof(stack[0])), fn, &marker, true);
+    check("build_task_frame вернул SP", sp != nullptr);
+    if (sp != nullptr) {
+        uint32_t* hw_frame = sp + 24u;   // R4–R11 (8) + S16–S31 (16)
+        const auto d = decode_fault_frame(hw_frame, 0xFFFFFFEDu);
+        check("FPU-раскладка: PC указывает на тело задачи",
+              d.pc == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fn)));
+        check("FPU-раскладка: LR указывает на task_exit_loop",
+              d.lr == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+                  &embed::arch::armv7m::task_exit_loop)));
+        check("FPU-раскладка: R0 — контекст задачи",
+              d.r0 == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&marker)));
+        check_eq<unsigned long long>("FPU-раскладка: xPSR с Thumb-битом",
+                                     d.psr, 0x01000000ull);
+        check("FPU-раскладка: SP — начало аппаратного фрейма",
+              d.sp == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hw_frame)));
+    }
 }
 
 // ─────────────────────── очередь ожидания и приоритеты ───────────────────────
@@ -276,6 +340,7 @@ void test_scheduler_objects() {
 int main() {
     (void)std::puts("=== MCFrame P0 tests (fault/wait) ===");
     test_fault_record();
+    test_fault_frame_decode();
     test_wait_queue();
     test_scheduler_objects();
 
