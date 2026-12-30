@@ -14,11 +14,14 @@ public:
     Status ep_write(uint8_t ep, const void* d, Size n) noexcept override {
         ep_ = ep; len_ = n;
         if (n <= sizeof(buf_)) { const auto* p = static_cast<const uint8_t*>(d); for (Size i = 0; i < n; ++i) buf_[i] = p[i]; }
+        last_ep_ = ep; last_len_ = n;
+        if (n <= sizeof(last_buf_)) { const auto* p = static_cast<const uint8_t*>(d); for (Size i = 0; i < n; ++i) last_buf_[i] = p[i]; }
         return Status::Ok;
     }
     Status ep_read(uint8_t, void*, Size, Size& got) noexcept override { got = 0u; return Status::NotSupported; }
     void stall_ep0() noexcept override {}
     uint8_t ep_ = 0u; Size len_ = 0u; uint8_t buf_[2048]{};
+    uint8_t last_ep_ = 0u; Size last_len_ = 0u; uint8_t last_buf_[2048]{};
 };
 
 
@@ -44,16 +47,44 @@ struct Peer {
     bool arp_done = false;
     bool synack_done = false;
     bool udp_done = false;
+    uint16_t syn_window = 0u;
+    uint32_t peer_ack = 0u;
+    uint32_t host_seq = 0u;
+    uint16_t host_port = 0u;
+    uint16_t dev_port = 0u;
 
     void feed(const uint8_t* frame, Size len) {
-        uint8_t pkt[44 + 256]{};
+        uint8_t pkt[44 + 1536]{};
         auto le32 = [](uint8_t* p, uint32_t v) {
             p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); p[2] = uint8_t(v >> 16); p[3] = uint8_t(v >> 24);
         };
         le32(pkt, 1u); le32(pkt + 4, static_cast<uint32_t>(44u + len));
         le32(pkt + 8, 44u); le32(pkt + 12, static_cast<uint32_t>(len));
         for (Size i = 0; i < len; ++i) pkt[44u + i] = frame[i];
-        (void)rndis->receive(pkt, 44u + len);
+        if (rndis->receive(pkt, 44u + len) == Status::Ok) rndis->pop_rx();
+    }
+
+    void send_tcp(uint8_t flags, uint32_t seq, const uint8_t* data, Size len) {
+        uint8_t out[14 + 20 + 20 + 1460]{};
+        for (int i = 0; i < 6; ++i) { out[i] = dev_mac[i]; out[6 + i] = host_mac[i]; }
+        put16(out + 12, 0x0800u);
+        uint8_t* ip = out + 14;
+        ip[0] = 0x45u; put16(ip + 2, static_cast<uint16_t>(20u + 20u + len));
+        ip[8] = 64u; ip[9] = 6u;
+        for (int i = 0; i < 4; ++i) { ip[12 + i] = host_ip[i]; ip[16 + i] = dev_ip[i]; }
+        put16(ip + 10, csum(ip, 20u));
+        uint8_t* tcp = ip + 20;
+        put16(tcp + 0, host_port); put16(tcp + 2, dev_port);
+        put32(tcp + 4, seq); put32(tcp + 8, peer_ack);
+        tcp[12] = 5u << 4u; tcp[13] = flags;
+        put16(tcp + 14, 8192u);
+        for (Size i = 0u; i < len; ++i) tcp[20u + i] = data[i];
+        uint8_t cbuf[12 + 20 + 1460]{};
+        for (int i = 0; i < 4; ++i) { cbuf[i] = host_ip[i]; cbuf[4 + i] = dev_ip[i]; }
+        cbuf[9] = 6u; put16(cbuf + 10, static_cast<uint16_t>(20u + len));
+        for (Size i = 0u; i < 20u + len; ++i) cbuf[12u + i] = tcp[i];
+        put16(tcp + 16, csum(cbuf, static_cast<Size>(12u + 20u + len)));
+        feed(out, 14u + 20u + 20u + len);
     }
 
     void pump() {
@@ -85,6 +116,10 @@ struct Peer {
             if ((tcp[13] & 0x02u) == 0u) return;
             const uint16_t sport = static_cast<uint16_t>((tcp[0] << 8) | tcp[1]);
             const uint16_t dport = static_cast<uint16_t>((tcp[2] << 8) | tcp[3]);
+            dev_port = sport;
+            host_port = dport;
+            peer_ack = get32(tcp + 4) + 1u;
+            syn_window = static_cast<uint16_t>((tcp[14] << 8) | tcp[15]);
             uint8_t out[14 + 20 + 20]{};
             for (int i = 0; i < 6; ++i) { out[i] = dev_mac[i]; out[6 + i] = host_mac[i]; }
             put16(out + 12, 0x0800u);
@@ -131,6 +166,52 @@ struct Peer {
         }
     }
 };
+
+struct TcpFrame {
+    bool ok = false;
+    bool checksum_ok = false;
+    uint8_t flags = 0u;
+    uint32_t seq = 0u;
+    uint32_t ack = 0u;
+    uint16_t window = 0u;
+};
+
+TcpFrame last_tcp(const Hal& hal) {
+    TcpFrame r{};
+    if (hal.last_ep_ != 0x83u || hal.last_len_ < 44u + 54u) return r;
+    const uint8_t* f = hal.last_buf_ + 44u;
+    const Size flen = hal.last_len_ - 44u;
+    if (flen < 14u + 20u + 20u || ((uint16_t(f[12]) << 8) | f[13]) != 0x0800u) return r;
+    const uint8_t* ip = f + 14u;
+    if (ip[9] != 6u) return r;
+    const Size ihl = static_cast<Size>(ip[0] & 0x0Fu) * 4u;
+    if (ihl < 20u || ihl + 20u > flen - 14u) return r;
+    const uint16_t total = static_cast<uint16_t>((ip[2] << 8) | ip[3]);
+    if (Size(total) < ihl + 20u || Size(total) > flen - 14u) return r;
+    const uint8_t* tcp = ip + ihl;
+    const Size thl = static_cast<Size>((tcp[12] >> 4) & 0x0Fu) * 4u;
+    if (thl < 20u || ihl + thl > Size(total)) return r;
+    r.ok = true;
+    r.flags = tcp[13];
+    r.seq = get32(tcp + 4);
+    r.ack = get32(tcp + 8);
+    r.window = static_cast<uint16_t>((tcp[14] << 8) | tcp[15]);
+    const Size seg_len = Size(total) - ihl;
+    uint32_t s = 0u;
+    s += static_cast<uint16_t>((ip[12] << 8) | ip[13]);
+    s += static_cast<uint16_t>((ip[14] << 8) | ip[15]);
+    s += static_cast<uint16_t>((ip[16] << 8) | ip[17]);
+    s += static_cast<uint16_t>((ip[18] << 8) | ip[19]);
+    s += 0x0006u;
+    s += static_cast<uint16_t>(seg_len);
+    for (Size i = 0u; i + 1u < seg_len; i += 2u) {
+        s += static_cast<uint16_t>((tcp[i] << 8) | tcp[i + 1u]);
+    }
+    if ((seg_len & 1u) != 0u) s += static_cast<uint16_t>(tcp[seg_len - 1u] << 8);
+    while ((s >> 16) != 0u) s = (s & 0xFFFFu) + (s >> 16);
+    r.checksum_ok = (csum(ip, ihl) == 0u) && (static_cast<uint16_t>(~s) == 0u);
+    return r;
+}
 }
 
 int total = 0, failed = 0;
@@ -174,6 +255,79 @@ int main() {
               got == 2u && u[0] == 'O' && u[1] == 'K');
         s->close();
     }
+    net::Socket* t = nullptr;
+    check("tcp2 create", f.create(net::Protocol::Tcp, t) == Status::Ok && t != nullptr);
+    peer.synack_done = false;
+    check("tcp2 connect", t != nullptr && t->connect(remote, 50u) == Status::Ok);
+    peer.host_seq = 0x5001u;
+    check("tcp window 8192", peer.syn_window == 8192u);
+    TcpFrame tf = last_tcp(hal);
+    check("tcp handshake ack", tf.ok && tf.checksum_ok && tf.flags == 0x10u && tf.window == 8192u);
+
+    uint8_t payload[8192];
+    for (Size i = 0u; i < sizeof(payload); ++i) payload[i] = static_cast<uint8_t>(i * 37u + 11u);
+    const Size chunks[6] = {1460u, 1460u, 1460u, 1460u, 1460u, 892u};
+    Size off = 0u;
+    bool burst_ok = true;
+    for (Size k = 0u; k < 6u; ++k) {
+        peer.send_tcp(0x18u, peer.host_seq, payload + off, chunks[k]);
+        off += chunks[k];
+        peer.host_seq += static_cast<uint32_t>(chunks[k]);
+        tf = last_tcp(hal);
+        if (!(tf.ok && tf.checksum_ok && tf.flags == 0x10u && tf.ack == peer.host_seq &&
+              tf.window == static_cast<uint16_t>(8192u - off))) burst_ok = false;
+    }
+    check("tcp window tracks buffer", burst_ok);
+
+    uint8_t extra[100];
+    for (Size i = 0u; i < sizeof(extra); ++i) extra[i] = static_cast<uint8_t>(0xA0u + i);
+    peer.send_tcp(0x18u, peer.host_seq, extra, sizeof(extra));
+    tf = last_tcp(hal);
+    check("tcp overflow not acked", tf.ok && tf.checksum_ok && tf.ack == peer.host_seq && tf.window == 0u);
+
+    uint8_t rbuf[8192];
+    Size rgot = 0u;
+    Status rst = t != nullptr ? t->recv(rbuf, sizeof(rbuf), rgot, 50u) : Status::Unavailable;
+    bool data_ok = (rst == Status::Ok && rgot == sizeof(payload));
+    if (data_ok) for (Size i = 0u; i < sizeof(payload); ++i) if (rbuf[i] != payload[i]) { data_ok = false; break; }
+    check("tcp received full window", data_ok);
+    tf = last_tcp(hal);
+    check("tcp window reopened", tf.ok && tf.checksum_ok && tf.flags == 0x10u && tf.ack == peer.host_seq && tf.window == 8192u);
+
+    peer.send_tcp(0x18u, peer.host_seq, extra, sizeof(extra));
+    peer.host_seq += sizeof(extra);
+    tf = last_tcp(hal);
+    check("tcp accepts retransmit", tf.ok && tf.checksum_ok && tf.ack == peer.host_seq && tf.window == 8092u);
+    rgot = 0u;
+    rst = t != nullptr ? t->recv(rbuf, sizeof(extra), rgot, 50u) : Status::Unavailable;
+    check("tcp delivers retransmit", rst == Status::Ok && rgot == sizeof(extra) &&
+          rbuf[0] == extra[0] && rbuf[99] == extra[99]);
+
+    uint32_t seq_before = peer.host_seq;
+    peer.send_tcp(0x18u, seq_before - static_cast<uint32_t>(sizeof(extra)), extra, sizeof(extra));
+    tf = last_tcp(hal);
+    check("tcp drops duplicate", tf.ok && tf.checksum_ok && tf.ack == seq_before && tf.window == 8192u);
+    peer.send_tcp(0x18u, seq_before, reinterpret_cast<const uint8_t*>("XYZ"), 3u);
+    peer.host_seq += 3u;
+    tf = last_tcp(hal);
+    check("tcp accepts after duplicate", tf.ok && tf.checksum_ok && tf.ack == peer.host_seq && tf.window == 8189u);
+    rgot = 0u;
+    rst = t != nullptr ? t->recv(rbuf, 3u, rgot, 50u) : Status::Unavailable;
+    check("tcp skips duplicate bytes", rst == Status::Ok && rgot == 3u &&
+          rbuf[0] == 'X' && rbuf[1] == 'Y' && rbuf[2] == 'Z');
+
+    peer.send_tcp(0x18u, peer.host_seq + 7u, reinterpret_cast<const uint8_t*>("GAP"), 3u);
+    tf = last_tcp(hal);
+    check("tcp drops out-of-order", tf.ok && tf.checksum_ok && tf.ack == peer.host_seq && tf.window == 8192u);
+    peer.send_tcp(0x18u, peer.host_seq, reinterpret_cast<const uint8_t*>("OK!"), 3u);
+    peer.host_seq += 3u;
+    tf = last_tcp(hal);
+    check("tcp accepts after gap", tf.ok && tf.checksum_ok && tf.ack == peer.host_seq && tf.window == 8189u);
+    rgot = 0u;
+    rst = t != nullptr ? t->recv(rbuf, 3u, rgot, 50u) : Status::Unavailable;
+    check("tcp delivers after gap", rst == Status::Ok && rgot == 3u &&
+          rbuf[0] == 'O' && rbuf[1] == 'K' && rbuf[2] == '!');
+    if (t != nullptr) t->close();
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return failed == 0 ? 0 : 1;
