@@ -473,9 +473,16 @@ uint32_t deep_sleep(uint32_t max_ms) noexcept {
     // иначе ISR между остановкой тика и выходом из STOP может вызвать PendSV
     // и переключить задачу посреди незавершённого сна.
     const Lock lock;
+    // Сначала снимаем старые флаги: ALRF мог остаться с прошлого будильника
+    // (резервная область переживает сброс ядра), а EXTI17 — от прошлого
+    // события. Включаем источник только после очистки, иначе прерывание
+    // сработает сразу и WFI не остановит ядро.
+    RTC->CRH &= ~RTC_CRH_ALRIE;
+    RTC->CRL &= ~RTC_CRL_ALRF;
+    EXTI->IMR &= ~(1u << kExtiRtcAlarmLine);
+    EXTI->PR   = (1u << kExtiRtcAlarmLine);
     RTC->CRH |= RTC_CRH_ALRIE;
     EXTI->IMR |= (1u << kExtiRtcAlarmLine);
-    EXTI->PR   = (1u << kExtiRtcAlarmLine);     // старый флаг не должен будить сразу
     nvic_enable(static_cast<uint32_t>(RTCAlarm_IRQn));
 
     // ── 3. Тик ОС на время сна останавливаем ──

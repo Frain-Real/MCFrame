@@ -231,6 +231,27 @@ void test_model_catches_missing_wake_source() {
     check("ядро не вышло из STOP", true);
 }
 
+void test_deep_sleep_clears_stale_pending() {
+    (void)std::puts("снятие старых флагов будильника до WFI:");
+    resetHardware();
+
+    stm32::power::Config cfg{};
+    cfg.deep_sleep_enabled = true;
+    cfg.rtc_clock          = stm32::power::RtcClock::Lsi;
+    check("init для теста старых флагов == Ok", stm32::power::init(cfg) == Status::Ok);
+
+    // Будильник и EXTI17 уже «запомнили» прошлое событие до входа в сон.
+    g_rtc.raiseAlarmFlag();
+    g_exti.raise(kExtiRtcLine);
+
+    const uint32_t slept = stm32::power::deep_sleep(2000u);
+    check("ALRF снят до WFI", !g_core.alarm_flag_at_deep_wfi);
+    check("EXTI17 pending снят до WFI", !g_core.exti_pending_at_deep_wfi);
+    check("сон состоялся, а не оборвался старым флагом", slept >= 2000u);
+    check("старый ALRF не остался после сна", !g_rtc.alarm_fired());
+    check("старый EXTI17 не остался после сна", !g_exti.pending(kExtiRtcLine));
+}
+
 }
 
 int main() {
@@ -239,6 +260,7 @@ int main() {
     // LowPower — выбор на всю загрузку, поэтому проверяется последней.
     test_rtc_init();
     test_deep_sleep_sequence();
+    test_deep_sleep_clears_stale_pending();
     test_refuses_without_wake_source();
     test_model_catches_missing_wake_source();
     test_profiles();

@@ -68,6 +68,8 @@ void fakeWfi() noexcept {
     g_core.systick_running_at_deep_wfi = g_systick.running();
     g_core.alarm_irq_enabled_at_wfi =
         g_nvic.enabled(static_cast<uint32_t>(RTCAlarm_IRQn));
+    g_core.alarm_flag_at_deep_wfi = g_rtc.alarm_fired();
+    g_core.exti_pending_at_deep_wfi = g_exti.pending(17u);
     g_core.critical_depth_at_deep_wfi = embed::mock_platform::critical_depth();
 
     // STOP: выход только по вооружённому источнику (RTC -> EXTI17); без него ядро «остаётся» в STOP.

@@ -221,6 +221,8 @@ public:
     uint32_t divider() const noexcept { return divider_; }
     bool     alarm_programmed() const noexcept { return alarm_programmed_; }
     bool     alarm_fired() const noexcept { return alarm_fired_; }
+    /// Имитировать задержавшийся ALRF (например, после сброса ядра в STOP).
+    void     raiseAlarmFlag() noexcept { alarm_fired_ = true; }
     bool     config_mode() const noexcept { return config_mode_; }
     uint32_t prescaler() const noexcept { return prescaler_; }
     bool     prescaler_set() const noexcept { return prescaler_set_; }
@@ -393,6 +395,9 @@ struct CoreModel {
     bool     systick_running_at_deep_wfi = false;
     /// Разрешено ли прерывание будильника RTC в NVIC в момент остановки.
     bool     alarm_irq_enabled_at_wfi = false;
+    /// Старые флаги ALRF/EXTI17 в момент входа в STOP (должны быть уже сняты).
+    bool     alarm_flag_at_deep_wfi = false;
+    bool     exti_pending_at_deep_wfi = false;
     /// Глубина критической секции в момент остановки (прерывание не должно исполниться).
     uint32_t critical_depth_at_deep_wfi = 0u;
 
@@ -401,6 +406,8 @@ struct CoreModel {
         stuck_in_stop = false;
         systick_running_at_deep_wfi = false;
         alarm_irq_enabled_at_wfi = false;
+        alarm_flag_at_deep_wfi = false;
+        exti_pending_at_deep_wfi = false;
         critical_depth_at_deep_wfi = 0u;
     }
 };
