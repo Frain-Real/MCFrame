@@ -106,6 +106,7 @@ public:
         dd_ = dd;
         configured_ = false;
         address_ = 0u;
+        for (Size i = 0u; i < kMaxInterfaces; ++i) alt_setting_[i] = 0u;
         return cls_->init(this);
     }
 
@@ -159,13 +160,13 @@ public:
                 case 0x08: return get_configuration();
                 case 0x09:                                    // SET_CONFIGURATION
                     configured_ = (s.value != 0u);
+                    for (Size i = 0u; i < kMaxInterfaces; ++i) alt_setting_[i] = 0u;
                     if (configured_) cls_->configured();
                     return status_ok();
                 case 0x0A:                                    // GET_INTERFACE
                     return get_interface(s);
-                case 0x0B:
-                    cls_->set_interface(s.value);
-                    return status_ok();
+                case 0x0B:                                    // SET_INTERFACE
+                    return set_interface(s);
                 default: break;
             }
         }
@@ -209,9 +210,18 @@ private:
     }
 
     Status get_interface(const Setup& s) noexcept {
-        (void)s;
-        static const uint8_t alt = 0u;
+        uint8_t alt = 0u;
+        if (s.index < kMaxInterfaces) alt = alt_setting_[s.index];
         return ep0_reply(&alt, 1u);
+    }
+
+    Status set_interface(const Setup& s) noexcept {
+        // wIndex — номер интерфейса, wValue — alternate setting.
+        if (s.index < kMaxInterfaces) {
+            alt_setting_[s.index] = static_cast<uint8_t>(s.value & 0xFFu);
+        }
+        cls_->set_interface(s.index);
+        return status_ok();
     }
 
     Status get_descriptor(const Setup& s) noexcept {
@@ -258,6 +268,8 @@ private:
     bool    configured_ = false;
     bool    suspended_ = false;
     uint8_t address_ = 0u;
+    static constexpr Size kMaxInterfaces = 16u;
+    uint8_t alt_setting_[kMaxInterfaces]{};
     uint16_t ctrl_wlength_ = 0u;
     uint8_t last_[256]{};
     Size    last_len_ = 0u;

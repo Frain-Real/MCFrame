@@ -109,6 +109,34 @@ public:
     }
 };
 
+class InterfaceProbe final : public usb::Class {
+public:
+    const uint8_t* config_descriptor(Size& len) const noexcept override {
+        len = sizeof(desc_);
+        return desc_;
+    }
+    Status control(const usb::Setup&, const uint8_t*, Size,
+                   const uint8_t*& in, Size& in_len) noexcept override {
+        in = nullptr;
+        in_len = 0u;
+        return Status::NotSupported;
+    }
+    void set_interface(uint16_t iface) noexcept override {
+        last_iface = iface;
+        ++set_calls;
+    }
+
+    uint16_t last_iface = 0xFFFFu;
+    uint32_t set_calls = 0u;
+
+private:
+    static constexpr uint8_t desc_[27] = {
+        9u, 2u, 27u, 0u, 2u, 1u, 0u, 0x80u, 50u,
+        9u, 4u, 0u, 0u, 0u, 0xFFu, 0u, 0u, 0u,
+        9u, 4u, 1u, 0u, 0u, 0xFFu, 0u, 0u, 0u
+    };
+};
+
 void test_core_cdc() {
     std::puts("USB core + CDC-ACM:");
     MockHal hal;
@@ -183,6 +211,33 @@ void test_dfu() {
           dev.setup(mk(0xA1, 2, 0, 0, 4)) == Status::Ok && hal.ep0_len == 4u &&
           std::memcmp(hal.ep0, image, 4) == 0);
     check("ABORT", dev.setup(mk(0x21, 6)) == Status::Ok);
+}
+
+void test_interface_requests() {
+    std::puts("USB interface requests:");
+    MockHal hal;
+    InterfaceProbe probe;
+    usb::Device dev;
+    check("interface init", dev.init(hal, probe) == Status::Ok);
+    check("GET_INTERFACE default",
+          dev.setup(mk(0x81, 0x0A, 0, 0, 1)) == Status::Ok &&
+          hal.ep0_len == 1u && hal.ep0[0] == 0u);
+    check("SET_INTERFACE passes interface number",
+          dev.setup(mk(0x01, 0x0B, 1, 0, 0)) == Status::Ok &&
+          probe.set_calls == 1u && probe.last_iface == 0u);
+    check("GET_INTERFACE returns selected alternate setting",
+          dev.setup(mk(0x81, 0x0A, 0, 0, 1)) == Status::Ok &&
+          hal.ep0_len == 1u && hal.ep0[0] == 1u);
+    check("SET_INTERFACE wIndex selects interface",
+          dev.setup(mk(0x01, 0x0B, 2, 1, 0)) == Status::Ok &&
+          probe.set_calls == 2u && probe.last_iface == 1u);
+    check("GET_INTERFACE per-interface setting",
+          dev.setup(mk(0x81, 0x0A, 0, 1, 1)) == Status::Ok &&
+          hal.ep0_len == 1u && hal.ep0[0] == 2u);
+    check("SET_CONFIGURATION resets alternate settings",
+          dev.setup(mk(0x00, 9, 1)) == Status::Ok &&
+          dev.setup(mk(0x81, 0x0A, 0, 0, 1)) == Status::Ok &&
+          hal.ep0[0] == 0u);
 }
 
 
@@ -371,6 +426,7 @@ void test_msc() {
 int main() {
     std::puts("=== USB device ===");
     test_core_cdc();
+    test_interface_requests();
     test_dfu();
     test_msc();
     test_composite();
