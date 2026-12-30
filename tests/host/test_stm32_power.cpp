@@ -23,6 +23,7 @@
 // вне режима конфигурации игнорирует — как железо.
 // ---------------------------------------------------------------------------
 #include "stm32_regs_fake.hpp"
+#include "platform_critical_mock.hpp"
 
 #include "power_stm32.hpp"
 #include "os/common.hpp"
@@ -197,6 +198,8 @@ void test_deep_sleep_sequence() {
     // первое же его прерывание вывело бы ядро из STOP через миллисекунды.
     check("SysTick был остановлен до входа в STOP",
           !g_core.systick_running_at_deep_wfi);
+    check("вход в STOP защищён от прерываний",
+          g_core.critical_depth_at_deep_wfi > 0u);
     check("SysTick снова работает после выхода", g_systick.running());
     check_eq<unsigned long long>("период тика сохранён",
           g_systick.regs.LOAD, 72000ull - 1ull);
@@ -211,6 +214,8 @@ void test_deep_sleep_sequence() {
     check_eq<unsigned long long>("ошибок нет",
           static_cast<unsigned long long>(stm32::power::last_error()),
           static_cast<unsigned long long>(Status::Ok));
+    check("критическая секция освобождена после сна",
+          embed::mock_platform::critical_depth() == 0u);
 }
 
 // ──────────────── Источник пробуждения не вооружён: не спим ────────────────
@@ -233,6 +238,8 @@ void test_refuses_without_wake_source() {
     check_eq<unsigned long long>("ядро не останавливали",
           g_core.wfi_calls, wfi_before);
     check("ядро не застряло в STOP", !g_core.stuck_in_stop);
+    check("критическая секция не осталась захваченной",
+          embed::mock_platform::critical_depth() == 0u);
 }
 
 // ─────── Модель «вредная»: будильник не запрограммирован → ловушка ────────

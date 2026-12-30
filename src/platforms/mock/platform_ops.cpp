@@ -11,6 +11,7 @@
 #include "flash_mock.hpp"                 // модели Flash/внешней памяти + FlashOps
 #include "platform_power_mock.hpp"
 #include "platform_core_mock.hpp"
+#include "platform_critical_mock.hpp"
 
 #include <cstdint>
 #include <cstddef>
@@ -67,6 +68,8 @@ static bool record_ipi(uint32_t core) noexcept {
     return true;
 }
 #endif
+
+uint32_t critical_depth() noexcept { return g_crit_nest; }
 
 } // namespace embed::mock_platform
 
