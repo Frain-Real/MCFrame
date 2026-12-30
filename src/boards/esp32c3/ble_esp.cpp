@@ -5,10 +5,12 @@
 #include "host/ble_hs.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
+#include "host/ble_sm.h"
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "os/os_mbuf.h"
+#include "esp_random.h"
 #include <cstring>
 #include <cstdint>
 
@@ -71,8 +73,13 @@ Status BleEsp::init(const BleConfig& cfg) noexcept {
     if (task_ == nullptr) return Status::NoMemory;
 
     if (nimble_port_init() != ESP_OK) return Status::HardwareError;
+    security_ = cfg.security;
+    auto_advertise_ = cfg.auto_advertise;
+    passkey_ = cfg.passkey;
+    prov_enabled_ = false;
     ble_hs_cfg.sync_cb = &BleEsp::on_sync;
-    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
+    ble_hs_cfg.sm_io_cap = (cfg.security == hal::BleSecurity::Mitm)
+        ? BLE_SM_IO_CAP_DISP_ONLY : BLE_SM_IO_CAP_NO_IO;
     ble_hs_cfg.sm_sc = (cfg.security != hal::BleSecurity::None) ? 1 : 0;
     ble_hs_cfg.sm_mitm = (cfg.security == hal::BleSecurity::Mitm) ? 1 : 0;
     ble_hs_cfg.sm_bonding = cfg.bonding ? 1 : 0;
@@ -81,19 +88,26 @@ Status BleEsp::init(const BleConfig& cfg) noexcept {
     ble_svc_gap_init();
     ble_svc_gatt_init();
 
+    const ble_gatt_chr_flags write_flags = (cfg.security == hal::BleSecurity::Mitm)
+        ? (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN)
+        : (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC);
+    const ble_gatt_chr_flags status_flags = (cfg.security == hal::BleSecurity::Mitm)
+        ? (BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
+           BLE_GATT_CHR_F_READ_AUTHEN | BLE_GATT_CHR_F_NOTIFY)
+        : (BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY);
     static struct ble_gatt_chr_def chars[5]{};
     chars[0].uuid = &kSsidUuid.u;   chars[0].access_cb = &BleEsp::gatt_access;
-    chars[0].arg = reinterpret_cast<void*>(1); chars[0].flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC;
+    chars[0].arg = reinterpret_cast<void*>(1); chars[0].flags = write_flags;
     chars[0].val_handle = &h_ssid;
     chars[1].uuid = &kPassUuid.u;   chars[1].access_cb = &BleEsp::gatt_access;
-    chars[1].arg = reinterpret_cast<void*>(2); chars[1].flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC;
+    chars[1].arg = reinterpret_cast<void*>(2); chars[1].flags = write_flags;
     chars[1].val_handle = &h_pass;
     chars[2].uuid = &kCmdUuid.u;    chars[2].access_cb = &BleEsp::gatt_access;
-    chars[2].arg = reinterpret_cast<void*>(3); chars[2].flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC;
+    chars[2].arg = reinterpret_cast<void*>(3); chars[2].flags = write_flags;
     chars[2].val_handle = &h_cmd;
     chars[3].uuid = &kStatusUuid.u; chars[3].access_cb = &BleEsp::gatt_access;
     chars[3].arg = reinterpret_cast<void*>(4);
-    chars[3].flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY;
+    chars[3].flags = status_flags;
     chars[3].val_handle = &h_status;
     static struct ble_gatt_svc_def svcs[2]{};
     svcs[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
@@ -115,7 +129,7 @@ void BleEsp::host_task(void*) {
 void BleEsp::on_sync() {
     if (g_ble == nullptr) return;
     (void)ble_svc_gap_device_name_set(g_ble->name_);
-    if (g_ble->role_ == BleRole::Peripheral) {
+    if (g_ble->auto_advertise_ && g_ble->role_ == BleRole::Peripheral) {
         (void)g_ble->advertise(BleAdvData{});
     }
 }
@@ -162,6 +176,28 @@ Status BleEsp::stop_advertise() noexcept {
     (void)ble_gap_adv_stop();
     advertising_ = false;
     return Status::Ok;
+}
+
+Status BleEsp::set_provisioning(bool enabled) noexcept {
+    if (!inited_) return Status::Unavailable;
+    if (!enabled) {
+        prov_enabled_ = false;
+        (void)stop_advertise();
+        if (std::strcmp(prov_status_, "open") == 0) {
+            copy_str(prov_status_, sizeof(prov_status_), "closed");
+        }
+        return Status::Ok;
+    }
+    prov_enabled_ = true;
+    copy_str(prov_status_, sizeof(prov_status_), "open");
+    if (role_ == BleRole::Peripheral || role_ == BleRole::Broadcaster) {
+        return advertise(BleAdvData{});
+    }
+    return Status::Ok;
+}
+
+bool BleEsp::provisioning_enabled() const noexcept {
+    return prov_enabled_ != false;
 }
 
 Status BleEsp::add_service(const BleUuid&) noexcept { return inited_ ? Status::Ok : Status::Unavailable; }
@@ -334,6 +370,10 @@ int BleEsp::gatt_access(uint16_t conn, uint16_t, ::ble_gatt_access_ctxt* ctxt,
     const int id = static_cast<int>(reinterpret_cast<intptr_t>(arg));
     if (self == nullptr || ctxt == nullptr) return BLE_ATT_ERR_UNLIKELY;
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        if (id >= 1 && id <= 3 && !self->prov_enabled_) {
+            self->set_provisioning_status("err: closed");
+            return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
+        }
         const uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
         if (len > 64u) {
             self->set_provisioning_status("err: too long");
@@ -389,6 +429,23 @@ int BleEsp::gap_event(::ble_gap_event* event, void* arg) {
                        event->enc_change.conn_handle,
                        event->enc_change.status};
             self->post(e);
+            break;
+        }
+        case BLE_GAP_EVENT_PASSKEY_ACTION: {
+            // Mitm: C3 выводит passkey, ввод — на стороне клиента.
+            if (event->passkey.params.action == BLE_SM_IOACT_DISP) {
+                uint32_t key = self->passkey_;
+                if (key == 0u || key > 999999u) {
+                    key = 100000u + (esp_random() % 900000u);
+                }
+                struct ble_sm_io io{};
+                io.action = BLE_SM_IOACT_DISP;
+                io.passkey = key;
+                self->post(BleEvent{BleEvent::Kind::Passkey,
+                                   event->passkey.conn_handle,
+                                   static_cast<int32_t>(key)});
+                (void)ble_sm_inject_io(event->passkey.conn_handle, &io);
+            }
             break;
         }
         case BLE_GAP_EVENT_NOTIFY_RX: {

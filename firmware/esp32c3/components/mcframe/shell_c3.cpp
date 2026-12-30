@@ -3,6 +3,7 @@
 #include "board.hpp"
 #include "shell_c3.hpp"
 #include "wifi_credentials_c3.hpp"
+#include "boards/esp32c3/provisioning.hpp"
 #include "esp_system.h"
 #include "esp_pm.h"
 #include "esp_task_wdt.h"
@@ -77,6 +78,14 @@ struct ScanShared {
 
 ScanShared g_scan;
 bool g_drop_lf = false;
+
+constexpr uint32_t kProvisionDefaultSeconds = 120u;
+constexpr uint32_t kProvisionMaxSeconds = 600u;
+embed::esp32c3::ProvisionWindow g_provision;
+
+uint32_t now_ms() noexcept {
+    return static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
 
 void print_scan_result(Console& c, const ScanResult* results, Size count, Status status) noexcept {
     if (status != Status::Ok) {
@@ -326,7 +335,9 @@ void cmd_ble(Console& c, const char* args) noexcept {
     if (args == nullptr || *args == '\0') {
         c.write("ble: caps=");
         c.write_hex(board::ble().caps());
-        c.write("\nusage: ble scan | ble adv | ble stop\n");
+        c.write("\nble: provisioning=");
+        c.write(board::ble().provisioning_enabled() ? "open\n" : "closed\n");
+        c.write("usage: ble scan | ble adv | ble stop | ble prov [seconds]\n");
         return;
     }
     if (starts_with(args, "scan")) {
@@ -338,10 +349,43 @@ void cmd_ble(Console& c, const char* args) noexcept {
         c.write("ble: advertising\n");
     } else if (starts_with(args, "stop")) {
         (void)board::ble().scan_stop();
+        if (g_provision.close()) (void)board::ble().set_provisioning(false);
         (void)board::ble().stop_advertise();
         c.write("ble: stopped\n");
+    } else if (starts_with(args, "prov") &&
+               (args[4] == '\0' || args[4] == ' ')) {
+        uint32_t seconds = 0u;
+        const char* p = args + 4;
+        while (*p == ' ') ++p;
+        if (*p != '\0') {
+            bool valid = true;
+            while (*p != '\0') {
+                if (*p < '0' || *p > '9' || seconds > 100000u) {
+                    valid = false;
+                    break;
+                }
+                seconds = seconds * 10u + static_cast<uint32_t>(*p - '0');
+                ++p;
+            }
+            if (!valid || seconds == 0u) {
+                c.write("ble: usage: ble prov [1..600]\n");
+                return;
+            }
+            if (seconds > kProvisionMaxSeconds) {
+                c.write("ble: provisioning window max 600 seconds\n");
+                return;
+            }
+        }
+        const uint32_t window = seconds == 0u ? kProvisionDefaultSeconds : seconds;
+        if (!provisioning_open(window)) {
+            c.write("ble: provisioning unavailable\n");
+            return;
+        }
+        c.write("ble: provisioning open for ");
+        c.write_u32(window);
+        c.write(" s\n");
     } else {
-        c.write("usage: ble scan | ble adv | ble stop\n");
+        c.write("usage: ble scan | ble adv | ble stop | ble prov [seconds]\n");
     }
 }
 
@@ -404,7 +448,7 @@ const Command kBuiltins[] = {
     {"help",   "list commands", &cmd_help},
     {"reboot", "restart ESP32-C3", &cmd_reboot},
     {"wifi",   "wifi | wifi <ssid> | wifi scan (prompts)", &cmd_wifi},
-    {"ble",    "ble scan|adv|stop", &cmd_ble},
+    {"ble",    "ble scan|adv|stop|prov [sec]", &cmd_ble},
     {"ota",    "ota <https-url>", &cmd_ota},
     {"heap",   "free heap", &cmd_heap},
     {"tasks",  "task list", &cmd_tasks},
@@ -418,6 +462,34 @@ bool drop_lf_after_cr(char c) noexcept {
     if (!g_drop_lf) return false;
     g_drop_lf = false;
     return c == '\n';
+}
+
+bool provisioning_open(uint32_t seconds) noexcept {
+    if (seconds == 0u) seconds = kProvisionDefaultSeconds;
+    if (seconds > kProvisionMaxSeconds) return false;
+    const Status st = board::ble().set_provisioning(true);
+    if (st != Status::Ok) return false;
+    if (g_provision.open(now_ms(), seconds * 1000u) != Status::Ok) {
+        (void)board::ble().set_provisioning(false);
+        return false;
+    }
+    return true;
+}
+
+bool provisioning_expire(uint32_t ts_ms) noexcept {
+    if (!g_provision.expire(ts_ms)) return false;
+    (void)board::ble().set_provisioning(false);
+    return true;
+}
+
+void provisioning_applied() noexcept {
+    if (g_provision.on_applied()) {
+        (void)board::ble().set_provisioning(false);
+    }
+}
+
+bool provisioning_window_open() noexcept {
+    return g_provision.is_open();
 }
 
 void wifi_scan_poll(Console& c) noexcept {

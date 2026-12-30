@@ -39,6 +39,8 @@ public:
     Status set_role(BleRole role) noexcept override;
     Status advertise(const BleAdvData& adv) noexcept override;
     Status stop_advertise() noexcept override;
+    Status set_provisioning(bool enabled) noexcept override;
+    bool provisioning_enabled() const noexcept override;
     Status add_service(const BleUuid& uuid) noexcept override;
     Status add_gatt_service(const BleGattService& svc) noexcept override;
     Status notify(uint16_t conn_handle, uint16_t attr_handle,
@@ -95,6 +97,10 @@ private:
     void* scan_ctx_ = nullptr;
     uint16_t conn_ = 0u;
     bool advertising_ = false;
+    volatile bool prov_enabled_ = false;
+    bool auto_advertise_ = true;
+    uint32_t passkey_ = 0u;
+    hal::BleSecurity security_ = hal::BleSecurity::JustWorks;
     BleGattServiceCallback svc_cb_ = nullptr;
     void* svc_ctx_ = nullptr;
     BleGattCharCallback chr_cb_ = nullptr;

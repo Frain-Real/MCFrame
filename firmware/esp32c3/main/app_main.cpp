@@ -13,6 +13,11 @@
 #include "nvs_flash.h"
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include <cstdio>
 #include <cstring>
 
 extern "C" bool mcframe_c3_watchdog_add(void* task_handle);
@@ -26,6 +31,21 @@ embed::shell::Console g_shell;
 embed::kernel::task   g_shell_task;
 StackType_t           g_shell_stack[4096];
 
+constexpr uint8_t kBleQueueDepth = 8u;
+
+struct BleWriteRequest {
+    uint16_t attr = 0u;
+    uint8_t  len = 0u;
+    char     data[65]{};
+};
+
+QueueHandle_t g_ble_queue = nullptr;
+StaticQueue_t g_ble_queue_storage{};
+BleWriteRequest g_ble_queue_buf[kBleQueueDepth]{};
+TaskHandle_t g_ble_task = nullptr;
+StaticTask_t g_ble_task_storage{};
+StackType_t g_ble_task_stack[6144]{};
+
 void shell_write(void* /*ctx*/, const char* text) noexcept {
     if (text == nullptr) return;
     embed::Size len = 0u;
@@ -34,9 +54,64 @@ void shell_write(void* /*ctx*/, const char* text) noexcept {
     (void)board::console().write(text, len, written, 100u);
 }
 
+void console_write_line(const char* text) noexcept {
+    if (text == nullptr) return;
+    embed::Size len = 0u;
+    while (text[len] != '\0') ++len;
+    embed::Size written = 0u;
+    (void)board::console().write(text, len, written, 100u);
+}
+
+void ble_event(void* /*ctx*/, const embed::hal::BleEvent& e) noexcept {
+    switch (e.kind) {
+        case embed::hal::BleEvent::Kind::Passkey: {
+            char buf[48]{};
+            (void)std::snprintf(buf, sizeof(buf), "ble: passkey %06ld\n",
+                                static_cast<long>(e.code));
+            console_write_line(buf);
+            ESP_LOGI(kTag, "BLE passkey %06ld", static_cast<long>(e.code));
+            break;
+        }
+        case embed::hal::BleEvent::Kind::Connected:
+            ESP_LOGI(kTag, "BLE connected handle=%u",
+                     static_cast<unsigned>(e.conn_handle));
+            break;
+        case embed::hal::BleEvent::Kind::Disconnected:
+            ESP_LOGI(kTag, "BLE disconnected handle=%u",
+                     static_cast<unsigned>(e.conn_handle));
+            break;
+        case embed::hal::BleEvent::Kind::Secured:
+            if (e.code != 0) {
+                ESP_LOGW(kTag, "BLE security failed: %ld", static_cast<long>(e.code));
+            }
+            break;
+        default: break;
+    }
+}
+
 void ble_write(void* /*ctx*/, uint16_t attr, const void* data, embed::Size len) noexcept {
+    if (g_ble_queue == nullptr) return;
+    BleWriteRequest req{};
+    req.attr = attr;
+    if (data != nullptr && len > 0u) {
+        const embed::Size n = len > sizeof(req.data) - 1u ? sizeof(req.data) - 1u : len;
+        std::memcpy(req.data, data, n);
+        req.len = static_cast<uint8_t>(n);
+    }
+    if (attr != 3u && req.len == 0u) return;
+    if (xQueueSend(g_ble_queue, &req, 0u) != pdTRUE) {
+        ESP_LOGE(kTag, "BLE provisioning queue full (attr %u)", static_cast<unsigned>(attr));
+        embed::esp32c3::ble_provisioning_status("err: busy");
+    }
+}
+
+void apply_ble_write(const BleWriteRequest& req) noexcept {
+    if (!board::ble().provisioning_enabled()) {
+        embed::esp32c3::ble_provisioning_status("err: closed");
+        return;
+    }
     auto& creds = embed::c3::current_credentials();
-    if (attr == 3u) {
+    if (req.attr == 3u) {
         const embed::Size ssid_len = std::strlen(creds.ssid);
         const embed::Size pass_len = std::strlen(creds.password);
         const embed::c3::CredError err =
@@ -70,11 +145,12 @@ void ble_write(void* /*ctx*/, uint16_t attr, const void* data, embed::Size len) 
         }
         embed::esp32c3::ble_provisioning_status("applied");
         ESP_LOGI(kTag, "provisioning applied via BLE");
+        embed::shell::provisioning_applied();
         return;
     }
-    if (data == nullptr || len == 0u) return;
-    const char* s = static_cast<const char*>(data);
-    if (attr == 1u) {
+    const char* s = req.data;
+    const embed::Size len = req.len;
+    if (req.attr == 1u) {
         if (embed::c3::check_ssid(s, len) != embed::c3::CredError::Ok) {
             ESP_LOGE(kTag, "BLE provisioning: invalid SSID");
             embed::esp32c3::ble_provisioning_status("err: ssid");
@@ -84,7 +160,7 @@ void ble_write(void* /*ctx*/, uint16_t attr, const void* data, embed::Size len) 
         creds.ssid[len] = '\0';
         for (embed::Size i = len + 1u; i < sizeof(creds.ssid); ++i) creds.ssid[i] = '\0';
         embed::esp32c3::ble_provisioning_status("ssid ok");
-    } else if (attr == 2u) {
+    } else if (req.attr == 2u) {
         if (embed::c3::check_password(s, len) != embed::c3::CredError::Ok) {
             ESP_LOGE(kTag, "BLE provisioning: invalid password");
             embed::esp32c3::ble_provisioning_status("err: password");
@@ -94,6 +170,15 @@ void ble_write(void* /*ctx*/, uint16_t attr, const void* data, embed::Size len) 
         creds.password[len] = '\0';
         for (embed::Size i = len + 1u; i < sizeof(creds.password); ++i) creds.password[i] = '\0';
         embed::esp32c3::ble_provisioning_status("pass ok");
+    }
+}
+
+void ble_worker(void* /*ctx*/) noexcept {
+    BleWriteRequest req{};
+    for (;;) {
+        if (xQueueReceive(g_ble_queue, &req, portMAX_DELAY) == pdTRUE) {
+            apply_ble_write(req);
+        }
     }
 }
 
@@ -110,6 +195,10 @@ void shell_task(void* /*ctx*/) noexcept {
             if (!embed::shell::drop_lf_after_cr(c)) g_shell.feed(c);
         }
         embed::shell::wifi_scan_poll(g_shell);
+        if (embed::shell::provisioning_expire(
+                static_cast<uint32_t>(esp_timer_get_time() / 1000))) {
+            ESP_LOGW(kTag, "BLE provisioning window expired");
+        }
         (void)esp_task_wdt_reset();
     }
 }
@@ -190,9 +279,23 @@ extern "C" void app_main(void) {
 
     embed::hal::BleConfig bcfg{};
     bcfg.name = "MCFrame-C3";
+    bcfg.auto_advertise = false;
     (void)board::ble().init(bcfg);
     (void)board::ble().on_write(&ble_write, nullptr);
-    (void)board::ble().set_role(embed::hal::BleRole::Peripheral);
+    (void)board::ble().subscribe(&ble_event, nullptr);
+    g_ble_queue = xQueueCreateStatic(
+        kBleQueueDepth, sizeof(BleWriteRequest),
+        reinterpret_cast<uint8_t*>(g_ble_queue_buf), &g_ble_queue_storage);
+    if (g_ble_queue == nullptr) {
+        ESP_LOGE(kTag, "BLE provisioning queue init failed");
+    }
+    g_ble_task = xTaskCreateStatic(
+        &ble_worker, "ble-wr",
+        sizeof(g_ble_task_stack) / sizeof(g_ble_task_stack[0]),
+        nullptr, 4u, g_ble_task_stack, &g_ble_task_storage);
+    if (g_ble_task == nullptr) {
+        ESP_LOGE(kTag, "BLE provisioning worker init failed");
+    }
 
     g_shell.init(&shell_write, nullptr);
     board_shell::add_board_commands(g_shell);
