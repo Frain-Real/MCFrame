@@ -43,6 +43,8 @@ public:
     }
     Status ep_write(uint8_t e, const void* d, Size n) noexcept override {
         if (writes >= fail_after) return Status::Aborted;
+        prev_ep = ep; prev_len = ep_len;
+        if (ep_len != 0u && ep_len <= sizeof(prev)) std::memcpy(prev, out, ep_len);
         ep = e; ep_len = n;
         if (n != 0u && n <= sizeof(out)) std::memcpy(out, d, n);
         ++writes;
@@ -62,6 +64,9 @@ public:
     Size ep0_len = 0u;
     uint8_t out[1024]{};
     Size ep_len = 0u;
+    uint8_t prev[1024]{};
+    Size prev_len = 0u;
+    uint8_t prev_ep = 0u;
     uint8_t ep = 0u;
     uint32_t writes = 0u;
     uint32_t fail_after = 0xFFFFFFFFu;
@@ -910,10 +915,13 @@ void test_msc() {
     std::memcpy(cbw_rc16, cbw2, sizeof(cbw2));
     cbw_rc16[15] = 0x9Eu; cbw_rc16[16] = 0x10u;   // READ CAPACITY(16)
     cbw_rc16[14] = 16u;
-    cbw_rc16[8] = 12u; cbw_rc16[9] = 0u; cbw_rc16[10] = 0u; cbw_rc16[11] = 0u;
+    cbw_rc16[8] = 32u; cbw_rc16[9] = 0u; cbw_rc16[10] = 0u; cbw_rc16[11] = 0u;
     hal.writes = 0u;
     check("READ CAPACITY(16)", msc.handle_cbw(cbw_rc16, sizeof(cbw_rc16), hal) == Status::Ok &&
-          hal.writes == 2u && msc.last_status() == 0u);
+          hal.writes == 2u && msc.last_status() == 0u && hal.prev_len == 32u &&
+          hal.prev_ep == 0x82u && get_le32(hal.prev + 4u) == 127u &&
+          get_le32(hal.prev + 8u) == 512u && hal.prev[12] == 0u &&
+          hal.prev[31] == 0u);
 
     uint8_t cbw_prev[31]{};
     std::memcpy(cbw_prev, cbw2, sizeof(cbw2));

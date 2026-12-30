@@ -91,10 +91,13 @@ public:
             else {
                 const uint32_t last = (dev_->block_count() == 0u)
                     ? 0u : dev_->block_count() - 1u;
+                // SCSI READ CAPACITY(16): 32 байта — 64-битный последний LBA,
+                // длина блока (4 байта) и 20 зарезервированных байт.
+                for (Size i = 0u; i < sizeof(cap_); ++i) cap_[i] = 0u;
                 put32(cap_, 0u);
                 put32(cap_ + 4u, last);
                 put32(cap_ + 8u, dev_->block_size());
-                st = send_data(hal, cap_, 12u, dlen, residue);
+                st = send_data(hal, cap_, 32u, dlen, residue);
             }
         } else if (op == 0x1Eu) {            // PREVENT ALLOW MEDIUM REMOVAL
             if (cblen < 6u) st = Status::InvalidArg;
@@ -245,7 +248,7 @@ private:
 
     BlockDevice* dev_ = nullptr;
     uint8_t io_[512]{};
-    uint8_t cap_[12]{};
+    uint8_t cap_[32]{};
     uint8_t max_lun_ = 0u;
     uint8_t last_status_ = 0u;
     bool prevent_ = false;
