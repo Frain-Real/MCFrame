@@ -50,6 +50,10 @@ public:
 private:
     friend class RndisFactory;
     enum class State : uint8_t { Closed, SynSent, Established, FinWait, ClosedByPeer };
+    static constexpr Size kRxWindow = 8192u;
+    Size rx_free() const noexcept { return kRxWindow - (rx_len_ - rx_pos_); }
+    void rx_append(const uint8_t* src, Size len) noexcept;
+    void maybe_send_window_update() noexcept;
     void on_ip(const uint8_t* ip, Size len) noexcept;
     void on_udp(const uint8_t* src, uint16_t sport, const uint8_t* data, Size len) noexcept;
     void on_tcp(const uint8_t* src, uint16_t sport, const uint8_t* tcp, Size len) noexcept;
@@ -66,12 +70,13 @@ private:
     uint32_t seq_ = 0x10000u;
     uint32_t ack_ = 0u;
     bool open_ = false;
-    uint8_t rx_[1536]{};
+    uint8_t rx_[kRxWindow]{};
     Size rx_len_ = 0u;
     Size rx_pos_ = 0u;
     uint8_t udp_rx_[1536]{};
     Size udp_len_ = 0u;
     uint32_t dropped_ = 0u;
+    uint16_t advised_window_ = 0u;
     Endpoint udp_from_{};
 };
 
@@ -308,6 +313,7 @@ inline Status RndisSocket::begin(RndisFactory* owner, Protocol proto, uint16_t l
     local_port_ = local_port != 0u ? local_port : alloc_port();
     state_ = State::Closed;
     rx_len_ = 0u; rx_pos_ = 0u; udp_len_ = 0u;
+    advised_window_ = 0u;
     open_ = true;
     return Status::Ok;
 }
@@ -364,7 +370,9 @@ inline Status RndisSocket::send_tcp(uint8_t flags, const void* data, Size len) n
     tcp[8] = static_cast<uint8_t>(ack >> 24); tcp[9] = static_cast<uint8_t>(ack >> 16);
     tcp[10] = static_cast<uint8_t>(ack >> 8); tcp[11] = static_cast<uint8_t>(ack);
     tcp[12] = 5u << 4u; tcp[13] = flags;
-    tcp[14] = 0x20u; tcp[15] = 0x00u;                    // window 8192
+    const Size free_rx = rx_free();
+    const uint16_t win = static_cast<uint16_t>(free_rx > 0xFFFFu ? 0xFFFFu : free_rx);
+    tcp[14] = static_cast<uint8_t>(win >> 8); tcp[15] = static_cast<uint8_t>(win);
     const Size seg = 20u + len;
     const auto* p = static_cast<const uint8_t*>(data);
     for (Size i = 0u; i < len; ++i) tcp[20u + i] = p[i];
@@ -379,7 +387,8 @@ inline Status RndisSocket::send_tcp(uint8_t flags, const void* data, Size len) n
     tcp[16] = static_cast<uint8_t>(c >> 8); tcp[17] = static_cast<uint8_t>(c);
     uint8_t ip[20 + 536]{};
     ip[0] = 0x45u;
-    ip[2] = static_cast<uint8_t>(seg >> 8); ip[3] = static_cast<uint8_t>(seg);
+    const Size ip_total = 20u + seg;
+    ip[2] = static_cast<uint8_t>(ip_total >> 8); ip[3] = static_cast<uint8_t>(ip_total);
     ip[4] = 0x12u; ip[5] = 0x34u; ip[6] = 0x40u; ip[7] = 0u; ip[8] = 64u;
     ip[9] = 6u;
     for (uint8_t i = 0u; i < 4u; ++i) ip[12u + i] = owner_->cfg_.ip[i];
@@ -388,10 +397,27 @@ inline Status RndisSocket::send_tcp(uint8_t flags, const void* data, Size len) n
     ip[10] = static_cast<uint8_t>(ic >> 8); ip[11] = static_cast<uint8_t>(ic);
     for (Size i = 0u; i < seg; ++i) ip[20u + i] = tcp[i];
     st = owner_->emit(mac, 0x0800u, ip, 20u + seg);
+    if (st == Status::Ok) advised_window_ = win;
     if (st == Status::Ok && (flags & 0x02u) != 0u) seq_ += 1u;   // SYN consumes seq
     else if (st == Status::Ok && len != 0u) seq_ += static_cast<uint32_t>(len);
     if (st == Status::Ok && (flags & 0x01u) != 0u) seq_ += 1u;   // FIN
     return st;
+}
+inline void RndisSocket::rx_append(const uint8_t* src, Size len) noexcept {
+    if (src == nullptr || len == 0u) return;
+    const Size unread = rx_len_ - rx_pos_;
+    if (rx_len_ + len > kRxWindow) {
+        for (Size i = 0u; i < unread; ++i) rx_[i] = rx_[rx_pos_ + i];
+        rx_pos_ = 0u;
+        rx_len_ = unread;
+    }
+    for (Size i = 0u; i < len; ++i) rx_[rx_len_ + i] = src[i];
+    rx_len_ += len;
+}
+inline void RndisSocket::maybe_send_window_update() noexcept {
+    if (state_ == State::Established && advised_window_ == 0u && rx_free() != 0u) {
+        (void)send_tcp(0x10u, nullptr, 0u);
+    }
 }
 inline Status RndisSocket::send(const void* data, Size len, Size& sent) noexcept {
     sent = 0u;
@@ -482,6 +508,8 @@ inline Status RndisSocket::recv(void* data, Size cap, Size& received,
         if (n > cap) n = cap;
         for (Size i = 0u; i < n; ++i) static_cast<uint8_t*>(data)[i] = rx_[rx_pos_ + i];
         rx_pos_ += n; received = n;
+        if (rx_pos_ == rx_len_) { rx_pos_ = 0u; rx_len_ = 0u; }
+        maybe_send_window_update();
         return Status::Ok;
     }
     const bool timed = config::OsTimer::TimeAvailable();
@@ -491,7 +519,10 @@ inline Status RndisSocket::recv(void* data, Size cap, Size& received,
         if (rx_pos_ < rx_len_) {
             Size n = rx_len_ - rx_pos_; if (n > cap) n = cap;
             for (Size k = 0u; k < n; ++k) static_cast<uint8_t*>(data)[k] = rx_[rx_pos_ + k];
-            rx_pos_ += n; received = n; return Status::Ok;
+            rx_pos_ += n; received = n;
+            if (rx_pos_ == rx_len_) { rx_pos_ = 0u; rx_len_ = 0u; }
+            maybe_send_window_update();
+            return Status::Ok;
         }
         if (state_ == State::ClosedByPeer) return Status::Unavailable;
         if (timed && config::OsTimer::NowMs() - start >= timeout_ms) return Status::Timeout;
@@ -537,6 +568,7 @@ inline void RndisSocket::on_tcp(const uint8_t* src, uint16_t, const uint8_t* dat
     if (dport != local_port_ || sport != remote_.port) return;
     const Size ihl = static_cast<Size>((tcp[12] >> 4) & 0x0Fu) * 4u;
     const uint8_t flags = tcp[13];
+    if (ihl < 20u || ihl > tlen) return;
     const uint32_t seq = (static_cast<uint32_t>(tcp[4]) << 24) |
                          (static_cast<uint32_t>(tcp[5]) << 16) |
                          (static_cast<uint32_t>(tcp[6]) << 8) | tcp[7];
@@ -544,11 +576,13 @@ inline void RndisSocket::on_tcp(const uint8_t* src, uint16_t, const uint8_t* dat
                          (static_cast<uint32_t>(tcp[9]) << 16) |
                          (static_cast<uint32_t>(tcp[10]) << 8) | tcp[11];
     if (state_ == State::SynSent && (flags & 0x12u) == 0x12u) {
+        if (ack != seq_) return;
         ack_ = seq + 1u;
         state_ = State::Established;
         (void)send_tcp(0x10u, nullptr, 0u);              // ACK
         return;
     }
+    if (state_ != State::Established) return;
     if ((flags & 0x01u) != 0u) {
         ack_ = seq + 1u + static_cast<uint32_t>(tlen - ihl);
         (void)send_tcp(0x10u, nullptr, 0u);
@@ -557,16 +591,23 @@ inline void RndisSocket::on_tcp(const uint8_t* src, uint16_t, const uint8_t* dat
     }
     const Size dlen = tlen - ihl;
     if (dlen > 0u) {
-        ack_ = seq + static_cast<uint32_t>(dlen);
-        if (dlen <= sizeof(rx_) && rx_pos_ >= rx_len_) {
-            for (Size i = 0u; i < dlen; ++i) rx_[i] = tcp[ihl + i];
-            rx_len_ = dlen; rx_pos_ = 0u;
+        if (seq > ack_) {
+            ++dropped_;                               // разрыв потока: пересборки нет
         } else {
-            ++dropped_;                               // backpressure: старый кадр цел
+            const Size behind = static_cast<Size>(ack_ - seq);
+            if (behind < dlen) {
+                Size n = dlen - behind;
+                const Size free_rx = rx_free();
+                if (n > free_rx) n = free_rx;
+                if (n != 0u) {
+                    rx_append(tcp + ihl + behind, n);
+                    ack_ += static_cast<uint32_t>(n);
+                }
+                if (n < dlen - behind) ++dropped_;    // не влезло: остаток придёт повтором
+            }
         }
         (void)send_tcp(0x10u, nullptr, 0u);
     }
-    (void)ack;
 }
 
 } // namespace embed::net
