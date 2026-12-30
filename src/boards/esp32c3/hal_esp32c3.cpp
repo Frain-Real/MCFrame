@@ -10,15 +10,49 @@ portMUX_TYPE g_spi_mux = portMUX_INITIALIZER_UNLOCKED;
 } // namespace
 
 Status GpioPin::configure(const hal::GpioConfig& cfg) noexcept {
+    // На C3 нет отдельных AF-номеров: периферия подключается через GPIO
+    // matrix и настраивается своим драйвером, поэтому Alternate не
+    // эмулируем молча входом.
+    if (cfg.mode == hal::GpioMode::Alternate) return Status::NotSupported;
+
     gpio_config_t c{};
     c.pin_bit_mask = (1ULL << pin_);
-    c.mode = (cfg.mode == hal::GpioMode::Output)
-           ? GPIO_MODE_OUTPUT : GPIO_MODE_INPUT;
-    c.pull_up_en = (cfg.pull == hal::GpioPull::Up) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
-    c.pull_down_en = (cfg.pull == hal::GpioPull::Down) ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE;
+    switch (cfg.mode) {
+    case hal::GpioMode::Analog:
+        // Цифровую часть отключаем; аналоговый путь (ADC) настраивает
+        // владелец периферии.
+        c.mode = GPIO_MODE_DISABLE;
+        break;
+    case hal::GpioMode::Output:
+        c.mode = cfg.open_drain ? GPIO_MODE_OUTPUT_OD : GPIO_MODE_OUTPUT;
+        break;
+    case hal::GpioMode::Input:
+    case hal::GpioMode::Alternate:
+        c.mode = GPIO_MODE_INPUT;
+        break;
+    }
+    if (cfg.mode == hal::GpioMode::Analog) {
+        c.pull_up_en = GPIO_PULLUP_DISABLE;
+        c.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    } else {
+        c.pull_up_en = (cfg.pull == hal::GpioPull::Up) ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
+        c.pull_down_en = (cfg.pull == hal::GpioPull::Down) ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE;
+    }
     c.intr_type = GPIO_INTR_DISABLE;
+    if (cfg.mode == hal::GpioMode::Output) {
+        // Выставляем уровень до включения выхода, чтобы не было импульса.
+        (void)gpio_set_level(pin_, cfg.initial ? 1 : 0);
+    }
     if (gpio_config(&c) != ESP_OK) return Status::HardwareError;
-    if (cfg.mode == hal::GpioMode::Output) set(cfg.initial);
+
+    gpio_drive_cap_t drive = GPIO_DRIVE_CAP_0;
+    switch (cfg.speed) {
+    case hal::GpioSpeed::Low: drive = GPIO_DRIVE_CAP_0; break;
+    case hal::GpioSpeed::Medium: drive = GPIO_DRIVE_CAP_1; break;
+    case hal::GpioSpeed::High: drive = GPIO_DRIVE_CAP_2; break;
+    case hal::GpioSpeed::VeryHigh: drive = GPIO_DRIVE_CAP_3; break;
+    }
+    if (gpio_set_drive_capability(pin_, drive) != ESP_OK) return Status::HardwareError;
     return Status::Ok;
 }
 
