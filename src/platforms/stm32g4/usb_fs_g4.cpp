@@ -3,15 +3,21 @@
 
 #if defined(MCFRAME_SOC_STM32G4)
 
+#if defined(MCFRAME_USB_REGS_FAKE)
+#include "os/usb/usb_regs_fake.hpp"
+#define USB_REG(off) (embed::usb::fake::UsbReg16{off})
+#define USB_PMA(off) (embed::usb::fake::PmaReg16{off})
+#else
 #include "stm32m4_min.h"
+#define USB_REG(off) (*reinterpret_cast<volatile uint16_t*>((kUsbBase + (off))))
+#define USB_PMA(off) (*reinterpret_cast<volatile uint16_t*>((kPmaBase + (off))))
+#endif
 
 namespace embed::stm32g4::usb {
 namespace {
 
 constexpr uint32_t kUsbBase = 0x40005C00u;
 constexpr uint32_t kPmaBase = 0x40006000u;
-#define USB_REG(off) (*reinterpret_cast<volatile uint16_t*>((kUsbBase + (off))))
-#define USB_PMA(off) (*reinterpret_cast<volatile uint16_t*>((kPmaBase + (off))))
 
 constexpr uint16_t kEp0r = 0x00u;
 constexpr uint16_t kEp1r = 0x04u;

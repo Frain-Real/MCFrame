@@ -3,14 +3,20 @@
 
 #if defined(MCFRAME_SOC_STM32F4)
 
+#if defined(MCFRAME_USB_REGS_FAKE)
+#include "os/usb/usb_regs_fake.hpp"
+#define OTG_REG(off) (embed::usb::fake::OtgReg32{(off)})
+#define OTG_FIFO(n)  (embed::usb::fake::OtgFifo{n})
+#else
 #include "stm32m4_min.h"
+#define OTG_REG(off) (*reinterpret_cast<volatile uint32_t*>((kOtgBase + (off))))
+#define OTG_FIFO(n)  (*reinterpret_cast<volatile uint32_t*>((kOtgBase + 0x1000u + (n) * 0x1000u)))
+#endif
 
 namespace embed::stm32f4g4::usb {
 namespace {
 
 constexpr uint32_t kOtgBase = 0x50000000UL;
-#define OTG_REG(off) (*reinterpret_cast<volatile uint32_t*>((kOtgBase + (off))))
-#define OTG_FIFO(n)  (*reinterpret_cast<volatile uint32_t*>((kOtgBase + 0x1000u + (n) * 0x1000u)))
 
 constexpr uint32_t kGahbcfg   = 0x008u;
 constexpr uint32_t kGusbcfg   = 0x00Cu;

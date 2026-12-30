@@ -10,6 +10,16 @@
 #include <cstdio>
 #include <cstring>
 
+// Драйверы USB HAL собираем прямо в тестовый TU с фейковыми регистрами:
+// это позволяет проверять EPnR/toggle/EP0/EPENA/EP2-3/USBAEP без платы и
+// без правки tests/CMakeLists.txt.
+#define MCFRAME_USB_REGS_FAKE 1
+#define MCFRAME_SOC_STM32F4 1
+#include "platforms/stm32f4g4/usb_otg_fs.cpp"
+#undef MCFRAME_SOC_STM32F4
+#define MCFRAME_SOC_STM32G4 1
+#include "platforms/stm32g4/usb_fs_g4.cpp"
+
 using namespace embed;
 
 namespace {
@@ -697,6 +707,27 @@ void test_msc() {
           msc.last_status() == 0u);
 }
 
+void test_usb_hal_fake_smoke() {
+    std::puts("  --- fake-register HAL smoke ---");
+    usb::fake::otg_reset_fake();
+    {
+        embed::stm32f4g4::usb::OtgFsHal hal;
+        const Status st = hal.init(nullptr, nullptr, nullptr);
+        check("F4 OTG init with fake registers", st == Status::Ok && hal.initialized());
+        check("F4 OTG clock enables", (usb::fake::g_rcc.AHB1ENR & 1u) != 0u &&
+              (usb::fake::g_rcc.AHB2ENR & (1u << 7)) != 0u);
+    }
+    usb::fake::g4_reset_fake();
+    {
+        embed::stm32g4::usb::UsbFsG4Hal hal;
+        const Status st = hal.init(nullptr, nullptr, nullptr);
+        check("G4 USB init with fake registers", st == Status::Ok);
+        check("G4 USB pulls up and enables IRQs",
+              (usb::fake::g4_reg(0x58u) & 0x8000u) != 0u &&
+              (usb::fake::g4_reg(0x40u) & 0x8400u) == 0x8400u);
+    }
+}
+
 }
 
 int main() {
@@ -711,6 +742,7 @@ int main() {
     test_dfu_storage();
     test_cdc_transport();
     test_rndis();
+    test_usb_hal_fake_smoke();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return g_failed == 0 ? 0 : 1;
