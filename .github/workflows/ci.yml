@@ -21,6 +21,39 @@ jobs:
       - name: Tests (ASan/UBSan в Debug, LTO в Release)
         run: ctest --test-dir .build/mock --output-on-failure
 
+  options:
+    name: option-${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: max-cores
+            cmake_args: -DMCFRAME_MAX_CORES=2
+          - name: meta-backup-on
+            cmake_args: -DMCFRAME_META_BACKUP=ON
+          - name: meta-backup-off
+            cmake_args: -DMCFRAME_META_BACKUP=OFF
+          - name: signed-boot
+            cmake_args: -DMCFRAME_BOOT_SECURITY=signed
+          - name: global-allocator
+            # ASan перехватывает malloc до main() и конфликтует с override.
+            cmake_args: >-
+              -DMCFRAME_OVERRIDE_GLOBAL_ALLOCATOR=ON -DMCFRAME_SANITIZE=OFF
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -S . -B .build/options -DMCU_TARGET=mock \
+            -DCMAKE_BUILD_TYPE=Debug ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build .build/options -j2
+
+      - name: Tests
+        run: ctest --test-dir .build/options --output-on-failure
+
   target-plan:
     name: target-matrix
     runs-on: ubuntu-24.04
