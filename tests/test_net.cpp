@@ -145,6 +145,8 @@ public:
         tx_len_ = 0u;
         open_ = false;
         on_send_ = nullptr;
+        recv_timeout = 0u;
+        recv_advance = false;
     }
     void set_from(const net::Endpoint& ep) noexcept { default_from_ = ep; }
     void push(const void* p, Size n) noexcept { push_from(p, n, default_from_); }
@@ -186,10 +188,16 @@ public:
         return Status::Ok;
     }
     Status recv_from(net::Endpoint& ep, void* p, Size cap, Size& got,
-                     uint32_t) noexcept override {
+                     uint32_t timeout_ms) noexcept override {
+        recv_timeout = timeout_ms;
         got = 0u;
         if (!open_) return Status::Unavailable;
-        if (q_pos_ >= q_len_) return Status::Timeout;
+        if (q_pos_ >= q_len_) {
+            if (recv_advance) {
+                for (uint32_t i = 0u; i < timeout_ms; ++i) config::OsTimer::TickIsr();
+            }
+            return Status::Timeout;
+        }
         const Datagram& d = q_[q_pos_++];
         const Size m = d.len < cap ? d.len : cap;
         auto* out = static_cast<uint8_t*>(p);
@@ -204,6 +212,8 @@ public:
     bool open() const noexcept override { return open_; }
     Size tx_len() const noexcept { return tx_len_; }
     const uint8_t* tx() const noexcept { return tx_; }
+    uint32_t recv_timeout = 0u;
+    bool recv_advance = false;
 
 private:
     static constexpr Size kQueue = 8u;
@@ -1554,6 +1564,49 @@ void test_dns() {
     st = client.resolve(f.udp, dns, "example.com", out, 100u);
     check("DNS wrong source rejected, good accepted", st == Status::Ok &&
           out.addr[0] == 5 && out.addr[3] == 10);
+
+    // A-запись с чужим owner name не принимается; правильная после неё — принимается.
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        const uint16_t xid = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t bad[512]{};
+        uint8_t good[512]{};
+        const uint8_t bad_ip[4] = {6, 6, 6, 6};
+        const uint8_t good_ip[4] = {5, 6, 7, 11};
+        Size bn = build_dns_reply(bad, sizeof(bad), q, n, xid, false, bad_ip);
+        if (bn != 0u) {
+            static const uint8_t other[] = {5, 'o', 't', 'h', 'e', 'r', 0};
+            const Size ans = 12u + (n - 12u);
+            if (ans + 2u <= bn && bn + sizeof(other) - 2u <= sizeof(bad)) {
+                std::memmove(bad + ans + sizeof(other), bad + ans + 2u, bn - (ans + 2u));
+                std::memcpy(bad + ans, other, sizeof(other));
+                bn += sizeof(other) - 2u;
+            }
+        }
+        const Size gn = build_dns_reply(good, sizeof(good), q, n, xid, false, good_ip);
+        s.push(bad, bn);
+        s.push(good, gn);
+    });
+    st = client.resolve(f.udp, dns, "example.com", out, 100u);
+    check("DNS wrong owner rejected, good accepted", st == Status::Ok &&
+          out.addr[0] == 5 && out.addr[3] == 11);
+
+    // Таймаут resolve соблюдается: сокету передаётся оставшееся время, а не 500 мс.
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1;
+    tc.max_tick_ms = 1000;
+    tc.default_tick_ms = 1;
+    check("DNS timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("DNS timer start", config::OsTimer::Start() == Status::Ok);
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.recv_advance = true;
+    const uint64_t t0 = config::OsTimer::NowMs();
+    st = client.resolve(f.udp, dns, "example.com", out, 100u);
+    check("DNS honors overall timeout", st == Status::Timeout &&
+          f.udp.recv_timeout == 100u && config::OsTimer::NowMs() - t0 <= 150u);
+    check("DNS timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 uint32_t get_le32(const uint8_t* p) noexcept {
