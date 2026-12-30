@@ -9,16 +9,31 @@ constexpr uint32_t RTC_CR_WUCKSEL          = 7u;
 constexpr uint32_t RTC_CR_WUCKSEL_CK_SPRE  = 4u;
 constexpr uint32_t RTC_CR_WUTE             = 1u << 10;
 constexpr uint32_t RTC_CR_WUTIE            = 1u << 14;
-constexpr uint32_t RTC_ISR_WUTF            = 1u << 10;
-constexpr uint32_t RTC_ISR_INIT            = 1u << 7;
-constexpr uint32_t RTC_ISR_INITF           = 1u << 6;
-constexpr uint32_t RTC_ISR_RSF             = 1u << 5;
-constexpr uint32_t RTC_ISR_WUTWF           = 1u << 2;
+constexpr uint32_t RTC_ICSR_INIT           = 1u << 7;
+constexpr uint32_t RTC_ICSR_INITF          = 1u << 6;
+constexpr uint32_t RTC_ICSR_RSF            = 1u << 5;
+constexpr uint32_t RTC_ICSR_WUTWF          = 1u << 2;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RTC_WUTF                = 1u << 2;
+constexpr uint32_t RTC_SCR_CWUTF           = 1u << 2;
+#else
+constexpr uint32_t RTC_WUTF                = 1u << 10;
+constexpr uint32_t RTC_ISR_WUTF            = RTC_WUTF;
+constexpr uint32_t RTC_ISR_INIT            = RTC_ICSR_INIT;
+constexpr uint32_t RTC_ISR_INITF           = RTC_ICSR_INITF;
+constexpr uint32_t RTC_ISR_RSF             = RTC_ICSR_RSF;
+constexpr uint32_t RTC_ISR_WUTWF           = RTC_ICSR_WUTWF;
+#endif
 constexpr uint32_t RTC_WKUP_IRQn           = 3u;
 constexpr uint32_t RTC_WAKEUP_EXTI_LINE    = 22u;
 
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RCC_CR_HSION   = 1u << 8;
+constexpr uint32_t RCC_CR_HSIRDY  = 1u << 10;
+#else
 constexpr uint32_t RCC_CR_HSION   = 1u << 0;
 constexpr uint32_t RCC_CR_HSIRDY  = 1u << 1;
+#endif
 constexpr uint32_t RCC_CR_HSEON   = 1u << 16;
 constexpr uint32_t RCC_CR_HSERDY  = 1u << 17;
 constexpr uint32_t RCC_CR_PLLON   = 1u << 24;
@@ -32,8 +47,13 @@ constexpr uint32_t RCC_CFGR_SWS_HSI = 0u;
 constexpr uint32_t RCC_CFGR_SWS_HSE = 4u;
 constexpr uint32_t RCC_CFGR_SWS_PLL = 8u;
 constexpr uint32_t RCC_CFGR_HPRE  = 0xFu << 4;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RCC_CFGR_PPRE1 = 0x7u << 8;
+constexpr uint32_t RCC_CFGR_PPRE2 = 0x7u << 11;
+#else
 constexpr uint32_t RCC_CFGR_PPRE1 = 0x7u << 10;
 constexpr uint32_t RCC_CFGR_PPRE2 = 0x7u << 13;
+#endif
 constexpr uint32_t RCC_BDCR_LSEON  = 1u << 0;
 constexpr uint32_t RCC_BDCR_LSERDY = 1u << 1;
 constexpr uint32_t RCC_BDCR_RTCSEL = 3u << 8;
@@ -47,9 +67,24 @@ constexpr uint32_t RCC_CSR_PINRSTF  = 1u << 26;
 constexpr uint32_t RCC_CSR_LPWRRSTF = 1u << 30;
 constexpr uint32_t FLASH_ACR_LATENCY = 0xFu;
 
+constexpr uint32_t PWR_CR_DBP  = 1u << 8;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t PWR_CR1_LPMS        = 7u;
+constexpr uint32_t PWR_CR1_LPMS_STOP0  = 0u;
+constexpr uint32_t PWR_CR1_LPMS_STOP1  = 1u;
+constexpr uint32_t PWR_CR2_PVDE        = 1u << 0;
+constexpr uint32_t PWR_CR2_PLS         = 7u << 1;
+constexpr uint32_t PWR_SR2_PVDO        = 1u << 11;
+#else
 constexpr uint32_t PWR_CR_LPDS = 1u << 0;
 constexpr uint32_t PWR_CR_PDDS = 1u << 1;
-constexpr uint32_t PWR_CR_DBP  = 1u << 8;
+#endif
+constexpr uint32_t RCC_APB1ENR_RTCAPBEN =
+#if defined(MCFRAME_SOC_STM32G4)
+    1u << 10;
+#else
+    0u;
+#endif
 
 namespace embed::test {
 
@@ -83,6 +118,14 @@ private:
 // RTC: CR/ISR/PRER/WUTR защищены WPR (0xCA, 0x53); WUTWF/INITF/RSF вычисляются.
 class RtcModel {
 public:
+#if defined(MCFRAME_SOC_STM32G4)
+    enum : uint8_t {
+        kTr = 0, kDr, kSsr, kIcsr, kPrer, kWutr, kCr, kWpr, kSr, kMisr, kScr, kRegCount
+    };
+    struct Regs {
+        Reg<RtcModel> TR, DR, SSR, ICSR, PRER, WUTR, CR, WPR, SR, MISR, SCR;
+    };
+#else
     enum : uint8_t {
         kTr = 0, kDr, kCr, kIsr, kPrer, kWutr, kWpr,
         kBkpFirst, kRegCount = kBkpFirst + 20
@@ -91,18 +134,31 @@ public:
         Reg<RtcModel> TR, DR, CR, ISR, PRER, WUTR, WPR;
         Reg<RtcModel> BKP[20];
     };
+#endif
 
     RtcModel() noexcept { bind(); }
 
     void bind() noexcept {
         regs.TR.bind(this, kTr);
         regs.DR.bind(this, kDr);
+#if defined(MCFRAME_SOC_STM32G4)
+        regs.SSR.bind(this, kSsr);
+        regs.ICSR.bind(this, kIcsr);
+        regs.PRER.bind(this, kPrer);
+        regs.WUTR.bind(this, kWutr);
+        regs.CR.bind(this, kCr);
+        regs.WPR.bind(this, kWpr);
+        regs.SR.bind(this, kSr);
+        regs.MISR.bind(this, kMisr);
+        regs.SCR.bind(this, kScr);
+#else
         regs.CR.bind(this, kCr);
         regs.ISR.bind(this, kIsr);
         regs.PRER.bind(this, kPrer);
         regs.WUTR.bind(this, kWutr);
         regs.WPR.bind(this, kWpr);
         for (uint8_t i = 0; i < 20; ++i) regs.BKP[i].bind(this, kBkpFirst + i);
+#endif
     }
 
     void reset() noexcept {
@@ -113,6 +169,17 @@ public:
 
     uint32_t onRegRead(uint8_t index) noexcept {
         switch (index) {
+#if defined(MCFRAME_SOC_STM32G4)
+            case kIcsr: {
+                uint32_t v = val_[kIcsr];
+                if ((val_[kCr] & RTC_CR_WUTE) != 0u) v &= ~RTC_ICSR_WUTWF;
+                else v |= RTC_ICSR_WUTWF;
+                if ((v & RTC_ICSR_INIT) != 0u) v |= RTC_ICSR_INITF;
+                else v &= ~RTC_ICSR_INITF;
+                v |= RTC_ICSR_RSF;
+                return v;
+            }
+#else
             case kIsr: {
                 uint32_t v = val_[kIsr];
                 if ((val_[kCr] & RTC_CR_WUTE) != 0u) v &= ~RTC_ISR_WUTWF;
@@ -122,6 +189,7 @@ public:
                 v |= RTC_ISR_RSF;
                 return v;
             }
+#endif
             default:
                 return val_[index];
         }
@@ -140,21 +208,47 @@ public:
             val_[kWpr] = value;
             return;
         }
+#if defined(MCFRAME_SOC_STM32G4)
+        if (index == kScr) {
+            if ((value & RTC_SCR_CWUTF) != 0u) val_[kSr] &= ~RTC_WUTF;
+            return;
+        }
+#else
         if (index >= kBkpFirst) {
             val_[index] = value;
             return;
         }
+#endif
         if (!unlocked_) return;
         val_[index] = value;
     }
 
-    void fire_wakeup() noexcept { val_[kIsr] |= RTC_ISR_WUTF; }
+    void fire_wakeup() noexcept {
+#if defined(MCFRAME_SOC_STM32G4)
+        val_[kSr] |= RTC_WUTF;
+#else
+        val_[kIsr] |= RTC_ISR_WUTF;
+#endif
+    }
 
     bool unlocked() const noexcept { return unlocked_; }
     uint32_t cr() const noexcept { return val_[kCr]; }
     uint32_t isr() const noexcept {
+#if defined(MCFRAME_SOC_STM32G4)
+        RtcModel* self = const_cast<RtcModel*>(this);
+        return self->onRegRead(kIcsr);
+#else
         RtcModel* self = const_cast<RtcModel*>(this);
         return self->onRegRead(kIsr);
+#endif
+    }
+    uint32_t wutf() const noexcept {
+#if defined(MCFRAME_SOC_STM32G4)
+        return val_[kSr] & RTC_WUTF;
+#else
+        RtcModel* self = const_cast<RtcModel*>(this);
+        return self->onRegRead(kIsr) & RTC_ISR_WUTF;
+#endif
     }
     uint32_t prer() const noexcept { return val_[kPrer]; }
     uint32_t wutr() const noexcept { return val_[kWutr]; }
@@ -168,6 +262,24 @@ private:
     bool unlocked_ = false;
     uint8_t wpr_state_ = 0;
 };
+
+#if defined(MCFRAME_SOC_STM32G4)
+class TampModel {
+public:
+    struct Regs { Reg<TampModel> BKP[32]; };
+    TampModel() noexcept {
+        for (uint8_t i = 0; i < 32; ++i) regs.BKP[i].bind(this, i);
+    }
+    void reset() noexcept {
+        for (uint32_t i = 0; i < 32; ++i) val_[i] = 0u;
+    }
+    uint32_t onRegRead(uint8_t index) noexcept { return val_[index]; }
+    void onRegWrite(uint8_t index, uint32_t value) noexcept { val_[index] = value; }
+    Regs regs;
+private:
+    uint32_t val_[32]{};
+};
+#endif
 
 class RccModel {
 public:
@@ -278,6 +390,31 @@ private:
 
 class PwrModel {
 public:
+#if defined(MCFRAME_SOC_STM32G4)
+    enum : uint8_t { kCr1 = 0, kCr2, kCr3, kCr4, kSr1, kSr2, kScr, kRegCount };
+    struct Regs { Reg<PwrModel> CR1, CR2, CR3, CR4, SR1, SR2, SCR; };
+    PwrModel() noexcept { bind(); }
+    void bind() noexcept {
+        regs.CR1.bind(this, kCr1);
+        regs.CR2.bind(this, kCr2);
+        regs.CR3.bind(this, kCr3);
+        regs.CR4.bind(this, kCr4);
+        regs.SR1.bind(this, kSr1);
+        regs.SR2.bind(this, kSr2);
+        regs.SCR.bind(this, kScr);
+    }
+    void reset() noexcept {
+        for (uint32_t i = 0; i < kRegCount; ++i) val_[i] = 0u;
+    }
+    uint32_t onRegRead(uint8_t index) noexcept { return val_[index]; }
+    void onRegWrite(uint8_t index, uint32_t value) noexcept { val_[index] = value; }
+    uint32_t cr1() const noexcept { return val_[kCr1]; }
+    uint32_t cr2() const noexcept { return val_[kCr2]; }
+    uint32_t sr2() const noexcept { return val_[kSr2]; }
+    Regs regs;
+private:
+    uint32_t val_[kRegCount]{};
+#else
     struct Regs { Reg<PwrModel> CR, CSR; };
     PwrModel() noexcept { regs.CR.bind(this, 0); regs.CSR.bind(this, 1); }
     void reset() noexcept { cr = 0u; csr = 0u; }
@@ -289,6 +426,7 @@ public:
     uint32_t cr = 0u;
     uint32_t csr = 0u;
     Regs regs;
+#endif
 };
 
 class ExtiModel {
@@ -402,6 +540,9 @@ struct CoreModel {
     bool wake_exti_enabled_at_wfi = false;
     uint32_t wucksel_at_wfi = 0u;
     uint32_t wutr_at_wfi = 0u;
+    uint32_t pwr_lpms_at_wfi = 0u;
+    bool pwr_db_in_stop_at_wfi = false;
+    bool rtc_apb_clock_at_wfi = false;
 
     void reset() noexcept {
         wfi_calls = deep_wfi_calls = dsb_calls = 0u;
@@ -410,10 +551,16 @@ struct CoreModel {
         wake_irq_enabled_at_wfi = false;
         wake_exti_enabled_at_wfi = false;
         wucksel_at_wfi = wutr_at_wfi = 0u;
+        pwr_lpms_at_wfi = 0u;
+        pwr_db_in_stop_at_wfi = false;
+        rtc_apb_clock_at_wfi = false;
     }
 };
 
 extern RtcModel g_rtc;
+#if defined(MCFRAME_SOC_STM32G4)
+extern TampModel g_tamp;
+#endif
 extern RccModel g_rcc;
 extern PwrModel g_pwr;
 extern ExtiModel g_exti;
@@ -436,10 +583,24 @@ void fakeWfi() noexcept;
 #define SCB   (&::embed::test::g_scb.regs)
 #define FLASH (&::embed::test::g_flash.regs)
 #define IWDG  (&::embed::test::g_iwdg.regs)
+#if defined(MCFRAME_SOC_STM32G4)
+#define TAMP  (&::embed::test::g_tamp.regs)
+#endif
 
 #define MCFRAME_RCC_BDCR    (::embed::test::g_rcc.regs.BDCR)
 #define MCFRAME_RCC_CSR     (::embed::test::g_rcc.regs.CSR)
 #define MCFRAME_RCC_APB1ENR (::embed::test::g_rcc.regs.APB1ENR)
+#if defined(MCFRAME_SOC_STM32G4)
+#define MCFRAME_PWR_CR1     (::embed::test::g_pwr.regs.CR1)
+#define MCFRAME_RTC_ICSR    (::embed::test::g_rtc.regs.ICSR)
+#define MCFRAME_RTC_CLEAR_WUTF() do { ::embed::test::g_rtc.regs.SCR = RTC_SCR_CWUTF; } while (0)
+#define MCFRAME_RTC_BKP(i)  (::embed::test::g_tamp.regs.BKP[(i)])
+#else
+#define MCFRAME_PWR_CR1     (::embed::test::g_pwr.regs.CR)
+#define MCFRAME_RTC_ICSR    (::embed::test::g_rtc.regs.ISR)
+#define MCFRAME_RTC_CLEAR_WUTF() do { ::embed::test::g_rtc.regs.ISR &= ~RTC_ISR_WUTF; } while (0)
+#define MCFRAME_RTC_BKP(i)  (::embed::test::g_rtc.regs.BKP[(i)])
+#endif
 
 #define __DSB() do { ::embed::test::fakeDsb(); } while (0)
 #define __WFI() do { ::embed::test::fakeWfi(); } while (0)

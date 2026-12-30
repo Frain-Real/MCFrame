@@ -1,0 +1,167 @@
+// Регрессия G4: RTCv3/TAMP, PWR CR1/CR2, RCC PLLCFGR по G4-раскладке.
+#include "stm32m4_regs_fake.hpp"
+#include "rtc_m4.hpp"
+
+#include <cstdint>
+#include <cstdio>
+
+namespace embed::test {
+
+RtcModel g_rtc;
+TampModel g_tamp;
+RccModel g_rcc;
+PwrModel g_pwr;
+ExtiModel g_exti;
+NvicModel g_nvic;
+ScbModel g_scb;
+FlashModel g_flash;
+IwdgModel g_iwdg;
+CoreModel g_core;
+
+void fakeDsb() noexcept { ++g_core.dsb_calls; }
+
+void fakeWfi() noexcept {
+    if (!g_scb.sleepdeep()) {
+        ++g_core.wfi_calls;
+        return;
+    }
+    ++g_core.deep_wfi_calls;
+    g_core.wucksel_at_wfi = g_rtc.wucksel();
+    g_core.wutr_at_wfi = g_rtc.wutr();
+    g_core.wake_timer_configured_at_wfi =
+        ((g_rtc.cr() & RTC_CR_WUTE) != 0u) &&
+        ((g_rtc.cr() & RTC_CR_WUTIE) != 0u) &&
+        (g_rtc.wucksel() == RTC_CR_WUCKSEL_CK_SPRE);
+    g_core.wake_irq_enabled_at_wfi = g_nvic.enabled(RTC_WKUP_IRQn);
+    g_core.wake_exti_enabled_at_wfi = g_exti.enabled(RTC_WAKEUP_EXTI_LINE);
+    g_core.pwr_lpms_at_wfi = g_pwr.cr1() & PWR_CR1_LPMS;
+    g_core.pwr_db_in_stop_at_wfi = (g_pwr.cr1() & PWR_CR_DBP) != 0u;
+    g_core.rtc_apb_clock_at_wfi =
+        (g_rcc.regs.APB1ENR & RCC_APB1ENR_RTCAPBEN) != 0u;
+    // STOP переводит ядро на HSI и сбрасывает PLL/HSE.
+    g_rcc.regs.CR = RCC_CR_HSION;
+    g_rcc.regs.CFGR = 0u;
+    g_flash.regs.ACR = 0u;
+    SystemCoreClock = 16000000u;
+    if (g_core.wake_timer_configured_at_wfi && g_core.wake_irq_enabled_at_wfi &&
+        g_core.wake_exti_enabled_at_wfi) {
+        g_rtc.fire_wakeup();
+        g_exti.raise(RTC_WAKEUP_EXTI_LINE);
+    } else {
+        g_core.stuck_in_stop = true;
+    }
+}
+
+}
+
+uint32_t SystemCoreClock = 16000000u;
+static uint32_t g_system_init_calls = 0u;
+extern "C" void SystemInit(void) { ++g_system_init_calls; }
+
+namespace embed::platform {
+uint32_t power_deep_sleep(uint32_t max_ms) noexcept;
+}
+
+using namespace embed::test;
+
+static int g_failures = 0;
+#define EXPECT(cond, what) do { \
+    if (!(cond)) { std::printf("FAIL: %s\n", what); ++g_failures; } \
+} while (0)
+
+static void reset_all() noexcept {
+    g_rtc.reset();
+    g_tamp.reset();
+    g_rcc.reset();
+    g_pwr.reset();
+    g_exti.reset();
+    g_nvic.reset();
+    g_scb.reset();
+    g_flash.reset();
+    g_iwdg.reset();
+    g_core.reset();
+    g_system_init_calls = 0u;
+    SystemCoreClock = 16000000u;
+}
+
+static void test_g4_wakeup_source() noexcept {
+    reset_all();
+    const uint32_t slept = embed::platform::power_deep_sleep(5000u);
+    EXPECT(slept == 5000u, "G4 deep sleep reports requested ms");
+    EXPECT(g_core.deep_wfi_calls == 1u, "G4 enters WFI once");
+    EXPECT(!g_core.stuck_in_stop, "G4 wakeup source armed before STOP");
+    EXPECT(g_core.wucksel_at_wfi == RTC_CR_WUCKSEL_CK_SPRE,
+           "G4 WUCKSEL selects ck_spre before STOP");
+    EXPECT(g_core.wutr_at_wfi == 4u, "G4 WUTR holds seconds-1 before STOP");
+    EXPECT(g_core.pwr_lpms_at_wfi == PWR_CR1_LPMS_STOP1,
+           "G4 enters STOP1 in PWR_CR1.LPMS");
+    EXPECT(g_core.pwr_db_in_stop_at_wfi, "G4 DBP set in PWR_CR1");
+    EXPECT(g_core.rtc_apb_clock_at_wfi, "G4 RTCAPBEN set before RTC access");
+    EXPECT(g_core.wake_irq_enabled_at_wfi, "G4 RTC_WKUP IRQ enabled");
+    EXPECT(g_core.wake_exti_enabled_at_wfi, "G4 EXTI22 unmasked");
+    EXPECT(g_rtc.wutf() == 0u, "G4 RTC SR.WUTF cleared after STOP");
+    EXPECT((g_rtc.cr() & (RTC_CR_WUTE | RTC_CR_WUTIE)) == 0u,
+           "G4 wakeup timer disabled after STOP");
+    EXPECT(!g_rtc.unlocked(), "G4 RTC write protection restored");
+}
+
+static void test_g4_rtc_uses_tamp_backup() noexcept {
+    reset_all();
+    g_tamp.regs.BKP[0] = 0x4D43u;
+    const embed::Status st = embed::stm32f4g4::rtc::backend().init();
+    EXPECT(st == embed::Status::Ok, "G4 RTC init reads magic from TAMP BKP0R");
+    EXPECT((g_pwr.cr1() & PWR_CR_DBP) != 0u, "G4 DBP set by RTC init");
+    EXPECT((g_rcc.regs.APB1ENR & RCC_APB1ENR_RTCAPBEN) != 0u,
+           "G4 RTCAPB clock enabled by RTC init");
+    EXPECT((g_rcc.bdcr() & RCC_BDCR_RTCEN) != 0u, "G4 RTCEN set for LSE");
+    EXPECT(g_rtc.prer() == ((127u << 16) | 255u), "G4 LSE prescaler");
+    EXPECT(g_tamp.regs.BKP[0] == 0x4D43u, "G4 TAMP BKP0R preserved");
+}
+
+static void test_g4_rtc_uninitialized() noexcept {
+    reset_all();
+    const embed::Status st = embed::stm32f4g4::rtc::backend().init();
+    EXPECT(st == embed::Status::TimeNotSynced,
+           "G4 RTC without TAMP magic is not synced");
+}
+
+static void test_g4_clock_restore_with_hse_pll() noexcept {
+    reset_all();
+    const uint32_t pllcfgr = 0x24003010u;
+    const uint32_t cfgr = RCC_CFGR_SW_PLL | (0x5u << 4) |
+                          (0x4u << 8) | (0x4u << 11);
+    g_rcc.regs.CR = RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON;
+    g_rcc.regs.PLLCFGR = pllcfgr;
+    g_rcc.regs.CFGR = cfgr;
+    g_flash.regs.ACR = 0x5u;
+    SystemCoreClock = 170000000u;
+
+    const uint32_t slept = embed::platform::power_deep_sleep(2000u);
+    EXPECT(slept == 2000u, "G4 clock-restore sleep completed");
+    EXPECT((g_rcc.cr() & (RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON)) ==
+               (RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON),
+           "G4 HSI/HSE/PLL re-enabled");
+    EXPECT((g_rcc.cr() & (RCC_CR_HSIRDY | RCC_CR_HSERDY | RCC_CR_PLLRDY)) ==
+               (RCC_CR_HSIRDY | RCC_CR_HSERDY | RCC_CR_PLLRDY),
+           "G4 HSI/HSE/PLL ready");
+    EXPECT(g_rcc.regs.PLLCFGR == pllcfgr, "G4 PLLCFGR restored");
+    EXPECT((g_rcc.cfgr() & RCC_CFGR_SW) == RCC_CFGR_SW_PLL,
+           "G4 SW restored to PLL");
+    EXPECT((g_rcc.cfgr() & (RCC_CFGR_HPRE | RCC_CFGR_PPRE1 | RCC_CFGR_PPRE2)) ==
+               (cfgr & (RCC_CFGR_HPRE | RCC_CFGR_PPRE1 | RCC_CFGR_PPRE2)),
+           "G4 bus prescalers restored");
+    EXPECT(SystemCoreClock == 170000000u, "G4 SystemCoreClock restored");
+}
+
+int main() {
+    test_g4_wakeup_source();
+    test_g4_rtc_uses_tamp_backup();
+    test_g4_rtc_uninitialized();
+    test_g4_clock_restore_with_hse_pll();
+    if (g_failures != 0) {
+        std::printf("%d failure(s)\n", g_failures);
+        return 1;
+    }
+    std::printf("stm32m4_power_g4: OK\n");
+    return 0;
+}

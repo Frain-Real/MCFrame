@@ -23,7 +23,7 @@ uint32_t power_granularity() noexcept { return 1000u; }
 
 namespace {
 bool rtc_wait(uint32_t mask, uint32_t want, uint32_t limit) noexcept {
-    while ((RTC->ISR & mask) != want) {
+    while ((MCFRAME_RTC_ICSR & mask) != want) {
         if (--limit == 0u) return false;
     }
     return true;
@@ -97,15 +97,15 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     uint32_t secs = ceil_seconds(max_ms);
     if (secs > 0xFFFFu) secs = 0xFFFFu;
 
-    MCFRAME_RCC_APB1ENR |= (1u << 28);
-    PWR->CR |= PWR_CR_DBP;
+    MCFRAME_RCC_APB1ENR |= (1u << 28) | RCC_APB1ENR_RTCAPBEN;
+    MCFRAME_PWR_CR1 |= PWR_CR_DBP;
 
     // RTC wakeup timer: WUTE=0 -> WUTWF -> WUTR -> WUTE/WUTIE.
     RTC->WPR = 0xCAu; RTC->WPR = 0x53u;
     RTC->CR &= ~RTC_CR_WUTE;
-    if (!rtc_wait(RTC_ISR_WUTWF, RTC_ISR_WUTWF, 100000u)) { RTC->WPR = 0xFFu; return 0u; }
+    if (!rtc_wait(RTC_ICSR_WUTWF, RTC_ICSR_WUTWF, 100000u)) { RTC->WPR = 0xFFu; return 0u; }
     RTC->CR = (RTC->CR & ~RTC_CR_WUCKSEL) | RTC_CR_WUCKSEL_CK_SPRE;
-    RTC->ISR &= ~RTC_ISR_WUTF;
+    MCFRAME_RTC_CLEAR_WUTF();
     RTC->WUTR = secs - 1u;
     RTC->CR |= RTC_CR_WUTE | RTC_CR_WUTIE;
     RTC->WPR = 0xFFu;
@@ -118,8 +118,12 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     // STOP сбрасывает PLL/HSE: сохраняем тактирование до остановки ядра.
     const ClockState clock = save_clock();
 
-    // STOP: LPDS=1, PDDS=0; SLEEPDEEP=1.
+    // STOP: F4 — LPDS=1, PDDS=0; G4 — LPMS=STOP1; SLEEPDEEP=1.
+#if defined(MCFRAME_SOC_STM32G4)
+    PWR->CR1 = (PWR->CR1 & ~PWR_CR1_LPMS) | PWR_CR1_LPMS_STOP1;
+#else
     PWR->CR = (PWR->CR | PWR_CR_LPDS) & ~PWR_CR_PDDS;
+#endif
     SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
     __DSB();
     __WFI();
@@ -134,7 +138,7 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     NVIC->ICER[0] = (1u << RTC_WKUP_IRQn);
     RTC->WPR = 0xCAu; RTC->WPR = 0x53u;
     RTC->CR &= ~(RTC_CR_WUTE | RTC_CR_WUTIE);
-    RTC->ISR &= ~RTC_ISR_WUTF;
+    MCFRAME_RTC_CLEAR_WUTF();
     RTC->WPR = 0xFFu;
     return max_ms;
 }
@@ -186,16 +190,16 @@ void wd_kick() noexcept { IWDG->KR = 0xAAAAu; }
 bool wd_stop() noexcept { return false; }
 bool wd_note_write(uint32_t index, uint16_t value) noexcept {
     if (index >= 20u) return false;
-    MCFRAME_RCC_APB1ENR |= (1u << 28);
-    PWR->CR |= PWR_CR_DBP;
-    RTC->BKP[index] = value;
+    MCFRAME_RCC_APB1ENR |= (1u << 28) | RCC_APB1ENR_RTCAPBEN;
+    MCFRAME_PWR_CR1 |= PWR_CR_DBP;
+    MCFRAME_RTC_BKP(index) = value;
     return true;
 }
 uint16_t wd_note_read(uint32_t index) noexcept {
     if (index >= 20u) return 0u;
-    MCFRAME_RCC_APB1ENR |= (1u << 28);
-    PWR->CR |= PWR_CR_DBP;
-    return static_cast<uint16_t>(RTC->BKP[index] & 0xFFFFu);
+    MCFRAME_RCC_APB1ENR |= (1u << 28) | RCC_APB1ENR_RTCAPBEN;
+    MCFRAME_PWR_CR1 |= PWR_CR_DBP;
+    return static_cast<uint16_t>(MCFRAME_RTC_BKP(index) & 0xFFFFu);
 }
 uint32_t wd_reset_cause() noexcept {
     const uint32_t csr = MCFRAME_RCC_CSR;
