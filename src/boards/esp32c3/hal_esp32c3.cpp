@@ -268,7 +268,15 @@ Status Nvs::read(const char* key, void* buffer, Size capacity, Size& len) noexce
     len = 0u;
     if (!opened_ || key == nullptr || buffer == nullptr) return Status::InvalidArg;
     size_t sz = capacity;
-    if (nvs_get_blob(handle_, key, buffer, &sz) != ESP_OK) return Status::NotFound;
+    const esp_err_t st = nvs_get_blob(handle_, key, buffer, &sz);
+    if (st == ESP_ERR_NVS_NOT_FOUND) return Status::NotFound;
+    if (st == ESP_ERR_NVS_INVALID_LENGTH) {
+        // NVS возвращает требуемый размер в sz; не выдаём это за
+        // отсутствие ключа, чтобы вызывающий мог увеличить буфер.
+        len = static_cast<Size>(sz);
+        return Status::InvalidArg;
+    }
+    if (st != ESP_OK) return Status::HardwareError;
     len = static_cast<Size>(sz);
     return Status::Ok;
 }
@@ -279,7 +287,9 @@ Status Nvs::write(const char* key, const void* data, Size len) noexcept {
 }
 Status Nvs::erase(const char* key) noexcept {
     if (!opened_ || key == nullptr) return Status::InvalidArg;
-    if (nvs_erase_key(handle_, key) != ESP_OK) return Status::NotFound;
+    const esp_err_t st = nvs_erase_key(handle_, key);
+    if (st == ESP_ERR_NVS_NOT_FOUND) return Status::NotFound;
+    if (st != ESP_OK) return Status::HardwareError;
     return nvs_commit(handle_) == ESP_OK ? Status::Ok : Status::HardwareError;
 }
 
