@@ -39,6 +39,7 @@ set(OS_CRYPTO_SOURCES
     os/crypto/tdes.cpp
     os/crypto/rsa.cpp
     os/crypto/ecc.cpp
+    os/crypto/ecdsa.cpp
     os/crypto/ecies.cpp)
 
 # ─────────── OTA: приём и проверка новой прошивки (не зависит от платформы) ───────────

@@ -16,4 +16,5 @@
 #include "tdes.hpp"
 #include "rsa.hpp"
 #include "ecc.hpp"
+#include "ecdsa.hpp"
 #include "ecies.hpp"
