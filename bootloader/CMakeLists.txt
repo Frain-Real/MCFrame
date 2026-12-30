@@ -32,8 +32,14 @@ else()
     target_link_libraries(bootloader_fw PRIVATE MCFrame::MCFrame)
     target_include_directories(bootloader_fw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     # Загрузчик живёт в фиксированном секторе: размер важнее скорости.
-    # -Oz агрессивнее -Os и не меняет семантику.
+    # -Oz агрессивнее -Os и не меняет семантику. Флаги mcu_flags (-O2)
+    # подключаются как INTERFACE и оказываются после target_compile_options,
+    # поэтому -Oz здесь перебивается. Одинаковые -Oz CMake схлопывает в один;
+    # длинная форма --optimize=z ставит ту же оптимизацию последней.
     target_compile_options(bootloader_fw PRIVATE -Oz)
+    add_library(bootloader_size_opts INTERFACE)
+    target_compile_options(bootloader_size_opts INTERFACE --optimize=z)
+    target_link_libraries(bootloader_fw PRIVATE bootloader_size_opts)
     # LTO-оптимизация задаётся и на линковке: иначе -O3 из Release
     # перебивает -Oz и размер не меняется.
     target_link_options(bootloader_fw PRIVATE -Oz -Wl,--gc-sections)
