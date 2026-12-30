@@ -51,9 +51,7 @@ public:
         connected_ = false;
         packet_id_ = 0u;
         next_reconnect_ms_ = 0u;
-        pending_qos2_ = false;
-        qos2_id_ = 0u;
-        qos2_len_ = 0u;
+        clear_qos2();
         return Status::Ok;
     }
 
@@ -133,9 +131,7 @@ public:
             return Status::NotSupported;
         }
         connected_ = true;
-        pending_qos2_ = false;
-        qos2_id_ = 0u;
-        qos2_len_ = 0u;
+        clear_qos2();
         next_reconnect_ms_ = 0u;
         last_tx_ms_ = now_ms();
         last_rx_ms_ = last_tx_ms_;
@@ -268,7 +264,7 @@ public:
         if (!connected_) return Status::Unavailable;
         Status st = send_ping(timeout_ms);
         if (st != Status::Ok) return st;
-        for (uint8_t i = 0u; i < 8u; ++i) {
+        for (;;) {
             st = read_packet(timeout_ms);
             if (st != Status::Ok) return st;
             const uint8_t type = static_cast<uint8_t>(rx_type_ >> 4);
@@ -278,7 +274,6 @@ public:
                 if (st != Status::Ok) return st;
             }
         }
-        return Status::Aborted;
     }
 
     Status disconnect(uint32_t timeout_ms = 1000u) noexcept {
@@ -298,12 +293,21 @@ public:
             sock_ = nullptr;
         }
         connected_ = false;
-        pending_qos2_ = false;
-        qos2_id_ = 0u;
-        qos2_len_ = 0u;
+        clear_qos2();
     }
 
 private:
+    static constexpr uint8_t kQos2Slots = 2u;
+    static constexpr Size kQos2TopicSize = 192u;
+
+    struct Qos2Slot {
+        bool     pending = false;
+        uint16_t id = 0u;
+        Size     len = 0u;
+        char     topic[kQos2TopicSize]{};
+        uint8_t  payload[Capacity]{};
+    };
+
     static Size len_of(const char* s) noexcept {
         Size n = 0u;
         if (s != nullptr) while (s[n] != '\0') ++n;
@@ -338,6 +342,28 @@ private:
         ++packet_id_;
         if (packet_id_ == 0u) packet_id_ = 1u;
         return packet_id_;
+    }
+
+    Qos2Slot* find_qos2(uint16_t id) noexcept {
+        for (uint8_t i = 0u; i < kQos2Slots; ++i) {
+            if (qos2_[i].pending && qos2_[i].id == id) return &qos2_[i];
+        }
+        return nullptr;
+    }
+
+    Qos2Slot* free_qos2() noexcept {
+        for (uint8_t i = 0u; i < kQos2Slots; ++i) {
+            if (!qos2_[i].pending) return &qos2_[i];
+        }
+        return nullptr;
+    }
+
+    void clear_qos2() noexcept {
+        for (uint8_t i = 0u; i < kQos2Slots; ++i) {
+            qos2_[i].pending = false;
+            qos2_[i].id = 0u;
+            qos2_[i].len = 0u;
+        }
     }
 
     bool keepalive_due() const noexcept {
@@ -476,7 +502,7 @@ private:
     }
 
     Status wait_id(uint8_t want_type, uint16_t id, uint32_t timeout_ms) noexcept {
-        for (uint8_t i = 0u; i < 8u; ++i) {
+        for (;;) {
             const Status st = read_packet(timeout_ms);
             if (st != Status::Ok) return st;
             const uint8_t type = static_cast<uint8_t>(rx_type_ >> 4);
@@ -507,21 +533,21 @@ private:
                                                        rx_[1]);
             if (got == id) return Status::Ok;
         }
-        return Status::Aborted;
     }
 
     Status handle_pubrel(uint32_t timeout_ms = 5000u) noexcept {
         if (rx_len_ < 2u) return Status::Corruption;
         const uint16_t id = static_cast<uint16_t>((static_cast<uint16_t>(rx_[0]) << 8) | rx_[1]);
-        if (pending_qos2_ && id == qos2_id_) {
-            pending_qos2_ = false;
+        Qos2Slot* slot = find_qos2(id);
+        if (slot != nullptr) {
+            slot->pending = false;
             Message msg{};
-            msg.topic = qos2_topic_;
-            msg.payload = qos2_payload_;
-            msg.len = qos2_len_;
+            msg.topic = slot->topic;
+            msg.payload = slot->payload;
+            msg.len = slot->len;
             msg.qos = 2u;
-            qos2_id_ = 0u;
-            qos2_len_ = 0u;
+            slot->id = 0u;
+            slot->len = 0u;
             if (cb_ != nullptr) cb_(cb_ctx_, msg);
         }
         uint8_t comp[4] = {0x70u, 0x02u,
@@ -545,23 +571,23 @@ private:
         }
 
         if (qos == 2u) {
-            // В полёте один входящий QoS2: повтор id подтверждаем, чужой id отвергаем.
-            if (pending_qos2_) {
-                if (id != qos2_id_) return Status::Busy;
-                uint8_t rec[4] = {0x50u, 0x02u,
-                                  static_cast<uint8_t>(id >> 8),
-                                  static_cast<uint8_t>(id & 0xFFu)};
-                return send_all(rec, sizeof(rec), timeout_ms);
+            // Повтор того же id подтверждаем без повторного сохранения;
+            // новый id занимает свободный слот, чтобы брокер не ждал PUBREC.
+            if (find_qos2(id) == nullptr) {
+                Qos2Slot* slot = free_qos2();
+                // Оба слота заняты: без подтверждения продолжать нельзя,
+                // закрываем поток, брокер повторит PUBLISH после переподключения.
+                if (slot == nullptr) return fail_stream(Status::NoMemory);
+                if (tlen >= kQos2TopicSize) return Status::NoMemory;
+                const Size plen = rx_len_ - off;
+                if (plen > Capacity) return Status::NoMemory;
+                for (Size i = 0u; i < tlen; ++i) slot->topic[i] = static_cast<char>(rx_[2u + i]);
+                slot->topic[tlen] = '\0';
+                for (Size i = 0u; i < plen; ++i) slot->payload[i] = rx_[off + i];
+                slot->id = id;
+                slot->len = plen;
+                slot->pending = true;
             }
-            if (tlen >= sizeof(qos2_topic_)) return Status::NoMemory;
-            const Size plen = rx_len_ - off;
-            if (plen > sizeof(qos2_payload_)) return Status::NoMemory;
-            for (Size i = 0u; i < tlen; ++i) qos2_topic_[i] = static_cast<char>(rx_[2u + i]);
-            qos2_topic_[tlen] = '\0';
-            for (Size i = 0u; i < plen; ++i) qos2_payload_[i] = rx_[off + i];
-            qos2_id_ = id;
-            qos2_len_ = plen;
-            pending_qos2_ = true;
             uint8_t rec[4] = {0x50u, 0x02u,
                               static_cast<uint8_t>(id >> 8),
                               static_cast<uint8_t>(id & 0xFFu)};
@@ -569,7 +595,7 @@ private:
         }
 
         // QoS0/1 доставляется сразу; тема в отдельном буфере, чтобы не затереть QoS2.
-        char topic[sizeof(qos2_topic_)]{};
+        char topic[kQos2TopicSize]{};
         if (tlen >= sizeof(topic)) return Status::NoMemory;
         for (Size i = 0u; i < tlen; ++i) topic[i] = static_cast<char>(rx_[2u + i]);
         topic[tlen] = '\0';
@@ -606,11 +632,7 @@ private:
     uint64_t last_rx_ms_ = 0u;
     uint64_t next_reconnect_ms_ = 0u;
 
-    bool     pending_qos2_ = false;
-    uint16_t qos2_id_ = 0u;
-    Size     qos2_len_ = 0u;
-    char     qos2_topic_[192]{};
-    uint8_t  qos2_payload_[Capacity]{};
+    Qos2Slot qos2_[kQos2Slots]{};
 };
 
 } // namespace embed::net::mqtt

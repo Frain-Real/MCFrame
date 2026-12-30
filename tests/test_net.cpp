@@ -382,6 +382,17 @@ void test_mqtt() {
     check("SUBACK invalid code rejected",
           c.subscribe("dev/#", 0u, 100u) == Status::Corruption);
 
+    // Более 8 посторонних пакетов не должны обрывать ожидание SUBACK.
+    const uint16_t wide_id = static_cast<uint16_t>(c.packet_id() + 1u);
+    for (uint8_t i = 0u; i < 10u; ++i) {
+        const uint8_t noise[] = {0xD0, 0x00};
+        f.tcp.push(noise, sizeof(noise));
+    }
+    const uint8_t suback_late[] = {0x90, 0x03, static_cast<uint8_t>(wide_id >> 8),
+                                   static_cast<uint8_t>(wide_id), 0x00};
+    f.tcp.push(suback_late, sizeof(suback_late));
+    check("SUBACK after >8 packets", c.subscribe("dev/#", 0u, 100u) == Status::Ok);
+
     struct Ctx { int count; char topic[32]; char body[16]; Size len; } ctx{};
     c.set_callback([](void* p, const mqtt::Message& m) {
         auto* x = static_cast<Ctx*>(p);
@@ -402,6 +413,10 @@ void test_mqtt() {
     check("payload", ctx.len == 2u && ctx.body[0] == '4' && ctx.body[1] == '2');
 
     f.tcp.clear_tx();
+    for (uint8_t i = 0u; i < 9u; ++i) {
+        const uint8_t noise[] = {0x90, 0x03, 0x00, 0x01, 0x00};
+        f.tcp.push(noise, sizeof(noise));
+    }
     const uint8_t pingresp[] = {0xD0, 0x00};
     f.tcp.push(pingresp, sizeof(pingresp));
     check("ping", c.ping(100u) == Status::Ok);
@@ -430,13 +445,14 @@ void test_mqtt() {
     const uint8_t q2pub_b[] = {0x34, 0x0B, 0x00, 0x05, 'd','e','v','/','y',
                                0x00, 0x08, 'X','Y'};
     f.tcp.push(q2pub_b, sizeof(q2pub_b));
-    check("second qos2 rejected", c.poll(100u) == Status::Busy);
-    check("rejected qos2 not acked", f.tcp.tx_len() == 4u);
+    check("second qos2 stored", c.poll(100u) == Status::Ok && ctx.count == 0);
+    check("second qos2 PUBREC", f.tcp.tx_len() == 8u && f.tcp.tx()[4] == 0x50u &&
+                                      f.tcp.tx()[6] == 0x00u && f.tcp.tx()[7] == 0x08u);
 
     const uint8_t q2dup[] = {0x3C, 0x0B, 0x00, 0x05, 'd','e','v','/','x',
                              0x00, 0x07, '4','2'};
     f.tcp.push(q2dup, sizeof(q2dup));
-    check("duplicate qos2 re-acked", c.poll(100u) == Status::Ok && f.tcp.tx_len() == 8u);
+    check("duplicate qos2 re-acked", c.poll(100u) == Status::Ok && f.tcp.tx_len() == 12u);
 
     // QoS1 между PUBLISH и PUBREL не затирает ожидающий QoS2.
     const uint8_t q1pub[] = {0x32, 0x0A, 0x00, 0x05, 'd','e','v','/','z',
@@ -449,6 +465,13 @@ void test_mqtt() {
     check("incoming qos2 released",
           c.poll(100u) == Status::Ok && ctx.count == 2 && std::strcmp(ctx.topic, "dev/x") == 0);
     check("qos2 payload intact", ctx.len == 2u && ctx.body[0] == '4' && ctx.body[1] == '2');
+
+    const uint8_t q2rel_b[] = {0x62, 0x02, 0x00, 0x08};
+    f.tcp.push(q2rel_b, sizeof(q2rel_b));
+    check("second incoming qos2 released",
+          c.poll(100u) == Status::Ok && ctx.count == 3 &&
+          std::strcmp(ctx.topic, "dev/y") == 0);
+    check("second qos2 payload intact", ctx.len == 2u && ctx.body[0] == 'X' && ctx.body[1] == 'Y');
 
     // QoS=3 зарезервирован: пакет отвергается до callback.
     ctx.count = 0;
