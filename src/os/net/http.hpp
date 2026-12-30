@@ -35,6 +35,30 @@ struct Request {
 
 template <Size Capacity = 512u>
 class Client {
+private:
+    struct Deadline {
+        uint32_t total_ms = 0u;
+        uint64_t end_ms = 0u;
+        bool     timed = false;
+
+        void start(uint32_t timeout_ms) noexcept {
+            total_ms = timeout_ms;
+            timed = timeout_ms != 0u && config::OsTimer::TimeAvailable();
+            end_ms = timed ? config::OsTimer::NowMs() + timeout_ms : 0u;
+        }
+        bool expired() const noexcept {
+            return timed && config::OsTimer::NowMs() >= end_ms;
+        }
+        uint32_t remaining() const noexcept {
+            if (!timed) return total_ms;
+            const uint64_t now = config::OsTimer::NowMs();
+            if (now >= end_ms) return 0u;
+            const uint64_t left = end_ms - now;
+            return left > 0xFFFFFFFFull ? 0xFFFFFFFFu
+                                        : static_cast<uint32_t>(left);
+        }
+    };
+
 public:
     Client() noexcept = default;
 
@@ -50,6 +74,7 @@ public:
         if (!parse_url(req.url, url)) return Status::InvalidArg;
         if (url.tls && !tls_enabled_) return Status::NotSupported;
         if (req.body_len > 0u && req.body == nullptr) return Status::InvalidArg;
+        deadline_.start(timeout_ms);
 
         Socket* s = nullptr;
         Status st = factory.create(Protocol::Tcp, s);
@@ -59,8 +84,9 @@ public:
         ep.port = url.port;
         st = factory.resolve(url.host, ep);
         if (st != Status::Ok) { s->close(); return st; }
-        st = s->connect(ep, timeout_ms);
+        st = s->connect(ep, deadline_.remaining());
         if (st != Status::Ok) { s->close(); return st; }
+        if (deadline_.expired()) { s->close(); return Status::Timeout; }
         sock_ = s;
 
         st = send_str(req.method);
@@ -84,14 +110,14 @@ public:
         if (st == Status::Ok && req.body_len > 0u) {
             st = send_all(req.body, req.body_len);
         }
-        if (st != Status::Ok) { s->close(); return st; }
+        if (st != Status::Ok) { s->close(); sock_ = nullptr; return st; }
 
-        st = read_headers(resp, timeout_ms);
-        if (st != Status::Ok) { s->close(); return st; }
+        st = read_headers(resp);
+        if (st != Status::Ok) { s->close(); sock_ = nullptr; return st; }
 
-        if (resp.chunked) st = read_chunked(sink, sink_ctx, timeout_ms);
-        else if (resp.has_content_length) st = read_exact_body(resp.content_length, sink, sink_ctx, timeout_ms);
-        else st = read_until_close(sink, sink_ctx, timeout_ms);
+        if (resp.chunked) st = read_chunked(sink, sink_ctx);
+        else if (resp.has_content_length) st = read_exact_body(resp.content_length, sink, sink_ctx);
+        else st = read_until_close(sink, sink_ctx);
 
         s->close();
         sock_ = nullptr;
@@ -137,6 +163,7 @@ private:
         const auto* b = static_cast<const uint8_t*>(p);
         Size done = 0u;
         while (done < n) {
+            if (deadline_.expired()) return Status::Timeout;
             Size sent = 0u;
             const Status st = sock_->send(b + done, n - done, sent);
             if (st != Status::Ok) return st;
@@ -147,17 +174,25 @@ private:
     }
 
     bool tls_enabled_ = false;
+    Deadline deadline_{};
 
-    Status recv_some(void* p, Size cap, Size& got, uint32_t timeout_ms) noexcept {
-        return sock_->recv(p, cap, got, timeout_ms);
+    Status recv_some(void* p, Size cap, Size& got) noexcept {
+        got = 0u;
+        if (deadline_.expired()) return Status::Timeout;
+        const Status st = sock_->recv(p, cap, got, deadline_.remaining());
+        if (st == Status::Ok && deadline_.expired()) {
+            got = 0u;
+            return Status::Timeout;
+        }
+        return st;
     }
 
-    Status read_line(char* out, Size cap, uint32_t timeout_ms) noexcept {
+    Status read_line(char* out, Size cap) noexcept {
         Size n = 0u;
         while (n + 1u < cap) {
             uint8_t c = 0u;
             Size got = 0u;
-            Status st = recv_some(&c, 1u, got, timeout_ms);
+            Status st = recv_some(&c, 1u, got);
             if (st != Status::Ok) return st;
             if (got == 0u) return Status::Unavailable;
             if (c == '\n') {
@@ -185,32 +220,55 @@ private:
         }
         return true;
     }
-    static uint64_t parse_u64(const char* s) noexcept {
+    static bool parse_u64(const char* s, uint64_t& out) noexcept {
         uint64_t v = 0u;
-        while (*s >= '0' && *s <= '9') { v = v * 10u + static_cast<uint64_t>(*s++ - '0'); }
-        return v;
+        if (*s < '0' || *s > '9') return false;
+        while (*s >= '0' && *s <= '9') {
+            const uint64_t d = static_cast<uint64_t>(*s++ - '0');
+            if (v > (UINT64_MAX - d) / 10u) return false;
+            v = v * 10u + d;
+        }
+        while (*s == ' ' || *s == '\t') ++s;
+        if (*s != '\0') return false;
+        out = v;
+        return true;
     }
 
-    Status read_headers(Response& resp, uint32_t timeout_ms) noexcept {
+    Status read_headers(Response& resp) noexcept {
+        static constexpr Size kMaxHeaders = 32u;
+        static constexpr Size kMaxHeaderBytes = 4096u;
         char line[192]{};
-        Status st = read_line(line, sizeof(line), timeout_ms);
+        Status st = read_line(line, sizeof(line));
         if (st != Status::Ok) return st;
         if (!starts_with(line, "HTTP/")) return Status::Corruption;
         const char* p = line;
         while (*p != '\0' && *p != ' ') ++p;
         while (*p == ' ') ++p;
         resp.status = 0;
-        while (*p >= '0' && *p <= '9') resp.status = resp.status * 10 + (*p++ - '0');
+        uint8_t digits = 0u;
+        while (*p >= '0' && *p <= '9' && digits < 3u) {
+            resp.status = resp.status * 10 + (*p++ - '0');
+            ++digits;
+        }
+        if (*p >= '0' && *p <= '9') return Status::Corruption;
         if (resp.status < 100 || resp.status > 599) return Status::Corruption;
 
+        Size header_count = 0u;
+        Size header_bytes = 0u;
         for (;;) {
-            st = read_line(line, sizeof(line), timeout_ms);
+            st = read_line(line, sizeof(line));
             if (st != Status::Ok) return st;
             if (line[0] == '\0') return Status::Ok;
+            if (++header_count > kMaxHeaders) return Status::NoMemory;
+            Size line_len = 0u;
+            while (line[line_len] != '\0') ++line_len;
+            header_bytes += line_len;
+            if (header_bytes > kMaxHeaderBytes) return Status::NoMemory;
             if (starts_with_ci(line, "Content-Length:")) {
+                if (resp.has_content_length) return Status::Corruption;
                 const char* q = line + 15;
                 while (*q == ' ' || *q == '\t') ++q;
-                resp.content_length = parse_u64(q);
+                if (!parse_u64(q, resp.content_length)) return Status::Corruption;
                 resp.has_content_length = true;
             } else if (starts_with_ci(line, "Transfer-Encoding:")) {
                 const char* q = line + 18;
@@ -228,13 +286,12 @@ private:
         }
     }
 
-    Status read_exact_body(uint64_t len, BodySink sink, void* ctx,
-                           uint32_t timeout_ms) noexcept {
+    Status read_exact_body(uint64_t len, BodySink sink, void* ctx) noexcept {
         uint8_t buf[Capacity]{};
         while (len > 0u) {
             const Size want = (len > sizeof(buf)) ? sizeof(buf) : static_cast<Size>(len);
             Size got = 0u;
-            const Status st = recv_some(buf, want, got, timeout_ms);
+            const Status st = recv_some(buf, want, got);
             if (st != Status::Ok) return st;
             if (got == 0u) return Status::Unavailable;
             if (sink != nullptr && !sink(ctx, buf, got)) return Status::Aborted;
@@ -243,10 +300,10 @@ private:
         return Status::Ok;
     }
 
-    Status read_chunked(BodySink sink, void* ctx, uint32_t timeout_ms) noexcept {
+    Status read_chunked(BodySink sink, void* ctx) noexcept {
         char line[64]{};
         for (;;) {
-            Status st = read_line(line, sizeof(line), timeout_ms);
+            Status st = read_line(line, sizeof(line));
             if (st != Status::Ok) return st;
             uint64_t n = 0u;
             const char* p = line;
@@ -266,17 +323,17 @@ private:
             while (*p == ' ' || *p == '\t') ++p;
             if (*p != '\0' && *p != ';') return Status::Corruption;
             if (n == 0u) return Status::Ok;
-            st = read_exact_body(n, sink, ctx, timeout_ms);
+            st = read_exact_body(n, sink, ctx);
             if (st != Status::Ok) return st;
-            (void)read_line(line, sizeof(line), timeout_ms);
+            (void)read_line(line, sizeof(line));
         }
     }
 
-    Status read_until_close(BodySink sink, void* ctx, uint32_t timeout_ms) noexcept {
+    Status read_until_close(BodySink sink, void* ctx) noexcept {
         uint8_t buf[Capacity]{};
         for (;;) {
             Size got = 0u;
-            const Status st = recv_some(buf, sizeof(buf), got, timeout_ms);
+            const Status st = recv_some(buf, sizeof(buf), got);
             // Unavailable и Ok с got==0 — штатный EOF; Timeout — неполное тело.
             if (st == Status::Unavailable) return Status::Ok;
             if (st != Status::Ok) return st;

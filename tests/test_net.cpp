@@ -57,6 +57,7 @@ public:
     Status recv(void* p, Size cap, Size& got, uint32_t) noexcept override {
         got = 0u;
         if (!open_) return Status::Unavailable;
+        for (uint32_t i = 0u; i < recv_advance_ms; ++i) config::OsTimer::TickIsr();
         if (rx_pos_ >= rx_len_) return eof_ ? Status::Unavailable : Status::Timeout;
         Size n = 0u;
         auto* out = static_cast<uint8_t*>(p);
@@ -112,6 +113,7 @@ public:
     Size rx_len() const noexcept { return rx_len_; }
     void clear_tx() noexcept { tx_len_ = 0u; }
     uint32_t connect_advance_ms = 0u;
+    uint32_t recv_advance_ms = 0u;
 
 private:
     uint8_t rx_[4096]{};
@@ -1295,6 +1297,67 @@ void test_http() {
     http::Response r11{};
     check("zero content-length is complete body",
           c.get(f11, "http://example.com/", r11, nullptr, nullptr, 100u) == Status::Ok);
+
+    // Content-Length: переполнение, мусор и дубли отвергаются.
+    MockFactory f12;
+    const char cl_overflow[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n";
+    f12.tcp.push(cl_overflow, sizeof(cl_overflow) - 1u);
+    http::Response r12{};
+    check("content-length overflow rejected",
+          c.get(f12, "http://example.com/", r12) == Status::Corruption);
+    MockFactory f13;
+    const char cl_junk[] = "HTTP/1.1 200 OK\r\nContent-Length: 5x\r\n\r\nhello";
+    f13.tcp.push(cl_junk, sizeof(cl_junk) - 1u);
+    http::Response r13{};
+    check("content-length junk rejected",
+          c.get(f13, "http://example.com/", r13) == Status::Corruption);
+    MockFactory f14;
+    const char cl_dup[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello";
+    f14.tcp.push(cl_dup, sizeof(cl_dup) - 1u);
+    http::Response r14{};
+    check("duplicate content-length rejected",
+          c.get(f14, "http://example.com/", r14) == Status::Corruption);
+    MockFactory f15;
+    const char cl_dup_diff[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 1\r\n\r\nhello";
+    f15.tcp.push(cl_dup_diff, sizeof(cl_dup_diff) - 1u);
+    http::Response r15{};
+    check("conflicting content-length rejected",
+          c.get(f15, "http://example.com/", r15) == Status::Corruption);
+
+    // Слишком много заголовков.
+    char many_headers[1024]{};
+    Size mh = 0u;
+    auto append_hdr = [&](const char* s) noexcept {
+        while (*s != '\0' && mh + 1u < sizeof(many_headers)) many_headers[mh++] = *s++;
+    };
+    append_hdr("HTTP/1.1 200 OK\r\n");
+    for (int i = 0; i < 40; ++i) append_hdr("X-A: b\r\n");
+    append_hdr("\r\n");
+    MockFactory f16;
+    f16.tcp.push(many_headers, mh);
+    http::Response r16{};
+    check("too many headers rejected",
+          c.get(f16, "http://example.com/", r16) != Status::Ok);
+
+    // Общий дедлайн запроса: побайтовый медленный ответ не должен длиться вечно.
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1; tc.max_tick_ms = 1000; tc.default_tick_ms = 1;
+    check("HTTP timer init", config::OsTimer::Init(tc) == Status::Ok);
+    check("HTTP timer start", config::OsTimer::Start() == Status::Ok);
+    {
+        MockFactory f17;
+        const char slow[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        f17.tcp.push(slow, sizeof(slow) - 1u);
+        f17.tcp.recv_advance_ms = 30u;
+        http::Response r17{};
+        check("overall request deadline enforced",
+              c.get(f17, "http://example.com/", r17, nullptr, nullptr, 100u) ==
+                  Status::Timeout);
+    }
+    check("HTTP timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
 Size build_dns_reply(uint8_t* out, Size cap, const uint8_t* query, Size qn,
