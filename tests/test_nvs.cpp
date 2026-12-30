@@ -2,6 +2,8 @@
 #include "os/nvs/nvs.hpp"
 #include "os/nvs/nvs_cipher.hpp"
 #include "os/crypto/crc.hpp"
+#include "os/crypto/aes.hpp"
+#include "os/crypto/hmac.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -72,6 +74,125 @@ void test_fix_record_crc(uint8_t* rec) noexcept {
     rec[17] = static_cast<uint8_t>(c >> 8);
     rec[18] = static_cast<uint8_t>(c >> 16);
     rec[19] = static_cast<uint8_t>(c >> 24);
+}
+
+void test_put_u16(uint8_t* p, uint16_t v) noexcept {
+    p[0] = static_cast<uint8_t>(v);
+    p[1] = static_cast<uint8_t>(v >> 8);
+}
+void test_put_u32(uint8_t* p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>(v);
+    p[1] = static_cast<uint8_t>(v >> 8);
+    p[2] = static_cast<uint8_t>(v >> 16);
+    p[3] = static_cast<uint8_t>(v >> 24);
+}
+void test_put_u64(uint8_t* p, uint64_t v) noexcept {
+    for (uint8_t i = 0u; i < 8u; ++i) p[i] = static_cast<uint8_t>(v >> (8u * i));
+}
+uint64_t test_make_nonce(uint32_t seq, uint32_t bank, uint32_t pos) noexcept {
+    return (uint64_t(seq) << 32u) ^ (uint64_t(bank) << 63u) ^ uint64_t(pos);
+}
+
+bool test_seal_legacy(const uint8_t key[32], uint64_t nonce, const char* aad,
+                      const uint8_t* plain, Size len, uint8_t* out) noexcept {
+    uint8_t iv[16]{};
+    for (uint8_t i = 0u; i < 8u; ++i) iv[i] = static_cast<uint8_t>(nonce >> (8u * i));
+    crypto::Aes<crypto::AesKeySize::Aes128, crypto::AesMode::Ctr, false, false>
+        aes(key, iv);
+    if (!aes.valid()) return false;
+    Size out_len = 0u;
+    if (len != 0u) {
+        const Status st = aes.encrypt(plain, len, out, len, &out_len);
+        if (st != Status::Ok || out_len != len) return false;
+    }
+    crypto::HmacSha256 hmac(key + 16u, 16u);
+    hmac.update(aad, std::strlen(aad));
+    hmac.update(out, len);
+    uint8_t tag[crypto::HmacSha256OutSize]{};
+    hmac.finalize(tag);
+    std::memcpy(out + len, tag, nvs::AesCtrHmac::TagSize);
+    return true;
+}
+
+bool test_write_legacy_v2_bank(uint8_t* mem, Size mem_size, uint32_t bank,
+                               const uint8_t key32[32], const char* key,
+                               const char* value, uint16_t record_flags,
+                               uint32_t bank_seq, uint64_t record_nonce) noexcept {
+    if (mem == nullptr || mem_size < 2u * kBank || bank > 1u ||
+        key == nullptr || value == nullptr) return false;
+    const Size key_len = std::strlen(key);
+    const Size plain_len = std::strlen(value);
+    if (key_len == 0u || key_len > nvs::kMaxKeyLen || plain_len > nvs::kMaxValueLen) {
+        return false;
+    }
+    const bool encrypted = (record_flags & 0x02u) != 0u;
+    const Size value_len = plain_len + (encrypted ? nvs::AesCtrHmac::TagSize : 0u);
+
+    uint8_t hdr[nvs::kBankHeaderSize]{};
+    std::memset(hdr, 0xFF, sizeof(hdr));
+    test_put_u32(hdr, 0x4E564232u);  // "NVB2"
+    test_put_u16(hdr + 4u, 2u);
+    test_put_u16(hdr + 6u, 1u);
+    test_put_u32(hdr + 8u, bank_seq);
+    test_put_u32(hdr + 12u, nvs::kBankFlagEncrypted);
+    test_put_u32(hdr + 28u, crypto::Crc32Zlib::compute(hdr, 28u));
+    std::memcpy(mem + bank * kBank, hdr, sizeof(hdr));
+
+    const uint32_t key_pad = static_cast<uint32_t>((key_len + 3u) & ~3u);
+    const uint32_t data_len = nvs::kRecordHeaderSize + key_pad +
+                              static_cast<uint32_t>(value_len);
+    uint8_t rec[640]{};
+    if (data_len > sizeof(rec) || data_len > kBank - nvs::kBankHeaderSize) return false;
+    test_put_u32(rec, nvs::kRecordMagic);
+    rec[4] = static_cast<uint8_t>(key_len);
+    rec[5] = static_cast<uint8_t>(record_flags);
+    test_put_u16(rec + 6u, static_cast<uint16_t>(value_len));
+    test_put_u64(rec + 8u, record_nonce);
+    test_put_u32(rec + 20u, 0u);
+    std::memcpy(rec + nvs::kRecordHeaderSize, key, key_len);
+    uint8_t* value_at = rec + nvs::kRecordHeaderSize + key_pad;
+    if (encrypted) {
+        if (!test_seal_legacy(key32, record_nonce, key,
+                              reinterpret_cast<const uint8_t*>(value),
+                              plain_len, value_at)) {
+            return false;
+        }
+    } else {
+        std::memcpy(value_at, value, plain_len);
+    }
+    test_fix_record_crc(rec);
+    std::memcpy(mem + bank * kBank + nvs::kBankHeaderSize, rec, data_len);
+    return true;
+}
+
+bool test_write_legacy_v1_bank(uint8_t* mem, Size mem_size, uint32_t bank,
+                               uint32_t bank_seq, const char* key,
+                               const char* value) noexcept {
+    if (mem == nullptr || mem_size < 2u * kBank || bank > 1u ||
+        key == nullptr || value == nullptr) return false;
+    const Size key_len = std::strlen(key);
+    const Size value_len = std::strlen(value);
+    if (key_len == 0u || key_len >= 16u || value_len > nvs::kMaxValueLen) return false;
+
+    uint8_t hdr[nvs::kBankHeaderSize]{};
+    std::memset(hdr, 0xFF, sizeof(hdr));
+    test_put_u32(hdr, 0x4E564231u);  // "NVB1"
+    test_put_u16(hdr + 4u, 1u);
+    test_put_u32(hdr + 6u, bank_seq);
+    test_put_u32(hdr + 10u, crypto::Crc32Zlib::compute(hdr, 10u));
+    std::memcpy(mem + bank * kBank, hdr, sizeof(hdr));
+
+    uint8_t rec[640]{};
+    const uint32_t total = 32u + static_cast<uint32_t>((value_len + 3u) & ~3u);
+    if (total > sizeof(rec) || total > kBank - nvs::kBankHeaderSize) return false;
+    test_put_u32(rec, 0x4E565331u);  // "NVS1"
+    std::memcpy(rec + 4u, key, key_len);
+    test_put_u16(rec + 20u, static_cast<uint16_t>(value_len));
+    test_put_u16(rec + 22u, 0u);
+    test_put_u32(rec + 28u, crypto::Crc32Zlib::compute(rec, 28u));
+    std::memcpy(rec + 32u, value, value_len);
+    std::memcpy(mem + bank * kBank + nvs::kBankHeaderSize, rec, total);
+    return true;
 }
 
 nvs::Store* g_migrate_store = nullptr;
@@ -499,6 +620,181 @@ int main() {
         check("rotate old key rejected after compact",
               rot_old_after.get("token", rb, sizeof(rb), rlen) == Status::Corruption);
         rot_old_after.deinit();
+    }
+
+    // ── Совместимость: старые банки v1/v2 читаются и мигрируют в v3 ──
+    {
+        uint8_t compat_key[32]{};
+        uint8_t compat_wrong_key[32]{};
+        for (uint32_t i = 0u; i < sizeof(compat_key); ++i) {
+            compat_key[i] = static_cast<uint8_t>(0x70u + i);
+            compat_wrong_key[i] = static_cast<uint8_t>(0xB0u + i);
+        }
+        nvs::AesCtrHmac compat_cipher(compat_key);
+        nvs::AesCtrHmac compat_wrong(compat_wrong_key);
+        char cbuf[64]{};
+        Size clen = 0u;
+        const char* ckey = "legacy_secret";
+        const char* cval = "LEGACY-SECRET-42";
+
+        // Старая зашифрованная запись v2: старый MAC (AAD = ключ).
+        {
+            static uint8_t legacy_data[2u * kBank]{};
+            std::memset(legacy_data, 0xFF, sizeof(legacy_data));
+            ota::MemoryStorage legacy_mem;
+            legacy_mem.attach(legacy_data, sizeof(legacy_data), false);
+            nvs::Config lcfg{&legacy_mem, kBank};
+            lcfg.cipher = &compat_cipher;
+            nvs::Config lwrong_cfg{&legacy_mem, kBank};
+            lwrong_cfg.cipher = &compat_wrong;
+            nvs::Config lnone_cfg{&legacy_mem, kBank};
+            const uint64_t nonce = test_make_nonce(1u, 0u, nvs::kBankHeaderSize);
+            check("legacy v2 fixture",
+                  test_write_legacy_v2_bank(legacy_data, sizeof(legacy_data), 0u,
+                                            compat_key, ckey, cval, 0x02u, 1u,
+                                            nonce));
+            check("legacy v2 header", test_get_u32(legacy_data) == 0x4E564232u);
+
+            nvs::Store lnone;
+            check("legacy no cipher init", lnone.init(lnone_cfg) == Status::Ok);
+            check("legacy no cipher rejected",
+                  lnone.get(ckey, cbuf, sizeof(cbuf), clen) == Status::NotSupported);
+            check("legacy no cipher no migration",
+                  test_get_u32(legacy_data) == 0x4E564232u);
+            lnone.deinit();
+
+            nvs::Store lwrong;
+            check("legacy wrong key init", lwrong.init(lwrong_cfg) == Status::Ok);
+            check("legacy wrong key rejected",
+                  lwrong.get(ckey, cbuf, sizeof(cbuf), clen) == Status::Corruption);
+            check("legacy wrong key set rejected",
+                  lwrong.set("new_key", "x", 1u) == Status::Corruption);
+            check("legacy wrong key erase rejected",
+                  lwrong.erase_key(ckey) == Status::Corruption);
+            check("legacy wrong key no migration",
+                  test_get_u32(legacy_data) == 0x4E564232u);
+            lwrong.deinit();
+
+            nvs::Store lup;
+            check("legacy v2 upgrade init", lup.init(lcfg) == Status::Ok);
+            check("legacy v2 upgraded",
+                  test_get_u32(legacy_data + kBank) == nvs::kBankMagic &&
+                  test_get_u16(legacy_data + kBank + 4u) == nvs::kFormatVersion);
+            check("legacy v2 value",
+                  lup.get(ckey, cbuf, sizeof(cbuf), clen) == Status::Ok &&
+                  clen == std::strlen(cval) &&
+                  std::memcmp(cbuf, cval, clen) == 0);
+            check("legacy v2 active plaintext absent",
+                  !contains_bytes(legacy_data + kBank, kBank, cval));
+            lup.deinit();
+
+            nvs::Store lwrong_after;
+            check("legacy wrong key after upgrade init",
+                  lwrong_after.init(lwrong_cfg) == Status::Ok);
+            check("legacy wrong key after upgrade rejected",
+                  lwrong_after.get(ckey, cbuf, sizeof(cbuf), clen) ==
+                      Status::Corruption);
+            lwrong_after.deinit();
+
+            nvs::Store lpersist;
+            check("legacy v3 reinit", lpersist.init(lcfg) == Status::Ok);
+            check("legacy v3 value",
+                  lpersist.get(ckey, cbuf, sizeof(cbuf), clen) == Status::Ok &&
+                  clen == std::strlen(cval) &&
+                  std::memcmp(cbuf, cval, clen) == 0);
+            lpersist.deinit();
+        }
+
+        // Банк v2 после компакции старой прошивки: nonce от seq-1.
+        {
+            static uint8_t old_nonce_data[2u * kBank]{};
+            std::memset(old_nonce_data, 0xFF, sizeof(old_nonce_data));
+            ota::MemoryStorage old_nonce_mem;
+            old_nonce_mem.attach(old_nonce_data, sizeof(old_nonce_data), false);
+            nvs::Config ncfg{&old_nonce_mem, kBank};
+            ncfg.cipher = &compat_cipher;
+            const char* nkey = "compacted_old";
+            const char* nval = "OLD-COMPACTED-7";
+            check("legacy old-nonce fixture",
+                  test_write_legacy_v2_bank(
+                      old_nonce_data, sizeof(old_nonce_data), 0u, compat_key,
+                      nkey, nval, 0x02u, 2u,
+                      test_make_nonce(1u, 0u, nvs::kBankHeaderSize)));
+            nvs::Store nstore;
+            check("legacy old-nonce init", nstore.init(ncfg) == Status::Ok);
+            check("legacy old-nonce value",
+                  nstore.get(nkey, cbuf, sizeof(cbuf), clen) == Status::Ok &&
+                  clen == std::strlen(nval) &&
+                  std::memcmp(cbuf, nval, clen) == 0);
+            check("legacy old-nonce migrated",
+                  nstore.bank_seq() == 3u &&
+                  test_get_u32(old_nonce_data + kBank) == nvs::kBankMagic);
+            nstore.deinit();
+        }
+
+        // Банк v2 старой прошивки после компакции до B3: флаг шифрования
+        // потерян, значение лежит открытым текстом.
+        {
+            static uint8_t plain_legacy_data[2u * kBank]{};
+            std::memset(plain_legacy_data, 0xFF, sizeof(plain_legacy_data));
+            ota::MemoryStorage plain_legacy_mem;
+            plain_legacy_mem.attach(plain_legacy_data, sizeof(plain_legacy_data), false);
+            nvs::Config pcfg{&plain_legacy_mem, kBank};
+            pcfg.cipher = &compat_cipher;
+            nvs::Config pwrong_cfg{&plain_legacy_mem, kBank};
+            pwrong_cfg.cipher = &compat_wrong;
+            const char* pkey = "legacy_plain";
+            const char* pval = "LEGACY-PLAIN-7";
+            check("legacy plain fixture",
+                  test_write_legacy_v2_bank(
+                      plain_legacy_data, sizeof(plain_legacy_data), 0u,
+                      compat_key, pkey, pval, 0u, 2u,
+                      test_make_nonce(1u, 0u, nvs::kBankHeaderSize)));
+            nvs::Store pstore;
+            check("legacy plain init", pstore.init(pcfg) == Status::Ok);
+            check("legacy plain value",
+                  pstore.get(pkey, cbuf, sizeof(cbuf), clen) == Status::Ok &&
+                  clen == std::strlen(pval) &&
+                  std::memcmp(cbuf, pval, clen) == 0);
+            check("legacy plain upgraded",
+                  test_get_u32(plain_legacy_data + kBank) == nvs::kBankMagic &&
+                  test_get_u16(plain_legacy_data + kBank + 4u) ==
+                      nvs::kFormatVersion);
+            check("legacy plain active plaintext absent",
+                  !contains_bytes(plain_legacy_data + kBank, kBank, pval));
+            pstore.deinit();
+
+            nvs::Store pwrong;
+            check("legacy plain wrong key init", pwrong.init(pwrong_cfg) == Status::Ok);
+            check("legacy plain wrong key rejected",
+                  pwrong.get(pkey, cbuf, sizeof(cbuf), clen) == Status::Corruption);
+            pwrong.deinit();
+        }
+
+        // Банк v1 по-прежнему читается и переписывается в текущий формат.
+        {
+            static uint8_t v1_data[2u * kBank]{};
+            std::memset(v1_data, 0xFF, sizeof(v1_data));
+            ota::MemoryStorage v1_mem;
+            v1_mem.attach(v1_data, sizeof(v1_data), false);
+            nvs::Config v1cfg{&v1_mem, kBank};
+            const char* v1key = "legacy_v1";
+            const char* v1val = "OLD-V1-VALUE";
+            check("legacy v1 fixture",
+                  test_write_legacy_v1_bank(v1_data, sizeof(v1_data), 0u, 1u,
+                                            v1key, v1val));
+            nvs::Store v1store;
+            check("legacy v1 init", v1store.init(v1cfg) == Status::Ok);
+            check("legacy v1 value",
+                  v1store.get(v1key, cbuf, sizeof(cbuf), clen) == Status::Ok &&
+                  clen == std::strlen(v1val) &&
+                  std::memcmp(cbuf, v1val, clen) == 0);
+            check("legacy v1 migrated",
+                  v1store.bank_seq() == 2u &&
+                  test_get_u32(v1_data + kBank) == nvs::kBankMagic &&
+                  test_get_u16(v1_data + kBank + 4u) == nvs::kFormatVersion);
+            v1store.deinit();
+        }
     }
 
     // ── InternalFlashStorage: тот же путь, что у board::nvs() ──

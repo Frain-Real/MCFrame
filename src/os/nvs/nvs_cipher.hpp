@@ -39,8 +39,15 @@ public:
                 const void* cipher, Size len, void* out,
                 Size& plain_len) noexcept override;
 
+    Status open_legacy(uint64_t nonce, const void* aad, Size aad_len,
+                       const void* cipher, Size len, void* out,
+                       Size& plain_len) noexcept override;
+
 private:
     void iv_from_nonce(uint64_t nonce, uint8_t iv[16]) const noexcept;
+    Status open_impl(uint64_t nonce, const void* aad, Size aad_len,
+                     const void* cipher, Size len, void* out,
+                     Size& plain_len, bool legacy) noexcept;
 
     uint8_t aes_key_[16]{};
     uint8_t mac_key_[16]{};

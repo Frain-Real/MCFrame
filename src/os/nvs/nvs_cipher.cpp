@@ -76,6 +76,18 @@ Status AesCtrHmac::seal(uint64_t nonce, const void* aad, Size aad_len,
 Status AesCtrHmac::open(uint64_t nonce, const void* aad, Size aad_len,
                         const void* cipher, Size len, void* out,
                         Size& plain_len) noexcept {
+    return open_impl(nonce, aad, aad_len, cipher, len, out, plain_len, false);
+}
+
+Status AesCtrHmac::open_legacy(uint64_t nonce, const void* aad, Size aad_len,
+                               const void* cipher, Size len, void* out,
+                               Size& plain_len) noexcept {
+    return open_impl(nonce, aad, aad_len, cipher, len, out, plain_len, true);
+}
+
+Status AesCtrHmac::open_impl(uint64_t nonce, const void* aad, Size aad_len,
+                             const void* cipher, Size len, void* out,
+                             Size& plain_len, bool legacy) noexcept {
     plain_len = 0u;
     if (cipher == nullptr || out == nullptr || len < TagSize) return Status::InvalidArg;
 
@@ -83,7 +95,11 @@ Status AesCtrHmac::open(uint64_t nonce, const void* aad, Size aad_len,
     const Size body = len - TagSize;
 
     crypto::HmacSha256 hmac(mac_key_, sizeof(mac_key_));
-    mac_update_prefix(hmac, nonce, aad, aad_len);
+    if (legacy) {
+        if (aad != nullptr && aad_len != 0u) hmac.update(aad, aad_len);
+    } else {
+        mac_update_prefix(hmac, nonce, aad, aad_len);
+    }
     hmac.update(in, body);
     uint8_t tag[crypto::HmacSha256OutSize]{};
     hmac.finalize(tag);
