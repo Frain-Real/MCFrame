@@ -127,15 +127,21 @@ public:
     }
 
     Status send(const void* data, Size len, Size& sent) noexcept override {
+        sent = 0u;
         if (!connected_ || tls_ == nullptr || raw_ == nullptr) return Status::Unavailable;
         (void)raw_;
-        return tls_->send(data, len, sent);
+        const Status st = tls_->send(data, len, sent);
+        if (st != Status::Ok) sent = 0u;
+        return st;
     }
 
     Status recv(void* data, Size cap, Size& received,
                 uint32_t timeout_ms) noexcept override {
+        received = 0u;
         if (!connected_ || tls_ == nullptr) return Status::Unavailable;
-        return tls_->recv(data, cap, received, timeout_ms);
+        const Status st = tls_->recv(data, cap, received, timeout_ms);
+        if (st != Status::Ok) received = 0u;
+        return st;
     }
 
     Status send_to(const Endpoint&, const void*, Size, Size&) noexcept override {

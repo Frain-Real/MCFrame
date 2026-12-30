@@ -440,13 +440,22 @@ public:
     }
     Status send(const void* data, Size len, Size& sent) noexcept override {
         if (!active) return Status::Unavailable;
+        if (send_status != Status::Ok) {
+            sent = 7u;
+            return send_status;
+        }
         sent = len;
         last_len = len;
         if (data != nullptr && len > 0u) last_byte = static_cast<const uint8_t*>(data)[len - 1u];
         return Status::Ok;
     }
-    Status recv(void* data, Size cap, Size& got, uint32_t) noexcept override {
+    Status recv(void* data, Size cap, Size& got, uint32_t timeout_ms) noexcept override {
+        recv_timeout_seen = timeout_ms;
         if (!active) return Status::Unavailable;
+        if (recv_status != Status::Ok) {
+            got = 7u;
+            return recv_status;
+        }
         static const char kReply[] = "tls";
         Size n = sizeof(kReply) - 1u;
         if (n > cap) n = cap;
@@ -462,6 +471,9 @@ public:
     void* on_start_ctx = nullptr;
     char host_name[64]{};
     uint32_t timeout_seen = 0u;
+    uint32_t recv_timeout_seen = 0xFFFFFFFFu;
+    Status send_status = Status::Ok;
+    Status recv_status = Status::Ok;
     Size last_len = 0u;
     uint8_t last_byte = 0u;
 };
@@ -539,6 +551,14 @@ void test_tls_layer() {
     Socket* s = nullptr;
     check("TLS create", tls.create(Protocol::Tcp, s) == Status::Ok && s != nullptr);
     check("TLS UDP rejected", tls.create(Protocol::Udp, s) == Status::NotSupported);
+    Size zsent = 9u;
+    uint8_t zbuf[2]{};
+    Size zgot = 9u;
+    check("TLS send unconnected zeroes sent",
+          s != nullptr && s->send("abc", 3u, zsent) == Status::Unavailable && zsent == 0u);
+    check("TLS recv unconnected zeroes received",
+          s != nullptr && s->recv(zbuf, sizeof(zbuf), zgot, 0u) == Status::Unavailable &&
+          zgot == 0u);
     check("TLS connect", s != nullptr && s->connect(ep, 100u) == Status::Ok);
     Size sent = 0u;
     check("TLS send", s != nullptr && s->send("abc", 3u, sent) == Status::Ok && sent == 3u);
@@ -546,6 +566,22 @@ void test_tls_layer() {
     Size got = 0u;
     check("TLS recv", s != nullptr && s->recv(buf, sizeof(buf), got, 100u) == Status::Ok &&
           got == 3u && buf[0] == 't' && buf[2] == 's');
+    provider.sessions[0].recv_timeout_seen = 0xFFFFFFFFu;
+    check("TLS recv forwards timeout=0",
+          s != nullptr && provider.sessions[0].recv_timeout_seen == 0xFFFFFFFFu &&
+          s->recv(zbuf, sizeof(zbuf), zgot, 0u) == Status::Ok &&
+          provider.sessions[0].recv_timeout_seen == 0u);
+    provider.sessions[0].send_status = Status::Busy;
+    zsent = 9u;
+    check("TLS send error zeroes sent",
+          s != nullptr && s->send("abc", 3u, zsent) == Status::Busy && zsent == 0u);
+    provider.sessions[0].send_status = Status::Ok;
+    provider.sessions[0].recv_status = Status::Timeout;
+    zgot = 9u;
+    check("TLS recv error zeroes received",
+          s != nullptr && s->recv(zbuf, sizeof(zbuf), zgot, 100u) == Status::Timeout &&
+          zgot == 0u);
+    provider.sessions[0].recv_status = Status::Ok;
     s->close();
     check("TLS released", !provider.any_used());
 }
