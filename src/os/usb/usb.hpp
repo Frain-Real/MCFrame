@@ -260,16 +260,57 @@ private:
         return Status::InvalidArg;
     }
 
+    // Ищем interface descriptor (type 4) с заданным номером/alt в текущем
+    // configuration descriptor (в т.ч. composite после переписывания номеров).
+    bool interface_exists(uint16_t iface) const noexcept {
+        Size n = 0u;
+        const uint8_t* d = (cls_ != nullptr) ? cls_->config_descriptor(n) : nullptr;
+        if (d == nullptr || n < 9u) return false;
+        Size pos = 9u;
+        while (pos + 2u <= n) {
+            const Size len = d[pos];
+            if (len < 2u || pos + len > n) break;
+            if (d[pos + 1u] == 4u && len >= 9u &&
+                static_cast<uint16_t>(d[pos + 2u]) == iface) {
+                return true;
+            }
+            pos += len;
+        }
+        return false;
+    }
+
+    bool interface_has_alt(uint16_t iface, uint8_t alt) const noexcept {
+        Size n = 0u;
+        const uint8_t* d = (cls_ != nullptr) ? cls_->config_descriptor(n) : nullptr;
+        if (d == nullptr || n < 9u) return false;
+        Size pos = 9u;
+        while (pos + 2u <= n) {
+            const Size len = d[pos];
+            if (len < 2u || pos + len > n) break;
+            if (d[pos + 1u] == 4u && len >= 9u &&
+                static_cast<uint16_t>(d[pos + 2u]) == iface &&
+                d[pos + 3u] == alt) {
+                return true;
+            }
+            pos += len;
+        }
+        return false;
+    }
+
     Status get_interface(const Setup& s) noexcept {
+        if (!interface_exists(s.index)) return Status::InvalidArg;
         uint8_t alt = 0u;
         if (s.index < kMaxInterfaces) alt = alt_setting_[s.index];
         return ep0_reply(&alt, 1u);
     }
 
     Status set_interface(const Setup& s) noexcept {
-        if (s.index < kMaxInterfaces) {
-            alt_setting_[s.index] = static_cast<uint8_t>(s.value & 0xFFu);
-        }
+        // SET_INTERFACE с несуществующим alt setting/интерфейсом должен
+        // завершаться STALL, а не молча менять состояние.
+        if (s.value > 0xFFu) return Status::InvalidArg;
+        const uint8_t alt = static_cast<uint8_t>(s.value);
+        if (!interface_has_alt(s.index, alt)) return Status::InvalidArg;
+        if (s.index < kMaxInterfaces) alt_setting_[s.index] = alt;
         cls_->set_interface(s.index);
         return status_ok();
     }

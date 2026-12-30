@@ -164,10 +164,13 @@ public:
     uint32_t set_calls = 0u;
 
 private:
-    static constexpr uint8_t desc_[27] = {
-        9u, 2u, 27u, 0u, 2u, 1u, 0u, 0x80u, 50u,
+    // Интерфейс 0: alt 0 и 1; интерфейс 1: alt 0 и 2 (для проверки alt setting).
+    static constexpr uint8_t desc_[45] = {
+        9u, 2u, 45u, 0u, 2u, 1u, 0u, 0x80u, 50u,
         9u, 4u, 0u, 0u, 0u, 0xFFu, 0u, 0u, 0u,
-        9u, 4u, 1u, 0u, 0u, 0xFFu, 0u, 0u, 0u
+        9u, 4u, 0u, 1u, 0u, 0xFFu, 0u, 0u, 0u,
+        9u, 4u, 1u, 0u, 0u, 0xFFu, 0u, 0u, 0u,
+        9u, 4u, 1u, 2u, 0u, 0xFFu, 0u, 0u, 0u
     };
 };
 
@@ -352,6 +355,17 @@ void test_interface_requests() {
           dev.setup(mk(0x00, 9, 1)) == Status::Ok &&
           dev.setup(mk(0x81, 0x0A, 0, 0, 1)) == Status::Ok &&
           hal.ep0[0] == 0u);
+    check("SET_INTERFACE rejects missing alternate setting",
+          dev.setup(mk(0x01, 0x0B, 3, 0, 0)) == Status::InvalidArg &&
+          probe.set_calls == 2u);
+    check("SET_INTERFACE rejects unknown interface",
+          dev.setup(mk(0x01, 0x0B, 0, 5, 0)) == Status::InvalidArg &&
+          probe.set_calls == 2u);
+    check("SET_INTERFACE rejects value > 255",
+          dev.setup(mk(0x01, 0x0B, 0x0100, 0, 0)) == Status::InvalidArg &&
+          probe.set_calls == 2u);
+    check("GET_INTERFACE rejects unknown interface",
+          dev.setup(mk(0x81, 0x0A, 0, 5, 1)) == Status::InvalidArg);
 }
 
 void test_composite() {
