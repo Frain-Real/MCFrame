@@ -439,11 +439,13 @@ typedef struct {
 #if defined(MCFRAME_SOC_STM32G4)
 #define MCFRAME_PWR_CR1 (PWR->CR1)
 #define MCFRAME_RTC_ICSR (RTC->ICSR)
+#define MCFRAME_RTC_WUTF (RTC->SR & RTC_WUTF)
 #define MCFRAME_RTC_CLEAR_WUTF() do { RTC->SCR = RTC_SCR_CWUTF; } while (0)
 #define MCFRAME_RTC_BKP(i) (TAMP->BKP[(i)])
 #else
 #define MCFRAME_PWR_CR1 (PWR->CR)
 #define MCFRAME_RTC_ICSR (RTC->ISR)
+#define MCFRAME_RTC_WUTF (RTC->ISR & RTC_ISR_WUTF)
 #define MCFRAME_RTC_CLEAR_WUTF() do { RTC->ISR &= ~RTC_ISR_WUTF; } while (0)
 #define MCFRAME_RTC_BKP(i) (RTC->BKP[(i)])
 #endif

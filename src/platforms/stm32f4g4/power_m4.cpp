@@ -107,6 +107,10 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     RTC->CR = (RTC->CR & ~RTC_CR_WUCKSEL) | RTC_CR_WUCKSEL_CK_SPRE;
     MCFRAME_RTC_CLEAR_WUTF();
     RTC->WUTR = secs - 1u;
+    // Фаза секундного счётчика нужна, чтобы вернуть фактически проспанное
+    // время, а не запрошенное: будильник срабатывает на следующей границе
+    // ck_spre, поэтому WUTR=secs-1 даёт от (secs-1) до secs секунд.
+    const uint32_t ssr_phase = RTC->SSR & 0xFFFFu;
     RTC->CR |= RTC_CR_WUTE | RTC_CR_WUTIE;
     RTC->WPR = 0xFFu;
 
@@ -128,6 +132,7 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     __DSB();
     __WFI();
     SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
+    const bool rtc_wakeup = MCFRAME_RTC_WUTF != 0u;
 
     // После STOP ядро снова на HSI: восстановить PLL/часы.
     if (!restore_clock(clock)) SystemCoreClock = 16000000u;
@@ -140,7 +145,16 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     RTC->CR &= ~(RTC_CR_WUTE | RTC_CR_WUTIE);
     MCFRAME_RTC_CLEAR_WUTF();
     RTC->WPR = 0xFFu;
-    return max_ms;
+    if (!rtc_wakeup) return 0u;
+    // Будильник отсчитывает (WUTR+1) периодов ck_spre; первый тик придёт
+    // через ((SSR+1)/(PREDIV_S+1)) секунды. Это и есть фактическое время.
+    const uint32_t prediv_s = RTC->PRER & 0x7FFFu;
+    uint32_t ssr = ssr_phase;
+    if (ssr > prediv_s) ssr = prediv_s;
+    const uint32_t ticks = prediv_s + 1u;
+    const uint32_t frac_ms = static_cast<uint32_t>(
+        (static_cast<uint64_t>(ssr + 1u) * 1000u + ticks / 2u) / ticks);
+    return (secs - 1u) * 1000u + frac_ms;
 }
 PowerOps kPowerOps{&power_caps, &power_sysclk, &power_profile,
                          &power_horizon, &power_granularity, &power_deep_sleep};

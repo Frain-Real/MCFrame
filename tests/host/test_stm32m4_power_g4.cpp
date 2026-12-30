@@ -43,7 +43,9 @@ void fakeWfi() noexcept {
     g_rcc.regs.CFGR = 0u;
     g_flash.regs.ACR = 0u;
     SystemCoreClock = 16000000u;
-    if (g_core.wake_timer_configured_at_wfi && g_core.wake_irq_enabled_at_wfi &&
+    if (g_core.wake_without_rtc) {
+        // Постороннее прерывание вывело ядро из STOP до срабатывания RTC.
+    } else if (g_core.wake_timer_configured_at_wfi && g_core.wake_irq_enabled_at_wfi &&
         g_core.wake_exti_enabled_at_wfi) {
         g_rtc.fire_wakeup();
         g_exti.raise(RTC_WAKEUP_EXTI_LINE);
@@ -86,8 +88,9 @@ static void reset_all() noexcept {
 
 static void test_g4_wakeup_source() noexcept {
     reset_all();
+    g_rtc.set_ssr(255u);   // старт на границе секунды
     const uint32_t slept = embed::platform::power_deep_sleep(5000u);
-    EXPECT(slept == 5000u, "G4 deep sleep reports requested ms");
+    EXPECT(slept == 5000u, "G4 deep sleep reports actual elapsed ms");
     EXPECT(g_core.deep_wfi_calls == 1u, "G4 enters WFI once");
     EXPECT(!g_core.stuck_in_stop, "G4 wakeup source armed before STOP");
     EXPECT(g_core.wucksel_at_wfi == RTC_CR_WUCKSEL_CK_SPRE,
@@ -135,6 +138,7 @@ static void test_g4_clock_restore_with_hse_pll() noexcept {
     g_rcc.regs.CFGR = cfgr;
     g_flash.regs.ACR = 0x5u;
     SystemCoreClock = 170000000u;
+    g_rtc.set_ssr(255u);
 
     const uint32_t slept = embed::platform::power_deep_sleep(2000u);
     EXPECT(slept == 2000u, "G4 clock-restore sleep completed");
@@ -153,11 +157,33 @@ static void test_g4_clock_restore_with_hse_pll() noexcept {
     EXPECT(SystemCoreClock == 170000000u, "G4 SystemCoreClock restored");
 }
 
+static void test_g4_rounding_and_non_rtc() noexcept {
+    reset_all();
+    g_rtc.set_ssr(127u);
+    uint32_t slept = embed::platform::power_deep_sleep(1008u);
+    EXPECT(g_core.wutr_at_wfi == 1u, "G4 1008 ms programs WUTR=1");
+    EXPECT(slept == 1500u, "G4 1008 ms with half-second phase sleeps 1500 ms");
+
+    reset_all();
+    g_rtc.set_ssr(255u);
+    g_core.wake_without_rtc = true;
+    slept = embed::platform::power_deep_sleep(5000u);
+    EXPECT(slept == 0u, "G4 non-RTC wakeup reports 0 elapsed time");
+    EXPECT(!g_nvic.enabled(RTC_WKUP_IRQn), "G4 non-RTC path disables IRQ");
+    EXPECT(!g_exti.enabled(RTC_WAKEUP_EXTI_LINE), "G4 non-RTC path masks EXTI22");
+    EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE), "G4 non-RTC path clears EXTI22");
+    EXPECT(g_rtc.wutf() == 0u, "G4 non-RTC path clears WUTF");
+    EXPECT((g_rtc.cr() & (RTC_CR_WUTE | RTC_CR_WUTIE)) == 0u,
+           "G4 non-RTC path disables wakeup timer");
+    EXPECT(!g_rtc.unlocked(), "G4 non-RTC path restores RTC write protection");
+}
+
 int main() {
     test_g4_wakeup_source();
     test_g4_rtc_uses_tamp_backup();
     test_g4_rtc_uninitialized();
     test_g4_clock_restore_with_hse_pll();
+    test_g4_rounding_and_non_rtc();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

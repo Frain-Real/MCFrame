@@ -127,11 +127,11 @@ public:
     };
 #else
     enum : uint8_t {
-        kTr = 0, kDr, kCr, kIsr, kPrer, kWutr, kWpr,
+        kTr = 0, kDr, kCr, kIsr, kPrer, kWutr, kWpr, kSsr,
         kBkpFirst, kRegCount = kBkpFirst + 20
     };
     struct Regs {
-        Reg<RtcModel> TR, DR, CR, ISR, PRER, WUTR, WPR;
+        Reg<RtcModel> TR, DR, CR, ISR, PRER, WUTR, WPR, SSR;
         Reg<RtcModel> BKP[20];
     };
 #endif
@@ -157,6 +157,7 @@ public:
         regs.PRER.bind(this, kPrer);
         regs.WUTR.bind(this, kWutr);
         regs.WPR.bind(this, kWpr);
+        regs.SSR.bind(this, kSsr);
         for (uint8_t i = 0; i < 20; ++i) regs.BKP[i].bind(this, kBkpFirst + i);
 #endif
     }
@@ -254,6 +255,7 @@ public:
     uint32_t wutr() const noexcept { return val_[kWutr]; }
     uint32_t wucksel() const noexcept { return val_[kCr] & RTC_CR_WUCKSEL; }
     bool wake_enabled() const noexcept { return (val_[kCr] & RTC_CR_WUTE) != 0u; }
+    void set_ssr(uint32_t value) noexcept { val_[kSsr] = value; }
 
     Regs regs;
 
@@ -538,6 +540,7 @@ struct CoreModel {
     bool wake_timer_configured_at_wfi = false;
     bool wake_irq_enabled_at_wfi = false;
     bool wake_exti_enabled_at_wfi = false;
+    bool wake_without_rtc = false;
     uint32_t wucksel_at_wfi = 0u;
     uint32_t wutr_at_wfi = 0u;
     uint32_t pwr_lpms_at_wfi = 0u;
@@ -550,6 +553,7 @@ struct CoreModel {
         wake_timer_configured_at_wfi = false;
         wake_irq_enabled_at_wfi = false;
         wake_exti_enabled_at_wfi = false;
+        wake_without_rtc = false;
         wucksel_at_wfi = wutr_at_wfi = 0u;
         pwr_lpms_at_wfi = 0u;
         pwr_db_in_stop_at_wfi = false;
@@ -593,11 +597,13 @@ void fakeWfi() noexcept;
 #if defined(MCFRAME_SOC_STM32G4)
 #define MCFRAME_PWR_CR1     (::embed::test::g_pwr.regs.CR1)
 #define MCFRAME_RTC_ICSR    (::embed::test::g_rtc.regs.ICSR)
+#define MCFRAME_RTC_WUTF    (::embed::test::g_rtc.wutf() != 0u)
 #define MCFRAME_RTC_CLEAR_WUTF() do { ::embed::test::g_rtc.regs.SCR = RTC_SCR_CWUTF; } while (0)
 #define MCFRAME_RTC_BKP(i)  (::embed::test::g_tamp.regs.BKP[(i)])
 #else
 #define MCFRAME_PWR_CR1     (::embed::test::g_pwr.regs.CR)
 #define MCFRAME_RTC_ICSR    (::embed::test::g_rtc.regs.ISR)
+#define MCFRAME_RTC_WUTF    (::embed::test::g_rtc.wutf() != 0u)
 #define MCFRAME_RTC_CLEAR_WUTF() do { ::embed::test::g_rtc.regs.ISR &= ~RTC_ISR_WUTF; } while (0)
 #define MCFRAME_RTC_BKP(i)  (::embed::test::g_rtc.regs.BKP[(i)])
 #endif
