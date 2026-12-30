@@ -21,6 +21,24 @@ jobs:
       - name: Tests (ASan/UBSan в Debug, LTO в Release)
         run: ctest --test-dir .build/mock --output-on-failure
 
+  mock-32bit:
+    name: mock-32bit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (32-bit)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-multilib lib32asan8 lib32ubsan1
+
+      - name: Configure + build (32-bit, ASan/UBSan)
+        run: ./build.sh mock Debug -DMCFRAME_32BIT=ON
+
+      - name: Tests (32-bit)
+        run: ctest --test-dir .build/mock --output-on-failure
+
   options:
     name: option-${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -103,6 +121,8 @@ jobs:
   sanitizers:
     name: sanitizers
     runs-on: ubuntu-24.04
+    env:
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
       - uses: actions/checkout@v4
 
@@ -294,16 +314,29 @@ jobs:
         run: |
           cmake -S . -B .build/fuzz -DMCU_TARGET=mock -DCMAKE_BUILD_TYPE=Debug \
             -DMCFRAME_FUZZ=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          cmake --build .build/fuzz --target fuzz_http_url fuzz_ota_payload -j2
+          cmake --build .build/fuzz -j2
       - name: Run smoke iterations
         run: |
-          mkdir -p .build/fuzz/corpus/http .build/fuzz/corpus/ota
-          .build/fuzz/tests/fuzz/fuzz_http_url -runs=2000 .build/fuzz/corpus/http
-          .build/fuzz/tests/fuzz/fuzz_ota_payload -runs=2000 .build/fuzz/corpus/ota
+          mapfile -t fuzzers < <(find .build/fuzz/tests/fuzz -maxdepth 1 \
+            -type f -name 'fuzz_*' -executable | sort)
+          if (( ${#fuzzers[@]} == 0 )); then
+            echo "fuzz-цели не найдены" >&2
+            exit 1
+          fi
+          for fuzzer in "${fuzzers[@]}"; do
+            name="$(basename "$fuzzer")"
+            corpus=".build/fuzz/corpus/${name#fuzz_}"
+            mkdir -p "$corpus"
+            echo "::group::$name"
+            "$fuzzer" -runs=2000 "$corpus"
+            echo "::endgroup::"
+          done
 
   coverage:
     name: coverage
     runs-on: ubuntu-24.04
+    env:
+      MCFRAME_COVERAGE_MIN: 60
     steps:
       - uses: actions/checkout@v4
       - name: gcovr
