@@ -239,6 +239,17 @@ bool timer_notify(void* ctx) noexcept {
     return static_cast<WorkQueue<2>*>(ctx)->post_from_isr(&timer_worker, nullptr);
 }
 
+task* g_timeout_task = nullptr;
+
+/// Опрос, продвигающий время; когда задача-ожидающий проснулась по тику,
+/// эмулируем возврат планировщика на неё (на mock нет реального переключения).
+void timeout_poll(completion&, void*) noexcept {
+    config::OsTimer::TickIsr();
+    if (g_timeout_task != nullptr && g_timeout_task->is_ready()) {
+        (void)scheduler::instance().prepare_context_switch(nullptr);
+    }
+}
+
 }
 
 int main() {
@@ -574,6 +585,39 @@ int main() {
                   waiter.is_ready() || waiter.is_running() || waiter.is_sleeping());
             check("post() завершил операцию для ожидающего", c.post_ok(2u));
         }
+    }
+
+    (void)std::puts("timeout does not wake the waiter:");
+    {
+        scheduler& sched = scheduler::instance();
+        static task t;
+        static uint32_t t_stack[96];
+        auto body = [](void*) noexcept {};
+
+        t.reset();
+        check("t.init()", t.init(body, nullptr, "tmo", 96u, 0u) == Status::Ok);
+        check("add_task(t)", sched.add_task(&t, t_stack, 96u));
+        sched.context_switch();
+        check("t — текущая running-задача",
+              sched.current_task() == &t && t.is_running());
+
+        static completion tc;
+        g_timeout_task = &t;
+        tc.reset(WaitPolicy::Timeout, 5u);
+        tc.set_poll(&timeout_poll, nullptr);
+        tc.begin();
+
+        const Status st = tc.wait_status();
+        check("wait_status() == Timeout", st == Status::Timeout);
+        check("status() == Timeout", tc.status() == Status::Timeout);
+        check("wake_pending не оставлен", !t.wake_pending());
+
+        check("sleep_for(1) == Ok", sched.sleep_for(1u) == Status::Ok);
+        check("sleep_for усыпил, а не вернулся сразу",
+              sched.sleep_count() == 1u);
+
+        g_timeout_task = nullptr;
+        sched.context_switch();
     }
 
     (void)std::puts("partial write:");
