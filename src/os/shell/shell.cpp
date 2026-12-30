@@ -4,6 +4,10 @@
 #include "shell.hpp"
 
 namespace {
+bool is_separator(char c) noexcept {
+    return c == ' ' || c == '\t';
+}
+
 bool starts_with(const char* s, const char* prefix, embed::Size n) noexcept {
     for (embed::Size i = 0u; i < n; ++i) {
         if (s[i] != prefix[i]) return false;
@@ -382,11 +386,24 @@ void Console::history_next() noexcept {
 void Console::complete() noexcept {
     if (overflow_ || cursor_ != len_) return;
 
-    // Начало последнего слова и префикс.
-    Size token = len_;
-    while (token > 0u && line_[token - 1u] != ' ') --token;
-    if (token == 0u) {
+    // Разделители — пробел и табуляция (как в has_confirmation_flag).
+    // Конец последнего слова без хвостовых разделителей и его начало.
+    Size token_end = len_;
+    while (token_end > 0u && is_separator(line_[token_end - 1u])) --token_end;
+    Size word_start = token_end;
+    while (word_start > 0u && !is_separator(line_[word_start - 1u])) --word_start;
+    const bool trailing_sep = token_end < len_;
+
+    // Первое слово строки — имя команды, аргументы начинаются после него.
+    Size cmd_start = 0u;
+    while (cmd_start < len_ && is_separator(line_[cmd_start])) ++cmd_start;
+    Size cmd_end = cmd_start;
+    while (cmd_end < len_ && !is_separator(line_[cmd_end])) ++cmd_end;
+    const bool args_context = trailing_sep || word_start > cmd_end;
+
+    if (!args_context) {
         // Первое слово — имя команды.
+        const Size prefix_len = token_end - word_start;
         Size matches = 0u;
         const char* only = nullptr;
         Size only_len = 0u;
@@ -396,7 +413,8 @@ void Console::complete() noexcept {
                 const char* name = table[i].name;
                 if (name == nullptr) continue;
                 const Size nl = text_len(name, kLineMax);
-                if (nl < len_ || !starts_with(name, line_, len_)) continue;
+                if (nl < prefix_len ||
+                    !starts_with(name, line_ + word_start, prefix_len)) continue;
                 ++matches;
                 only = name;
                 only_len = nl;
@@ -404,10 +422,12 @@ void Console::complete() noexcept {
         }
         if (matches == 0u) return;
         if (matches == 1u) {
-            if (only_len + 1u >= kLineMax) return;
-            for (Size i = 0u; i < only_len; ++i) line_[i] = only[i];
-            line_[only_len] = ' ';
-            len_ = only_len + 1u;
+            if (word_start + only_len + 1u >= kLineMax) return;
+            for (Size i = 0u; i < only_len; ++i) {
+                line_[word_start + i] = only[i];
+            }
+            line_[word_start + only_len] = ' ';
+            len_ = word_start + only_len + 1u;
             cursor_ = len_;
             line_[len_] = '\0';
             if (echo_) redraw();
@@ -421,7 +441,8 @@ void Console::complete() noexcept {
                 const char* name = table[i].name;
                 if (name == nullptr) continue;
                 const Size nl = text_len(name, kLineMax);
-                if (nl < len_ || !starts_with(name, line_, len_)) continue;
+                if (nl < prefix_len ||
+                    !starts_with(name, line_ + word_start, prefix_len)) continue;
                 write(name);
                 write("  ");
             }
@@ -432,11 +453,12 @@ void Console::complete() noexcept {
     }
 
     // Аргументы: подсказка args_hint команды, только если она известна.
-    const Size cmd_len = token - 1u;
-    const Command* cmd = find(line_, cmd_len);
+    // Команда — первое слово строки, даже если перед ней/после неё лишние
+    // пробелы или табуляции (иначе двойной пробел ломал поиск).
+    const Command* cmd = find(line_ + cmd_start, cmd_end - cmd_start);
     if (cmd == nullptr || cmd->args_hint == nullptr) return;
-    const Size prefix_len = len_ - token;
-    if (prefix_len == 0u) return;
+    const Size arg_start = trailing_sep ? len_ : word_start;
+    const Size prefix_len = trailing_sep ? 0u : (token_end - word_start);
 
     const char* hint = cmd->args_hint;
     Size matches = 0u;
@@ -449,7 +471,8 @@ void Console::complete() noexcept {
         const char* word = p;
         while (*p != '\0' && *p != ' ' && *p != '\t') ++p;
         const Size wl = static_cast<Size>(p - word);
-        if (wl < prefix_len || !starts_with(word, line_ + token, prefix_len)) continue;
+        if (wl < prefix_len ||
+            !starts_with(word, line_ + arg_start, prefix_len)) continue;
         ++matches;
         only = word;
         only_len = wl;
@@ -457,10 +480,11 @@ void Console::complete() noexcept {
     if (matches == 0u) return;
 
     if (matches == 1u) {
-        if (token + only_len + 1u >= kLineMax) return;
-        for (Size i = 0u; i < only_len; ++i) line_[token + i] = only[i];
-        line_[token + only_len] = ' ';
-        len_ = token + only_len + 1u;
+        const Size insert = trailing_sep ? len_ : word_start;
+        if (insert + only_len + 1u >= kLineMax) return;
+        for (Size i = 0u; i < only_len; ++i) line_[insert + i] = only[i];
+        line_[insert + only_len] = ' ';
+        len_ = insert + only_len + 1u;
         cursor_ = len_;
         line_[len_] = '\0';
         if (echo_) redraw();
@@ -476,7 +500,8 @@ void Console::complete() noexcept {
         const char* word = p;
         while (*p != '\0' && *p != ' ' && *p != '\t') ++p;
         const Size wl = static_cast<Size>(p - word);
-        if (wl < prefix_len || !starts_with(word, line_ + token, prefix_len)) continue;
+        if (wl < prefix_len ||
+            !starts_with(word, line_ + arg_start, prefix_len)) continue;
         for (Size i = 0u; i < wl; ++i) {
             const char one[2] = {word[i], '\0'};
             write(one);

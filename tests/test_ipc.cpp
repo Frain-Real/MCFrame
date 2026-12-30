@@ -938,6 +938,44 @@ void test_shell_editor_extended() {
     check("tab args: команда с аргументом",
           contains(g_capture_args, "alpha"));
 
+    // Tab на пустом префиксе аргумента печатает args_hint, а не молчит.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.reset_input();
+    feed_text(sh, "dummy ");
+    sh.feed('\t');
+    check("tab args: пустой префикс печатает args_hint",
+          contains(out.buf, "alpha") && contains(out.buf, "alpine") &&
+          contains(out.buf, "beta"));
+    sh.reset_input();
+
+    // Двойные пробелы и Tab не ломают поиск команды/слова аргумента.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "dummy  ");
+    sh.feed('\t');
+    check("tab args: двойной пробел перед пустым префиксом",
+          contains(out.buf, "alpha") && contains(out.buf, "alpine"));
+    sh.reset_input();
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "dummy  al");
+    sh.feed('\t');
+    check("tab args: двойной пробел перед словом",
+          contains(out.buf, "alpha") && contains(out.buf, "alpine"));
+    feed_text(sh, "ph");
+    sh.feed('\t');
+    check("tab args: двойной пробел сохраняется при дополнении",
+          contains(out.buf, "dummy  alpha "));
+    sh.reset_input();
+    out.len = 0u;
+    out.buf[0] = '\0';
+    feed_text(sh, "  du");
+    sh.feed('\t');
+    check("tab: имя команды с ведущими пробелами",
+          contains(out.buf, "  dummy "));
+    sh.reset_input();
+
     // Tab в пустой строке по-прежнему перечисляет команды (включая builtins).
     out.len = 0u;
     out.buf[0] = '\0';
