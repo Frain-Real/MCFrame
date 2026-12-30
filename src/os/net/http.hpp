@@ -166,9 +166,19 @@ private:
             if (deadline_.expired()) return Status::Timeout;
             Size sent = 0u;
             const Status st = sock_->send(b + done, n - done, sent);
-            if (st != Status::Ok) return st;
-            if (sent == 0u) return Status::Aborted;
-            done += sent;
+            if (st == Status::Ok) {
+                if (sent == 0u) return Status::Aborted;
+                if (sent > n - done) return Status::Corruption;
+                done += sent;
+                continue;
+            }
+            if (st == Status::Busy) {
+                // Busy — не ошибка: повторяем с того же места до дедлайна.
+                // При исчерпании deadline_.expired() вернёт Timeout, request()
+                // закроет соединение, и обрезанный пакет не останется в потоке.
+                continue;
+            }
+            return st;
         }
         return Status::Ok;
     }

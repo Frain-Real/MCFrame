@@ -123,7 +123,7 @@ public:
         Size len = 0u;
         encode_fixed(pkt, len, 0x10u, n);
         for (Size i = 0u; i < n; ++i) pkt[len++] = body[i];
-        st = send_all(pkt, len);
+        st = send_all(pkt, len, timeout_ms);
         if (st != Status::Ok) { close(); return st; }
 
         st = read_packet(timeout_ms);
@@ -179,7 +179,7 @@ public:
         const uint8_t hdr = static_cast<uint8_t>(0x30u | (qos << 1) | (retain ? 1u : 0u));
         encode_fixed(pkt, len, hdr, n);
         for (Size i = 0u; i < n; ++i) pkt[len++] = body[i];
-        Status st = send_all(pkt, len);
+        Status st = send_all(pkt, len, timeout_ms);
         if (st != Status::Ok) return st;
 
         if (qos == 1u) return wait_id(4u, id, timeout_ms);
@@ -189,7 +189,7 @@ public:
             uint8_t rel[4] = {0x62u, 0x02u,
                               static_cast<uint8_t>(id >> 8),
                               static_cast<uint8_t>(id & 0xFFu)};
-            st = send_all(rel, sizeof(rel));
+            st = send_all(rel, sizeof(rel), timeout_ms);
             if (st != Status::Ok) return st;
             return wait_id(7u, id, timeout_ms);     // PUBCOMP
         }
@@ -214,7 +214,7 @@ public:
         Size len = 0u;
         encode_fixed(pkt, len, 0x82u, n);
         for (Size i = 0u; i < n; ++i) pkt[len++] = body[i];
-        Status st = send_all(pkt, len);
+        Status st = send_all(pkt, len, timeout_ms);
         if (st != Status::Ok) return st;
         return wait_id(9u, id, timeout_ms);
     }
@@ -229,7 +229,7 @@ public:
         }
 
         if (keepalive_due()) {
-            const Status ps = send_ping();
+            const Status ps = send_ping(timeout_ms);
             if (ps != Status::Ok) {
                 close();
                 schedule_reconnect();
@@ -257,8 +257,8 @@ public:
         }
 
         const uint8_t type = static_cast<uint8_t>(rx_type_ >> 4);
-        if (type == 3u) return handle_publish();
-        if (type == 6u) return handle_pubrel();
+        if (type == 3u) return handle_publish(timeout_ms);
+        if (type == 6u) return handle_pubrel(timeout_ms);
         if (type == 13u) return Status::Ok;    // PINGRESP
         if (type == 4u || type == 5u || type == 7u || type == 9u) return Status::Ok;
         return Status::Ok;
@@ -266,7 +266,7 @@ public:
 
     Status ping(uint32_t timeout_ms = 5000u) noexcept {
         if (!connected_) return Status::Unavailable;
-        Status st = send_ping();
+        Status st = send_ping(timeout_ms);
         if (st != Status::Ok) return st;
         for (uint8_t i = 0u; i < 8u; ++i) {
             st = read_packet(timeout_ms);
@@ -274,7 +274,7 @@ public:
             const uint8_t type = static_cast<uint8_t>(rx_type_ >> 4);
             if (type == 13u) return Status::Ok;
             if (type == 3u) {
-                st = handle_publish();
+                st = handle_publish(timeout_ms);
                 if (st != Status::Ok) return st;
             }
         }
@@ -282,13 +282,12 @@ public:
     }
 
     Status disconnect(uint32_t timeout_ms = 1000u) noexcept {
-        (void)timeout_ms;
         // Явный disconnect отключает автоматическое переподключение до нового init/connect.
         cfg_.auto_reconnect = false;
         next_reconnect_ms_ = 0u;
         if (!connected_) return Status::Ok;
         const uint8_t pkt[2] = {0xE0u, 0x00u};
-        (void)send_all(pkt, sizeof(pkt));
+        (void)send_all(pkt, sizeof(pkt), timeout_ms);
         close();
         return Status::Ok;
     }
@@ -353,9 +352,9 @@ private:
         return (now_ms() - last_rx_ms_) >= (period * 3u) / 2u;
     }
 
-    Status send_ping() noexcept {
+    Status send_ping(uint32_t timeout_ms = 5000u) noexcept {
         const uint8_t pkt[2] = {0xC0u, 0x00u};
-        return send_all(pkt, sizeof(pkt));
+        return send_all(pkt, sizeof(pkt), timeout_ms);
     }
 
     void schedule_reconnect() noexcept {
@@ -373,16 +372,34 @@ private:
         return st;
     }
 
-    Status send_all(const void* data, Size len) noexcept {
+    /// Обрыв на середине кадра: закрываем соединение, чтобы следующий publish()
+    /// не дописал заголовок в остаток предыдущего пакета.
+    Status fail_send(Status st) noexcept {
+        close();
+        schedule_reconnect();
+        return st;
+    }
+
+    Status send_all(const void* data, Size len, uint32_t timeout_ms = 5000u) noexcept {
         if (sock_ == nullptr) return Status::Unavailable;
         const auto* p = static_cast<const uint8_t*>(data);
         Size done = 0u;
+        SocketDeadline deadline(timeout_ms);
         while (done < len) {
             Size sent = 0u;
             const Status st = sock_->send(p + done, len - done, sent);
-            if (st != Status::Ok) return st;
-            if (sent == 0u) return Status::Aborted;
-            done += sent;
+            if (st == Status::Ok) {
+                if (sent == 0u) return fail_send(Status::Aborted);
+                if (sent > len - done) return fail_send(Status::Corruption);
+                done += sent;
+                continue;
+            }
+            if (st == Status::Busy) {
+                // Busy — не ошибка: ждём до дедлайна и продолжаем с того же места.
+                if (deadline.expired()) return fail_send(Status::Timeout);
+                continue;
+            }
+            return fail_send(st);
         }
         last_tx_ms_ = now_ms();
         return Status::Ok;
@@ -464,12 +481,12 @@ private:
             if (st != Status::Ok) return st;
             const uint8_t type = static_cast<uint8_t>(rx_type_ >> 4);
             if (type == 3u) {
-                const Status hs = handle_publish();
+                const Status hs = handle_publish(timeout_ms);
                 if (hs != Status::Ok) return hs;
                 continue;
             }
             if (type == 6u) {
-                const Status hs = handle_pubrel();
+                const Status hs = handle_pubrel(timeout_ms);
                 if (hs != Status::Ok) return hs;
                 continue;
             }
@@ -493,7 +510,7 @@ private:
         return Status::Aborted;
     }
 
-    Status handle_pubrel() noexcept {
+    Status handle_pubrel(uint32_t timeout_ms = 5000u) noexcept {
         if (rx_len_ < 2u) return Status::Corruption;
         const uint16_t id = static_cast<uint16_t>((static_cast<uint16_t>(rx_[0]) << 8) | rx_[1]);
         if (pending_qos2_ && id == qos2_id_) {
@@ -510,10 +527,10 @@ private:
         uint8_t comp[4] = {0x70u, 0x02u,
                            static_cast<uint8_t>(id >> 8),
                            static_cast<uint8_t>(id & 0xFFu)};
-        return send_all(comp, sizeof(comp));
+        return send_all(comp, sizeof(comp), timeout_ms);
     }
 
-    Status handle_publish() noexcept {
+    Status handle_publish(uint32_t timeout_ms = 5000u) noexcept {
         if (rx_len_ < 2u) return Status::Corruption;
         const Size tlen = (static_cast<Size>(rx_[0]) << 8) | rx_[1];
         if (2u + tlen > rx_len_) return Status::Corruption;
@@ -534,7 +551,7 @@ private:
                 uint8_t rec[4] = {0x50u, 0x02u,
                                   static_cast<uint8_t>(id >> 8),
                                   static_cast<uint8_t>(id & 0xFFu)};
-                return send_all(rec, sizeof(rec));
+                return send_all(rec, sizeof(rec), timeout_ms);
             }
             if (tlen >= sizeof(qos2_topic_)) return Status::NoMemory;
             const Size plen = rx_len_ - off;
@@ -548,7 +565,7 @@ private:
             uint8_t rec[4] = {0x50u, 0x02u,
                               static_cast<uint8_t>(id >> 8),
                               static_cast<uint8_t>(id & 0xFFu)};
-            return send_all(rec, sizeof(rec));
+            return send_all(rec, sizeof(rec), timeout_ms);
         }
 
         // QoS0/1 доставляется сразу; тема в отдельном буфере, чтобы не затереть QoS2.
@@ -569,7 +586,7 @@ private:
             uint8_t ack[4] = {0x40u, 0x02u,
                               static_cast<uint8_t>(id >> 8),
                               static_cast<uint8_t>(id & 0xFFu)};
-            return send_all(ack, sizeof(ack));
+            return send_all(ack, sizeof(ack), timeout_ms);
         }
         return Status::Ok;
     }

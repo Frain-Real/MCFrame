@@ -38,6 +38,8 @@ public:
         bound_ = false;
         eof_ = false;
         send_limit_ = 0u;
+        send_hook_ = nullptr;
+        send_hook_ctx_ = nullptr;
     }
     void push(const void* p, Size n) noexcept {
         const auto* b = static_cast<const uint8_t*>(p);
@@ -51,6 +53,12 @@ public:
         return Status::Ok;
     }
     Status send(const void* p, Size n, Size& sent) noexcept override {
+        if (send_hook_ != nullptr) {
+            return send_hook_(send_hook_ctx_, static_cast<const uint8_t*>(p), n, sent);
+        }
+        return send_raw(p, n, sent);
+    }
+    Status send_raw(const void* p, Size n, Size& sent) noexcept {
         const auto* b = static_cast<const uint8_t*>(p);
         Size limit = n;
         if (send_limit_ != 0u && limit > send_limit_) limit = send_limit_;
@@ -116,6 +124,11 @@ public:
     void set_peer_supported(bool yes) noexcept { peer_supported_ = yes; }
     void set_bind_supported(bool yes) noexcept { bind_supported_ = yes; }
     void set_send_limit(Size n) noexcept { send_limit_ = n; }
+    using SendHook = Status (*)(void* ctx, const uint8_t* data, Size len, Size& sent);
+    void set_send_hook(SendHook hook, void* ctx) noexcept {
+        send_hook_ = hook;
+        send_hook_ctx_ = ctx;
+    }
 
     Size tx_len() const noexcept { return tx_len_; }
     const uint8_t* tx() const noexcept { return tx_; }
@@ -140,6 +153,8 @@ private:
     bool peer_supported_ = true;
     bool bind_supported_ = true;
     Size send_limit_ = 0u;
+    SendHook send_hook_ = nullptr;
+    void* send_hook_ctx_ = nullptr;
 };
 
 class UdpScriptSocket final : public net::Socket {
@@ -284,6 +299,40 @@ bool contains(const uint8_t* p, Size n, const char* text) {
         if (std::memcmp(p + i, text, m) == 0) return true;
     }
     return false;
+}
+
+struct BusySendHook {
+    ScriptSocket* sock = nullptr;
+    Size activate_after = 0u;
+    bool activated = false;
+    Size partial_len = 0u;
+    bool partial_sent = false;
+    uint32_t busy_left = 0u;
+    bool forever = false;
+    uint32_t advance_ms = 0u;
+};
+
+Status busy_send_hook(void* raw, const uint8_t* data, Size len, Size& sent) noexcept {
+    auto* h = static_cast<BusySendHook*>(raw);
+    if (!h->activated) {
+        if (h->sock->tx_len() < h->activate_after) {
+            return h->sock->send_raw(data, len, sent);
+        }
+        h->activated = true;
+    }
+    if (h->partial_len != 0u && !h->partial_sent) {
+        h->sock->set_send_limit(h->partial_len);
+        h->partial_sent = true;
+        return h->sock->send_raw(data, len, sent);
+    }
+    if (h->partial_sent && h->partial_len != 0u) h->sock->set_send_limit(0u);
+    if (h->forever || h->busy_left > 0u) {
+        if (!h->forever) --h->busy_left;
+        for (uint32_t i = 0u; i < h->advance_ms; ++i) config::OsTimer::TickIsr();
+        sent = 0u;
+        return Status::Busy;
+    }
+    return h->sock->send_raw(data, len, sent);
 }
 
 void test_mqtt() {
@@ -472,6 +521,74 @@ void test_mqtt() {
     f.tcp.clear_tx();
     check("disconnect disables auto-reconnect",
           c.poll(100u) == Status::Unavailable && f.tcp.tx_len() == 0u);
+
+    // 2.3.3: Busy при отправке — не ошибка; пакет не дублируется и не обрезается.
+    {
+        MockFactory fb;
+        mqtt::Client<512> cb;
+        mqtt::Config cfgb{};
+        cfgb.host = "broker";
+        cfgb.client_id = "mc-busy";
+        check("Busy init", cb.init(fb, cfgb) == Status::Ok);
+        fb.tcp.push(connack, sizeof(connack));
+        check("Busy connect", cb.connect(100u) == Status::Ok);
+        const uint8_t expected[] = {0x30, 0x0A, 0x00, 0x05, 'd','e','v','/','t',
+                                    'a','b','c'};
+
+        fb.tcp.clear_tx();
+        BusySendHook busy{};
+        busy.sock = &fb.tcp;
+        busy.busy_left = 2u;
+        fb.tcp.set_send_hook(busy_send_hook, &busy);
+        check("publish retries Busy", cb.publish("dev/t", "abc", 3u, 0u, false, 50u) ==
+                                          Status::Ok);
+        check("Busy retry sends full packet once",
+              fb.tcp.tx_len() == sizeof(expected) &&
+              std::memcmp(fb.tcp.tx(), expected, sizeof(expected)) == 0);
+
+        fb.tcp.clear_tx();
+        BusySendHook partial{};
+        partial.sock = &fb.tcp;
+        partial.partial_len = 3u;
+        partial.busy_left = 2u;
+        fb.tcp.set_send_hook(busy_send_hook, &partial);
+        check("publish survives Busy after partial send",
+              cb.publish("dev/t", "abc", 3u, 0u, false, 50u) == Status::Ok);
+        check("partial send + Busy retry keeps packet intact",
+              fb.tcp.tx_len() == sizeof(expected) &&
+              std::memcmp(fb.tcp.tx(), expected, sizeof(expected)) == 0);
+
+        // PUBACK на входящий QoS1 тоже переживает Busy/частичную отправку.
+        fb.tcp.clear_tx();
+        BusySendHook ack{};
+        ack.sock = &fb.tcp;
+        ack.partial_len = 2u;
+        ack.busy_left = 3u;
+        fb.tcp.set_send_hook(busy_send_hook, &ack);
+        const uint8_t q1busy[] = {0x32, 0x08, 0x00, 0x03, 'a','/','b', 0x00, 0x01, 'z'};
+        fb.tcp.push(q1busy, sizeof(q1busy));
+        check("poll QoS1 with Busy ACK", cb.poll(100u) == Status::Ok);
+        const uint8_t puback[] = {0x40, 0x02, 0x00, 0x01};
+        check("QoS1 PUBACK survives Busy",
+              fb.tcp.tx_len() == sizeof(puback) &&
+              std::memcmp(fb.tcp.tx(), puback, sizeof(puback)) == 0);
+
+        // Исчерпание дедлайна: соединение закрыто, публикация не отчиталась успехом.
+        fb.tcp.clear_tx();
+        BusySendHook stuck{};
+        stuck.sock = &fb.tcp;
+        stuck.forever = true;
+        stuck.advance_ms = 1u;
+        fb.tcp.set_send_hook(busy_send_hook, &stuck);
+        check("Busy until deadline fails publish",
+              cb.publish("dev/t", "abc", 3u, 0u, false, 5u) == Status::Timeout);
+        check("Busy exhaustion closes MQTT connection", !cb.connected());
+        fb.tcp.set_send_hook(nullptr, nullptr);
+        fb.tcp.clear_tx();
+        fb.tcp.push(connack, sizeof(connack));
+        check("reconnect after Busy exhaustion",
+              cb.reconnect(100u) == Status::Ok && cb.connected());
+    }
     check("MQTT timer stop", config::OsTimer::Stop() == Status::Ok);
 }
 
@@ -1658,6 +1775,67 @@ void test_http() {
         check("overall request deadline enforced",
               c.get(f17, "http://example.com/", r17, nullptr, nullptr, 100u) ==
                   Status::Timeout);
+    }
+    {
+        // 2.3.3: Busy при отправке запроса повторяется до дедлайна без дублей.
+        MockFactory f18;
+        const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        f18.tcp.push(ok, sizeof(ok) - 1u);
+        BusySendHook busy{};
+        busy.sock = &f18.tcp;
+        busy.busy_left = 2u;
+        f18.tcp.set_send_hook(busy_send_hook, &busy);
+        http::Response r18{};
+        check("HTTP retries Busy",
+              c.get(f18, "http://example.com/busy", r18, nullptr, nullptr, 100u) ==
+                  Status::Ok);
+        const char expected_req[] =
+            "GET /busy HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
+        check("HTTP Busy retry sends request once",
+              f18.tcp.tx_len() == sizeof(expected_req) - 1u &&
+              std::memcmp(f18.tcp.tx(), expected_req, sizeof(expected_req) - 1u) == 0);
+    }
+    {
+        // Busy после частичной отправки тела: продолжение с того же байта.
+        MockFactory f19;
+        const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        f19.tcp.push(ok, sizeof(ok) - 1u);
+        const char head[] =
+            "POST /busy HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n"
+            "Content-Length: 3\r\nContent-Type: application/octet-stream\r\n\r\n";
+        const Size head_len = sizeof(head) - 1u;
+        BusySendHook partial{};
+        partial.sock = &f19.tcp;
+        partial.activate_after = head_len;
+        partial.partial_len = 1u;
+        partial.busy_left = 2u;
+        f19.tcp.set_send_hook(busy_send_hook, &partial);
+        http::Response r19{};
+        check("HTTP POST survives Busy after partial body",
+              c.post(f19, "http://example.com/busy", "abc", 3u, r19, nullptr, nullptr,
+                     100u) == Status::Ok);
+        const char expected[] =
+            "POST /busy HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n"
+            "Content-Length: 3\r\nContent-Type: application/octet-stream\r\n\r\nabc";
+        check("HTTP partial body + Busy keeps request intact",
+              f19.tcp.tx_len() == sizeof(expected) - 1u &&
+              std::memcmp(f19.tcp.tx(), expected, sizeof(expected) - 1u) == 0);
+    }
+    {
+        // Исчерпание дедлайна на Busy: запрос закрывает соединение и возвращает Timeout.
+        MockFactory f20;
+        const char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        f20.tcp.push(ok, sizeof(ok) - 1u);
+        BusySendHook stuck{};
+        stuck.sock = &f20.tcp;
+        stuck.forever = true;
+        stuck.advance_ms = 1u;
+        f20.tcp.set_send_hook(busy_send_hook, &stuck);
+        http::Response r20{};
+        check("HTTP Busy until deadline times out",
+              c.get(f20, "http://example.com/busy", r20, nullptr, nullptr, 5u) ==
+                  Status::Timeout);
+        check("HTTP Busy exhaustion closes connection", !f20.tcp.open());
     }
     check("HTTP timer stop", config::OsTimer::Stop() == Status::Ok);
 }
