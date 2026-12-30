@@ -20,7 +20,7 @@ using embed::fault::Record;
 using embed::fault::Info;
 using embed::fault::Kind;
 
-/// Запись в .noinit: startup зануляет только .bss, поэтому переживает reset.
+/// startup зануляет только .bss, поэтому запись переживает reset.
 #if defined(MCFRAME_TARGET_MCU)
 __attribute__((section(".noinit"), used))
 #endif
@@ -29,7 +29,7 @@ Record g_record{};
 bool g_initialized = false;
 bool g_had_fault   = false;
 
-/// CRC-32 (IEEE 802.3, полином 0xEDB88320) по всей записи до поля crc.
+/// CRC-32 (IEEE 802.3, полином 0xEDB88320) до поля crc.
 uint32_t crc32(const uint8_t* data, embed::Size len) noexcept {
     uint32_t crc = 0xFFFFFFFFu;
     for (embed::Size i = 0u; i < len; ++i) {
@@ -57,7 +57,7 @@ bool record_valid(const Record& r) noexcept {
     return want == r.crc;
 }
 
-/// Скопировать строку с усечением и гарантированным нулём.
+/// Скопировать с усечением и гарантированным нулём.
 void copy_text(char* dst, embed::Size cap, const char* src) noexcept {
     if (dst == nullptr || cap == 0u) return;
     embed::Size i = 0u;
@@ -104,7 +104,7 @@ void append_dec(char*& p, char* end, uint32_t v) noexcept {
     while (n > 0u && p < end) *p++ = tmp[--n];
 }
 
-/// Сохранить снимок и завершить работу; возврата нет.
+/// Сохранить снимок; возврата нет.
 [[noreturn]] void die(Info& info) noexcept {
     embed::fault::capture(info);
     embed::fault::report();
@@ -189,7 +189,7 @@ void capture(const Info& info) noexcept {
     r.cfsr    = info.cfsr;
 
 #if !defined(MCFRAME_FAULT_REPORT) || (MCFRAME_FAULT_REPORT)
-// Полный дамп нужен отчёту; в тихом режиме (slot) не включается.
+// Полный дамп только для отчёта; в тихом режиме (slot) не включается.
     r.psr   = info.psr;
     r.sp    = info.sp;
     r.r0    = info.r0;
@@ -215,7 +215,7 @@ void capture(const Info& info) noexcept {
     g_initialized = true;
     g_had_fault   = true;
 
-// Короткая BKP-метка переживает потерю питания, когда .noinit потерян.
+// BKP-метка переживает потерю питания, когда .noinit потерян.
     const platform::Ops& ops = platform::ops();
     if (ops.watchdog != nullptr && ops.watchdog->note_write != nullptr) {
         const uint16_t note = static_cast<uint16_t>(
@@ -271,7 +271,7 @@ void report() noexcept {
     platform_log_line(buf);
 
 #if defined(MCFRAME_FAULT_VERBOSE) && (MCFRAME_FAULT_VERBOSE)
-// Полный набор регистров — только при -DMCFRAME_FAULT_VERBOSE=1.
+// Полный набор регистров — при -DMCFRAME_FAULT_VERBOSE=1.
     p = buf;
     append_str(p, end, "  hfsr=0x");
     append_hex(p, end, r.hfsr);

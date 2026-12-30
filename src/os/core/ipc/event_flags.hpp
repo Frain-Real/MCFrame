@@ -1,11 +1,4 @@
-// event_flags.hpp
-// ---------------------------------------------------------------------------
 // Группа событий: 32 бита, ожидание «любое» или «все», автоочистка.
-//
-// ЗАЧЕМ: семафор сигналит «событие», но не говорит КАКОЕ. Приложению часто
-// нужно «проснуться, когда UART принял ИЛИ таймер истёк, но не от каждого
-// по отдельности». EventFlags — это набор битов + ожидание маски.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "../primitives/mutex.hpp"
@@ -30,9 +23,8 @@ public:
     EventFlags(const EventFlags&)            = delete;
     EventFlags& operator=(const EventFlags&) = delete;
 
-    /// Ждать маску. wait_all == true — нужны ВСЕ биты, иначе любой.
-    /// clear_on_exit — снять ожидаемые биты после успешного ожидания.
-    /// ticks == 0 — без таймаута.
+    /// Ждать маску: wait_all — нужны ВСЕ биты, иначе любой; clear_on_exit снимает
+    /// ожидаемые биты; ticks == 0 — без таймаута.
     Status wait(uint32_t mask, bool wait_all = false,
                 bool clear_on_exit = true, uint32_t ticks = 0) noexcept {
         if (mask == 0u) return Status::InvalidArg;
@@ -90,8 +82,7 @@ public:
         flags_ &= ~bits;
     }
 
-    /// Текущие биты. 32-битное чтение атомарно на Cortex-M; для согласованного
-    /// снимка с ожиданием используйте wait()/clear().
+    /// Текущие биты (32-битное чтение атомарно на Cortex-M).
     uint32_t value() const noexcept { Lock l; return flags_; }
     bool any(uint32_t mask) const noexcept { Lock l; return (flags_ & mask) != 0u; }
     bool all(uint32_t mask) const noexcept { Lock l; return (flags_ & mask) == mask; }

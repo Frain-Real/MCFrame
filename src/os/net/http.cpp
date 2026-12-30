@@ -1,4 +1,3 @@
-// os/net/http.cpp
 #include "http.hpp"
 
 namespace embed::net::http {

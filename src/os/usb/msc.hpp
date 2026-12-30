@@ -1,4 +1,3 @@
-// os/usb/msc.hpp
 #pragma once
 #include "usb.hpp"
 
@@ -14,7 +13,6 @@ public:
     virtual Status write_block(uint32_t lba, const void* src, uint32_t count) noexcept = 0;
 };
 
-/// Mass Storage Class, Bulk-Only Transport + минимальный SCSI.
 class Msc final : public Class {
 public:
     static constexpr uint8_t kEpOut = 0x01u;

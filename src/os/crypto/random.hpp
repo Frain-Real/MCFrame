@@ -1,6 +1,5 @@
-// CSPRNG на ChaCha20 (RFC 8439). Наследует стойкость зерна: источника
-// энтропии в модуле нет, его подаёт платформа в seed(). Пока seed() не
-// вызван, ready() == false, а fill()/next_*() возвращают нули.
+// CSPRNG на ChaCha20 (RFC 8439). Источник энтропии подаёт платформа в seed();
+// пока seed() не вызван, ready() == false, а fill()/next_*() возвращают нули.
 #pragma once
 
 #include "crypto_utils.hpp"
@@ -22,8 +21,7 @@ public:
     Rng(const Rng&)            = delete;
     Rng& operator=(const Rng&) = delete;
 
-    /// nonce == nullptr ⇒ нулевой nonce; для каждого сеанса нужен свой
-    /// nonce, иначе поток ключа повторяется.
+    /// nonce == nullptr ⇒ нулевой; для каждого сеанса нужен свой nonce, иначе поток ключа повторяется.
     void seed(const uint8_t key[KeySize], const uint8_t nonce[NonceSize] = nullptr) noexcept;
 
     /// Разложить 8 слов энтропии в 32-байтовый ключ (little-endian).
@@ -35,29 +33,24 @@ public:
 
     bool ready() const noexcept { return ready_; }
 
-    /// Заполнить буфер потоком генератора.
     void fill(void* out, Size len) noexcept;
 
-    /// Следующее 32/64-битное слово.
     uint32_t next_u32() noexcept;
     uint64_t next_u64() noexcept;
 
-    /// Равномерное целое из [0, bound) без modulo bias; false при bound == 0
-    /// или незасеянном генераторе.
+    /// Равномерное целое из [0, bound) без modulo bias; false при bound == 0 или незасеянном генераторе.
     bool next_below(uint32_t bound, uint32_t* out) noexcept;
 
-    /// Случайное целое из [min, max] включительно.
     bool next_range(uint32_t min, uint32_t max, uint32_t* out) noexcept;
 
 private:
-    uint32_t state_[16];    // constants|key|counter|nonce (RFC 8439)
+    uint32_t state_[16];
     uint8_t  buffer_[BlockSize];
     Size     available_;
     bool     ready_;
 
-    /// Следующий блок потока (64 байта) в buffer_.
     void refill() noexcept;
 };
 
-} // namespace crypto
-} // namespace embed
+}
+}

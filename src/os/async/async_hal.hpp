@@ -1,6 +1,5 @@
 #pragma once
-// Мост «драйвер интерфейса -> AsyncPort»: AsyncPort требует статических методов HAL,
-// адаптер обращается к единственному экземпляру драйвера (Driver::instance()).
+// Мост «драйвер -> AsyncPort»: адаптер обращается к Driver::instance().
 
 #include "async_port.hpp"
 #include "../interfaces/ii2c.hpp"
@@ -12,7 +11,7 @@
 namespace embed::async {
 
 
-/// Есть ли у драйвера запросы DMA (kTxRequest/kRxRequest) — нужно арбитру каналов.
+/// Есть ли у драйвера запросы DMA (нужно арбитру каналов).
 template <typename Driver, typename = void>
 struct HasDmaRequests : std::false_type {};
 
@@ -21,8 +20,7 @@ struct HasDmaRequests<Driver, std::void_t<decltype(Driver::kTxRequest)>>
     : std::true_type {};
 
 
-/// Адаптер UART-драйвера к AsyncPort. Driver объявляет instance(), kHasDma и
-/// strategy() либо kStrategy; наличие операций проверяется на этапе компиляции.
+/// Driver объявляет instance(), kHasDma и strategy() либо kStrategy.
 template <typename Driver>
 class UartPort : public AsyncPort<UartPort<Driver>> {
     using Base = AsyncPort<UartPort<Driver>>;
@@ -36,7 +34,7 @@ public:
 
     static void cancel_transfer() noexcept { (void)driver().abort(); }
 
-/// Опрос регистров для Polling; вызывается в цикле ожидания.
+/// Опрос регистров для Polling.
     static void poll_on_irq() noexcept { driver().pollOnIrq(); }
 
     static Status startWrite(completion& c, const void* data, Size len) noexcept {
@@ -50,20 +48,18 @@ public:
     }
 
 
-/// Дождаться готовности линии.
     Status waitReady(uint32_t timeout_ms = 0u) noexcept {
         (void)timeout_ms;
         return Status::Ok;
     }
 
-// Через арбитр каналов DMA: работа встаёт в очередь, если канал занят другим интерфейсом
-// (USART1_TX и I2C2_TX делят DMA1 Ch4). Требуется Strategy::Dma.
+// Через арбитр DMA: USART1_TX и I2C2_TX делят DMA1 Ch4. Требуется Strategy::Dma.
 
-/// Отправить буфер через арбитр; timeout_ms включает ожидание канала (0 — без ограничения).
+/// timeout_ms включает ожидание канала (0 — без ограничения).
     Status writeQueued(const void* data, Size len, uint32_t timeout_ms = 0u) noexcept {
         if (data == nullptr || len == 0u) return Status::InvalidArg;
         if constexpr (!HasDmaRequests<Driver>::value) {
-            return Status::NotSupported;      // у драйвера нет DMA-запросов
+            return Status::NotSupported;
         } else {
             if (strategy() != Strategy::Dma) return Status::NotSupported;
 
@@ -76,7 +72,6 @@ public:
         }
     }
 
-/// Принять буфер через арбитр каналов.
     Status readQueued(void* buf, Size capacity, Size& bytes_read,
                       uint32_t timeout_ms = 0u) noexcept {
         bytes_read = 0u;
@@ -98,7 +93,7 @@ public:
     }
 
 private:
-/// Параметры арбитра: живут на стеке, run() не возвращается раньше завершения работы.
+/// Параметры живут на стеке до завершения run().
     struct WriteCtx {
         Driver*     drv;
         const void* data;
@@ -143,8 +138,7 @@ private:
 };
 
 
-/// Адаптер I2C-драйвера к AsyncPort. Driver объявляет instance(), kHasDma и
-/// strategy() либо kStrategy.
+/// Driver объявляет instance(), kHasDma и strategy() либо kStrategy.
 template <typename Driver>
 class I2cPort : public AsyncPort<I2cPort<Driver>, 100u> {
     using Base = AsyncPort<I2cPort<Driver>, 100u>;
@@ -161,9 +155,7 @@ public:
 
     static void poll_on_irq() noexcept { driver().pollOnIrq(); }
 
-// Методы с адресом скрывают read/write базового AsyncPort: адрес обязателен для I2C.
-
-/// Базовая реализация не используется: адрес передаётся через поле порта.
+/// startWrite/startRead базы перекрыты: адрес обязателен для I2C.
     static Status startWrite(completion& c, const void* data, Size len) noexcept {
         driver().setCompletion(c);
         return driver().startWrite(current_address_, data, len);
@@ -174,9 +166,7 @@ public:
         return driver().startRead(current_address_, buf, cap);
     }
 
-// Операции с адресом не идут через AsyncPort::transfer(); для Polling опрос подключается вручную.
-
-/// Опрос интерфейса в цикле ожидания (только Polling).
+// Операции с адресом не идут через transfer(); для Polling опрос подключается вручную.
     static void arm_poll(completion& token) noexcept {
         if (strategy() == Strategy::Polling) {
             token.set_poll(&poll_once, nullptr);
@@ -225,8 +215,7 @@ public:
         return token.status();
     }
 
-/// Прочитать регистр: запись адреса, повторный START, чтение.
-/// Объект завершения — член порта: драйвер завершит операцию позже.
+/// Запись адреса, повторный START, чтение; объект завершения — член порта.
     Status readRegister(Address addr, uint8_t reg, uint8_t& value,
                            uint32_t timeout_ms = 0u) noexcept {
         token_arena_.reset(timeout_ms == 0u ? WaitPolicy::Forever
@@ -244,7 +233,6 @@ public:
         return token_arena_.status();
     }
 
-/// Записать регистр.
     Status writeRegister(Address addr, uint8_t reg, uint8_t value,
                             uint32_t timeout_ms = 0u) noexcept {
         const uint8_t buf[2] = { reg, value };
@@ -252,7 +240,7 @@ public:
         return write(addr, buf, 2u, written, timeout_ms);
     }
 
-/// Сканирование шины: found[a] — устройство ответило.
+/// found[a] — устройство ответило.
     Status scan(bool (&found)[128], uint32_t per_addr_timeout_ms = 5u) noexcept {
         for (unsigned i = 0u; i < 128u; ++i) found[i] = false;
 
@@ -266,12 +254,9 @@ public:
         return Status::Ok;
     }
 
-/// Освободить шину после сбоя (9 тактов SCL + STOP).
+/// Освободить шину после сбоя: 9 тактов SCL + STOP.
     Status recover() noexcept { return driver().recover(); }
 
-// Через арбитр каналов: работа встаёт в очередь; требуется Strategy::Dma.
-
-/// Записать данные через арбитр каналов.
     Status writeQueued(Address addr, const void* data, Size len,
                        uint32_t timeout_ms = 0u) noexcept {
         if (data == nullptr || len == 0u || !addr.valid()) return Status::InvalidArg;
@@ -289,13 +274,12 @@ public:
         }
     }
 
-/// Записать регистр через арбитр (адрес, значение).
     Status writeRegisterQueued(Address addr, uint8_t reg, uint8_t value,
                                uint32_t timeout_ms = 0u) noexcept {
         if constexpr (!HasDmaRequests<Driver>::value) {
             return Status::NotSupported;
         } else {
-// Буфер находится в контексте работы и живёт до её завершения.
+            // Буфер живёт в контексте работы до её завершения.
             RegisterWriteCtx ctx{ &driver(), addr, reg, value };
             Size done = 0u;
             return DmaArbiter::instance().run(
@@ -305,7 +289,6 @@ public:
         }
     }
 
-/// Прочитать данные через арбитр каналов.
     Status readQueued(Address addr, void* buffer, Size len, Size& bytes_read,
                       uint32_t timeout_ms = 0u) noexcept {
         bytes_read = 0u;
@@ -326,7 +309,7 @@ public:
         }
     }
 
-/// Прочитать регистр через арбитр: занимает оба канала разом, чтобы не было взаимной блокировки.
+/// Занимает оба канала разом, чтобы не было взаимной блокировки.
     Status readRegisterQueued(Address addr, uint8_t reg, uint8_t& value,
                               uint32_t timeout_ms = 0u) noexcept {
         if (!addr.valid()) return Status::InvalidArg;
@@ -347,17 +330,14 @@ public:
 private:
     static inline Address current_address_{};
 
-/// Опрос интерфейса вместо прерывания (Polling).
     static void poll_once(completion& /*c*/, void* /*arg*/) noexcept {
         driver().pollOnIrq();
     }
 
-/// Снять незавершённую операцию: драйвер не должен держать указатель на объект завершения.
+/// Драйвер не должен держать указатель на объект завершения.
     static void release_if_pending(completion& token) noexcept {
         if (driver().pendingCompletion() == &token) (void)driver().abort();
     }
-
-// Параметры работ арбитра: живут на стеке до завершения run().
 
     struct WriteCtx {
         Driver*     drv;
@@ -437,7 +417,6 @@ private:
         return job;
     }
 
-/// Владелец объекта завершения для операций с адресом.
     completion token_arena_{};
 };
 

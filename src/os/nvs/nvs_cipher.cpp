@@ -27,7 +27,7 @@ void mac_update_prefix(crypto::HmacSha256& hmac, uint64_t nonce,
     if (aad != nullptr && aad_len != 0u) hmac.update(aad, aad_len);
 }
 
-} // namespace
+}
 
 AesCtrHmac::AesCtrHmac(const uint8_t key[KeySize]) noexcept {
     if (key == nullptr) return;
@@ -121,4 +121,4 @@ Status AesCtrHmac::open_impl(uint64_t nonce, const void* aad, Size aad_len,
     return Status::Ok;
 }
 
-} // namespace embed::nvs
+}

@@ -1,32 +1,9 @@
-// os/nvs/nvs.hpp
-// ---------------------------------------------------------------------------
-// NVS v2: энергонезависимое key-value хранилище поверх ota::Storage.
-//
-// Что изменилось по сравнению с первой версией (и почему):
-//   * NAMESPACES — ключи разных подсистем больше не сталкиваются: wifi/ssid
-//     и app/ssid — разные записи. Namespace — префикс ключа, а не отдельный
-//     банк: одна компакция и один wear-leveling на всё.
-//   * BLOBS — значение до MCFRAME_NVS_VALUE_MAX (по умолчанию 512 Б) вместо
-//     64 Б; ключей — MCFRAME_NVS_MAX_KEYS (по умолчанию 64) вместо 16.
-//   * SCHEMA VERSION — в заголовке банка; при несовпадении вызывается
-//     прикладная миграция, а не «данные молча стали нечитаемыми».
-//   * ENCRYPTION — необязательный Cipher (AesCtrHmac): значение шифруется
-//     и аутентифицируется; ключ остаётся открытым, чтобы поиск не требовал
-//     расшифровки всех записей.
-//
-// Формат банка (v2), little-endian:
-//   0  magic "NVB2" (u32) | 4 format(u16)=2 | 6 schema(u16)
-//   8  seq(u32)           | 12 flags(u32)  | 16..27 reserved
-//   28 crc32(0..27)
-//
-// Формат записи (v2):
-//   0  magic "NVR2"(u32) | 4 key_len(u8) | 5 flags(u8)
-//   6  value_len(u16)    | 8 nonce(u64)   | 16 crc32(0..15 + key + value)
-//   20 reserved(u32)     | 24 key[key_len] | padding to 4 | value
-//
-// Совместимость: банк v1 (старый формат) читается и при первом открытии
-// автоматически переписывается в v2. Данные не теряются.
-// ---------------------------------------------------------------------------
+// NVS: энергонезависимое key-value хранилище поверх ota::Storage.
+// Namespace — префикс ключа, а не отдельный банк: одна компакция и wear-leveling на всё.
+// Schema version — в заголовке банка; при несовпадении вызывается прикладная миграция.
+// Необязательный Cipher (AesCtrHmac): значение шифруется и аутентифицируется, ключ остаётся
+// открытым, чтобы поиск не требовал расшифровки всех записей.
+// Банк v1 читается и при первом открытии переписывается; данные не теряются.
 #pragma once
 
 #include "../ota/ota_storage.hpp"
@@ -43,15 +20,15 @@
 namespace embed::nvs {
 
 inline constexpr uint32_t kMaxKeys = MCFRAME_NVS_MAX_KEYS;
-inline constexpr uint32_t kMaxKeyLen = 47u;          // namespace/key
+inline constexpr uint32_t kMaxKeyLen = 47u;
 inline constexpr uint32_t kMaxNamespaceLen = 15u;
 inline constexpr uint32_t kMaxNameLen = 31u;
 inline constexpr uint32_t kMaxValueLen = MCFRAME_NVS_VALUE_MAX;
 inline constexpr uint32_t kBankHeaderSize = 32u;
 inline constexpr uint32_t kRecordHeaderSize = 24u;
 inline constexpr uint32_t kMaxCipherOverhead = 32u;
-inline constexpr uint32_t kRecordMagic = 0x4E565232u;   // "NVR2"
-inline constexpr uint32_t kBankMagic   = 0x4E564233u;   // "NVB3"
+inline constexpr uint32_t kRecordMagic = 0x4E565232u;
+inline constexpr uint32_t kBankMagic   = 0x4E564233u;
 inline constexpr uint16_t kFormatVersion = 3u;
 inline constexpr uint16_t kBankFlagEncrypted = 1u << 0;
 
@@ -62,11 +39,8 @@ inline constexpr uint32_t kRecordMax =
 static_assert(kMaxKeys > 0u && kMaxKeys <= 1024u, "MCFRAME_NVS_MAX_KEYS вне разумных пределов");
 static_assert(kMaxValueLen > 0u && kMaxValueLen <= 4096u, "MCFRAME_NVS_VALUE_MAX вне разумных пределов");
 
-/// Шифрование/аутентификация значения. Реализация не хранит ключ в NVS:
-/// ключ передаётся приложением при создании Cipher.
-///
-/// seal() пишет len + overhead() байт, open() читает len байт и возвращает
-/// длину открытого текста. nonce уникален для записи и хранится в заголовке.
+/// Шифрование/аутентификация значения; ключ передаётся приложением, в NVS не хранится.
+/// seal() пишет len + overhead() байт, open() читает len байт (nonce уникален, хранится в заголовке).
 class Cipher {
 public:
     virtual ~Cipher() = default;
@@ -92,22 +66,19 @@ public:
 
 struct Config {
     ota::Storage* storage = nullptr;
-    uint32_t bank_size = 4096u;   ///< размер одного банка, кратен page_size
+    uint32_t bank_size = 4096u;
     /// Целевая версия схемы данных. 0 — «не проверять».
     uint16_t schema_version = 1u;
-    /// Миграция со старой схемы на новую. Вызывается ДО первого чтения
-    /// приложением; внутри можно пользоваться этим же Store.
+    /// Вызывается ДО первого чтения приложением; внутри можно пользоваться этим же Store.
     Status (*migrate)(void* ctx, uint16_t from, uint16_t to) noexcept = nullptr;
     void* migrate_ctx = nullptr;
-    /// Шифрование новых значений. nullptr — без шифрования; старые
-    /// незашифрованные записи при этом читаются.
+    /// Шифрование новых значений; nullptr — без шифрования (старые записи читаются).
     Cipher* cipher = nullptr;
 };
 
 class Store;
 
-/// Namespace — префикс ключа. Объект лёгкий (указатель + имя), его можно
-/// создавать в задаче: он не владеет памятью и не блокирует.
+/// Namespace — префикс ключа; не владеет памятью, можно создавать в задаче.
 class Namespace {
 public:
     Namespace() noexcept = default;
@@ -143,8 +114,7 @@ public:
     Status erase_key(const char* key) noexcept;
     Status format() noexcept;
 
-    /// Явные имена для blob-значений: то же самое, что set/get, но
-    /// подчёркивает, что длина не ограничена 64 байтами.
+    /// Явные имена для blob-значений: длина не ограничена 64 байтами.
     Status set_blob(const char* key, const void* data, Size len) noexcept {
         return set(key, data, len);
     }
@@ -164,13 +134,13 @@ public:
 private:
     struct Entry {
         uint32_t hash = 0u;
-        uint32_t offset = 0u;      ///< начало записи
-        uint32_t bank = 0u;        ///< банк, где лежит запись
-        uint32_t seq = 0u;         ///< seq банка на момент записи
-        uint16_t value_len = 0u;   ///< длина значения (для encrypted — с тегом)
+        uint32_t offset = 0u;
+        uint32_t bank = 0u;
+        uint32_t seq = 0u;
+        uint16_t value_len = 0u;
         uint8_t  key_len = 0u;
         uint8_t  flags = 0u;
-        uint8_t  format = 3u;      ///< 1, 2 или 3 (формат записи/банка)
+        uint8_t  format = 3u;
         bool     used = false;
     };
 
@@ -204,7 +174,7 @@ private:
     Cipher*       cipher_ = nullptr;
     uint32_t      bank_size_ = 0u;
     uint32_t      page_ = 0u;
-    uint32_t      gran_ = 1u;          ///< грануляр программирования носителя
+    uint32_t      gran_ = 1u;
     uint32_t      last_record_offset_ = 0u;
     uint32_t      active_bank_ = 0u;
     uint32_t      active_seq_ = 0u;
@@ -220,11 +190,7 @@ private:
     uint8_t  plain_[kMaxValueLen]{};
 };
 
-/// Адаптер ota::Storage поверх hal::IFlash (внешняя SPI-Flash/FRAM/EEPROM).
-///
-/// Нужен там, где внутренней Flash под NVS нет: F1 slot-образ (128 КБ
-/// заняты) или внешняя SPI-Flash/FRAM/EEPROM. Ёмкость задаёт приложение —
-/// интерфейс IFlash её не знает.
+/// Адаптер ota::Storage поверх hal::IFlash (внешняя SPI-Flash/FRAM/EEPROM); ёмкость задаёт приложение.
 class HalFlashStorage final : public ota::Storage {
 public:
     HalFlashStorage(hal::IFlash& flash, uint32_t capacity) noexcept
@@ -254,10 +220,7 @@ private:
     uint32_t     capacity_;
 };
 
-/// Носитель NVS на участке внутренней Flash с ЯВНО заданным размером
-/// страницы. Нужен F4: там секторы 16/64/128 КБ, а NVS занимает два
-/// 16-КБ сектора сразу за загрузчиком. `InternalFlashStorage` сообщает
-/// page_size платформы (128 КБ) и не может стереть один 16-КБ банк.
+/// Носитель NVS на участке внутренней Flash с явно заданным page_size; нужен F4 (секторы 16/64/128 КБ).
 class FlashSectorStorage final : public ota::Storage {
 public:
     FlashSectorStorage(uint32_t offset, uint32_t len, uint32_t page) noexcept
@@ -336,4 +299,4 @@ private:
     Store* store_ = nullptr;
 };
 
-} // namespace embed::nvs
+}

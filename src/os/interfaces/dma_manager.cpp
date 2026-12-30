@@ -4,7 +4,7 @@ namespace embed {
 
 
 DmaManager& DmaManager::instance() noexcept {
-// Статический POD без __cxa_guard_* (как у DmaManager).
+// Статический POD без __cxa_guard_*.
     static DmaManager mgr;
     return mgr;
 }
@@ -33,7 +33,7 @@ Status DmaManager::init() noexcept {
 Status DmaManager::acquire(config::DmaRequest request,
                            DmaChannel& outChannel,
                            bool hint_tx) noexcept {
-// Состояние меняют задача и ISR, поэтому доступ под критической секцией.
+// Состояние меняют задача и ISR — доступ под критической секцией.
     Lock lock;
 
     if (!initialized_) return Status::InvalidArg;
@@ -41,7 +41,6 @@ Status DmaManager::acquire(config::DmaRequest request,
         return Status::InvalidArg;
     }
 
-// Ищем запрос в таблице вместе с направлением.
     const config::DeviceMapping* found = nullptr;
     for (uint8_t i = 0; i < config::mappings_count; ++i) {
         if (config::mappings[i].request == request) {
@@ -66,7 +65,7 @@ Status DmaManager::acquire(config::DmaRequest request,
                 outChannel = DmaChannel(ch_id);
                 return Status::Ok;
             }
-            continue;   // канал занят ДРУГИМ запросом — конфликт каналов
+            continue;
         }
 
         st.occupied   = true;
@@ -104,7 +103,6 @@ Status DmaManager::release(DmaChannel& channel) noexcept {
     platform_dma_stop(id);
     platform_dma_set_callback(id, nullptr, nullptr);
 
-// Сбрасываем единственное состояние, читаемое onTransferComplete.
     st = ChannelState{};
 
     channel = DmaChannel{};
@@ -121,7 +119,6 @@ bool DmaManager::channelAvailable(config::DmaRequest request) const noexcept {
             const uint8_t ch_id = config::mappings[i].channels[k];
             if (ch_id >= config::TOTAL_CHANNELS) continue;
 
-// Только полностью свободный канал.
             if (!states_[ch_id].occupied) return true;
         }
         return false;
@@ -145,7 +142,6 @@ Status DmaManager::configure(uint8_t id, config::DmaRequest request,
     if (!st.owned) return Status::Unavailable;
     if (!buf.buffer || buf.bytes == 0u) return Status::InvalidArg;
 
-// None == оставить прежний запрос (смена буфера).
     const config::DmaRequest eff = (request == config::DmaRequest::None)
                                  ? st.request : request;
 
@@ -158,7 +154,6 @@ Status DmaManager::configure(uint8_t id, config::DmaRequest request,
 
     Status rc;
     if (mem_to_mem) {
-// Настройка памяти делается в configureMemToMem (там оба буфера).
         rc = Status::Ok;
     } else if (tx) {
         rc = platform_dma_configure_mem_to_periph(id, eff, buf, unit_size, prio, trig, burst);
@@ -261,7 +256,6 @@ Status DmaChannel::configureMemToMem(
     const Status rc = platform_dma_configure_mem_to_mem(id_, src, dst, unitSize, prio, burst);
     if (rc != Status::Ok) return rc;
 
-// Фиксируем состояние в менеджере: смена буфера использует dst.
     if (mgr.configure(id_, config::DmaRequest::None, dst, true, /*mem_to_mem*/ true,
                       unitSize, prio, dma::Trigger::Software, burst) != Status::Ok) {
         return Status::Unavailable;

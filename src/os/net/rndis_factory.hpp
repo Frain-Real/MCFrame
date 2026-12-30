@@ -1,16 +1,3 @@
-// os/net/rndis_factory.hpp
-// ---------------------------------------------------------------------------
-// net::Factory поверх USB RNDIS с компактным IPv4-стеком:
-// ARP, ICMP echo (для link), UDP, TCP client, DNS A-запрос.
-//
-// RNDIS — L2; этот файл добавляет достаточный IP-стек, чтобы MQTT/HTTP/SNTP
-// работали через тот же net::Socket, что и lwIP/W5500.
-//
-// Приложение обязано:
-//   * передавать bulk OUT кадры в Rndis::receive();
-//   * вызывать RndisFactory::poll() (flush TX + pump);
-//   * задать Pump, если контроллер не умеет ep_read (F4 OTG callback).
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "socket.hpp"
@@ -148,7 +135,7 @@ public:
         return Status::Ok;
     }
 
-    /// Обслужить USB: pump (если задан), затем отправить накопленные кадры.
+    /// Обслужить USB: pump, затем отправить накопленные TX-кадры.
     Status poll() noexcept {
         if (!inited_) return Status::Unavailable;
         if (pump_ != nullptr) {

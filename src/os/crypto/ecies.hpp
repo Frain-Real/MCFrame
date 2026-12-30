@@ -1,9 +1,6 @@
-// Гибридное шифрование ECDH: эфемерный ключ, KDF и HMAC на SHA-256.
-//
-// Формат: eph_x[32] || eph_y[32] || ciphertext[len] || tag[32]
-//   Z = x(d_эфемерный · Q_получателя); ctx = Z || eph_pub || Q_получателя
-//   Kenc = SHA-256(0x01 || ctx), Kmac = SHA-256(0x02 || ctx)
-//   гамма_j = SHA-256(Kenc || be32(j)), tag = HMAC-SHA256(Kmac, eph_pub || ciphertext)
+// Гибридное ECDH-шифрование (SHA-256 KDF + HMAC): eph_x[32] || eph_y[32] || ciphertext || tag[32].
+// Z = x(d_eph · Q_rec); ctx = Z || eph_pub || Q_rec; Kenc = SHA256(0x01||ctx), Kmac = SHA256(0x02||ctx);
+// гамма_j = SHA256(Kenc || be32(j)), tag = HMAC-SHA256(Kmac, eph_pub || ciphertext).
 #pragma once
 
 #include "ecc.hpp"
@@ -31,18 +28,15 @@ public:
     static constexpr Size TagBytes       = HmacSha256OutSize;
     static constexpr Size OverheadBytes  = PublicKeyBytes + TagBytes;
 
-    /// Ключ получателя (для расшифрования).
     explicit Ecies(const Scalar& private_key) noexcept : private_key_(private_key) {}
 
     Ecies(const Ecies&)            = delete;
     Ecies& operator=(const Ecies&) = delete;
 
-    /// Размер шифротекста для plain_len байт открытого текста.
     static constexpr Size encrypted_size(Size plain_len) noexcept {
         return OverheadBytes + plain_len;
     }
 
-    /// Сериализовать точку (x||y, big-endian).
     static void encode_point(const Point& p, uint8_t out[PublicKeyBytes]) noexcept {
         for (Size i = 0; i < EccWords; ++i) {
             const uint32_t xw = (i < p.x.len) ? p.x.d[i] : 0u;
@@ -52,7 +46,7 @@ public:
         }
     }
 
-    /// Разобрать точку; false — если координаты не лежат на кривой.
+    /// Разобрать точку; false — координаты не лежат на кривой.
     static bool decode_point(const uint8_t in[PublicKeyBytes], Point& out) noexcept {
         Scalar x;
         Scalar y;
@@ -109,7 +103,7 @@ public:
         uint8_t* cipher = out + PublicKeyBytes;
         keystream_xor(kenc, cipher, plain, plain_len);
 
-        // Тег покрывает eph_pub и шифротекст; HMAC потоковый.
+        // Тег покрывает eph_pub и шифротекст.
         uint8_t tag[TagBytes];
         {
             HmacSha256 mac(kmac, sizeof(kmac));
@@ -131,7 +125,6 @@ public:
         return Status::Ok;
     }
 
-    /// Расшифровать и проверить тег.
     Status decrypt(const uint8_t* in, Size in_len,
                    uint8_t* out, Size out_cap, Size* out_len) const noexcept {
         if (in == nullptr || out == nullptr || out_len == nullptr) {
@@ -204,7 +197,6 @@ public:
 private:
     Scalar private_key_;
 
-    /// Kenc = SHA256(0x01||ctx), Kmac = SHA256(0x02||ctx).
     static void derive_keys(const uint8_t z[32],
                             const uint8_t* eph_bytes,
                             const uint8_t* rec_bytes,
@@ -225,7 +217,6 @@ private:
         h.finalize(kmac);
     }
 
-    /// Гамма: block_j = SHA256(Kenc || be32(j)).
     static void keystream_xor(const uint8_t kenc[32], uint8_t* out,
                               const uint8_t* in, Size len) noexcept {
         uint32_t counter = 0u;
@@ -253,5 +244,5 @@ private:
     }
 };
 
-} // namespace crypto
-} // namespace embed
+}
+}

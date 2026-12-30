@@ -1,5 +1,4 @@
-// Реализация сервиса: вся политика здесь, железо приходит через platform::Ops::watchdog
-// (проверяется на ПК на модельной платформе, tests/test_watchdog.cpp).
+// Реализация сервиса: вся политика здесь, железо приходит через platform::Ops::watchdog.
 #include "watchdog.hpp"
 #include "../log/log.hpp"
 
@@ -11,8 +10,7 @@ namespace {
 
 inline const platform::Ops& P() noexcept { return platform::ops(); }
 
-/// Ограничение сна: пока спим, отметиться никто не может, поэтому слежение на паузе,
-/// а за пробуждение отвечает аппаратный таймер (limit_ms) и рестарт сроков после сна (on_slept).
+/// Пока спим, отметиться никто не может: слежение на паузе, сроки перезапускает on_slept.
 const power::Supervisor::SleepLimit kSleepLimit{
     /* limit_ms */ &embed::watchdog::Service::sleep_limit_hook,
     /* on_slept */ &embed::watchdog::Service::slept_hook,
@@ -26,17 +24,12 @@ inline constexpr uint32_t cause_bit(platform::ResetCause c) noexcept {
     return static_cast<uint32_t>(c);
 }
 
-/// Максимум двух значений без ветвлений «кто больше» в вызывающем коде.
 inline constexpr uint32_t umax(uint32_t a, uint32_t b) noexcept {
     return (a > b) ? a : b;
 }
 
-/// Монотонное время ОС в 32 битах.
-///
-/// Обёртка через 49.7 суток безопасна: все сравнения сроков в модуле —
-/// РАЗНОСТНЫЕ (см. Service::time_reached), а не «больше/меньше абсолютного
-/// значения», поэтому переход через ноль ничего не ломает. 64-битные
-/// сравнения стоили бы на Cortex-M3 больше тактов, чем весь остальной тик.
+/// Монотонное время в 32 битах: сравнения сроков разностные, поэтому
+/// переполнение через 49.7 суток безопасно.
 inline uint32_t now_ms() noexcept {
     return static_cast<uint32_t>(config::OsTimer::NowMs());
 }
@@ -64,7 +57,7 @@ Status Participant::init(const char* name, uint32_t timeout_ms,
     failed_.store(false, MemoryOrderSeqCst);
     last_ms_.store(now_ms(), MemoryOrderRelaxed);
 
-// Флаг «зарегистрирован» выставляем ДО попадания в таблицу: иначе тик увидел бы слот с незаполненными полями.
+    // Флаг выставляем ДО попадания в таблицу: иначе тик увидел бы незаполненный слот.
     used_ = true;
     const Status st = Service::instance().register_participant(*this);
     if (st != Status::Ok) {
@@ -81,7 +74,7 @@ Status Participant::check_in() noexcept {
     const uint32_t prev = last_ms_.load(MemoryOrderRelaxed);
     (void)checks_.fetch_add(1u, MemoryOrderRelaxed);
 
-// Ранняя отметка — тоже признак беды: считаем нарушением, но отметку принимаем (иначе ранняя отметка дала бы ложный сброс).
+    // Ранняя отметка — нарушение, но принимаем её, иначе был бы ложный сброс.
     bool early = false;
     if (min_interval_ms_ != 0u && !Service::time_reached(now, prev + min_interval_ms_)) {
         early = true;
@@ -107,37 +100,34 @@ Status Service::init(const Config& cfg) noexcept {
     if (inited_) return Status::AlreadyExists;
 
     const platform::WatchdogOps* wd = P().watchdog;
-// Непустую таблицу требует контракт; nullptr в прерывании тика — падение в «защитном» коде.
+    // nullptr в прерывании тика — падение в «защитном» коде.
     if (wd == nullptr || wd->caps == nullptr) return Status::NotSupported;
     if (cfg.check_period_ms == 0u) return Status::InvalidArg;
 
     const uint32_t caps = wd->caps();
     if (cfg.mode == Mode::Reset && (caps & wd_cap(platform::WatchdogCaps::Hardware)) == 0u) {
-        // Сбрасывать нечем: молча работать «вхолостую» — обман.
+        // Сбрасывать нечем.
         return Status::NotSupported;
     }
 
     cfg_ = cfg;
 
-// Время на пробуждение включает гранулярность источника пробуждения (например, секунда у deep sleep).
+    // Время на пробуждение включает гранулярность источника пробуждения.
     sleep_safety_ms_ = (cfg.sleep_safety_ms != 0u)
                      ? cfg.sleep_safety_ms
                      : (cfg.check_period_ms + granularity_ms());
 
-// Причину сброса читаем ОДИН РАЗ: чтение RCC_CSR сбрасывает флаги (так устроено железо).
+    // Причину сброса читаем один раз: чтение RCC_CSR сбрасывает флаги.
     if ((caps & wd_cap(platform::WatchdogCaps::ResetCause)) != 0u
         && wd->read_reset_cause != nullptr) {
         reset_cause_ = wd->read_reset_cause();
     }
 
-// Сторож считает и в глубоком сне, а кормить там некому: сообщаем power, сколько можно спать.
-// Регистрируем до записи номера загрузки, чтобы отказ не оставлял следов инициализации в BKP.
-    // резервных регистрах следов «состоявшейся» инициализации.
+    // Регистрируем до записи номера загрузки, чтобы отказ не оставлял следов в BKP.
     const Status lst = power::Supervisor::instance().add_sleep_limit(kSleepLimit, nullptr);
     if (lst != Status::Ok) return lst;
 
-// Номер загрузки в резервных регистрах переживает сброс: по нему отличаем «просрочка была
-// в прошлой загрузке» от устаревшей отметки позапрошлой загрузки.
+    // Номер загрузки переживает сброс: по нему отличаем свежую отметку от старой.
     const uint16_t magic = note_read(kNoteIdxMagic);
     boot_count_ = ((magic == kNoteMagic) ? note_read(kNoteIdxBoot) : 0u) + 1u;
     (void)note_write(kNoteIdxMagic, kNoteMagic);
@@ -163,17 +153,17 @@ void Service::on_slept(uint32_t slept_ms) noexcept {
 
     slept_ms_ += slept_ms;
 
-// Уже поймали просрочку (решение латчировано) — кормить нельзя, иначе сон отменял бы сброс.
+    // Решение о просрочке латчировано — кормить нельзя.
     if (warned_) return;
 
     const uint32_t now = now_ms();
 
-// Во сне отметиться было некому: сроки участников начинаются заново.
+    // Сроки участников начинаются заново.
     for (uint32_t i = 0; i < participants_; ++i) {
         slots_[i]->last_ms_.store(now, MemoryOrderRelaxed);
     }
 
-// И сразу кормим: аппаратный таймер всё это время считал.
+    // Аппаратный таймер всё это время считал — сразу кормим.
     kick(now);
     ++deep_sleeps_;
 }
@@ -182,7 +172,7 @@ Status Service::register_participant(Participant& p) noexcept {
     if (!inited_) return Status::Unavailable;
 
     Lock lock;
-// После start() таймаут уже рассчитан; новый участник с большим сроком сделал бы его недостаточным.
+    // После start() таймаут уже рассчитан: новый срок сделал бы его недостаточным.
     if (running_) return Status::Busy;
     if (participants_ >= MCFRAME_WATCHDOG_SLOTS) return Status::NoMemory;
 
@@ -200,7 +190,7 @@ Status Service::start() noexcept {
     const platform::WatchdogOps* wd = P().watchdog;
     const uint32_t now = now_ms();
 
-// Сроки текут с этого момента: время инициализации приложения до start() не засчитывается.
+    // Сроки текут с этого момента, время инициализации не засчитывается.
     for (uint32_t i = 0; i < participants_; ++i) {
         slots_[i]->last_ms_.store(now, MemoryOrderRelaxed);
     }
@@ -213,28 +203,27 @@ Status Service::start() noexcept {
 
     const uint32_t caps = wd->caps();
     if (cfg_.mode == Mode::Off || (caps & wd_cap(platform::WatchdogCaps::Hardware)) == 0u) {
-// Программное слежение: предупреждения и статистика есть, сбрасывать нечем (стенд/отладка).
+        // Программное слежение: предупреждения и статистика без сброса.
         hardware_      = false;
         hw_timeout_ms_ = 0u;
         kick_period_ms_ = cfg_.check_period_ms;
         return Status::Ok;
     }
 
-// Берём максимальный срок участников (аппаратный таймер один на всех) + запас:
-// задержка обнаружения, запись диагностики, возврат из глубокого сна.
+    // Аппаратный таймер один на всех: max(сроки) + запас.
     uint32_t max_timeout = 0u;
     for (uint32_t i = 0; i < participants_; ++i) {
         max_timeout = umax(max_timeout, slots_[i]->timeout_ms_);
     }
     if (max_timeout == 0u) {
-// Участников нет: сторож следит за самим сервисом («ядро живо»).
+        // Участников нет: следим за самим сервисом.
         max_timeout = cfg_.check_period_ms;
     }
 
     const uint32_t min_margin = 2u * cfg_.check_period_ms + sleep_safety_ms_;
     uint32_t margin = (cfg_.hw_margin_ms != 0u) ? cfg_.hw_margin_ms : min_margin;
     if (margin < min_margin) {
-// Меньший запас означал бы сброс раньше, чем сервис успеет записать причину.
+        // Меньший запас — сброс раньше, чем сервис запишет причину.
         margin = min_margin;
     }
 
@@ -255,7 +244,7 @@ Status Service::start() noexcept {
     kick_period_ms_ = cfg_.check_period_ms;
     hardware_       = true;
 
-// Первое кормление сразу: до первого тика пройдёт до одного периода, а таймер уже считает.
+    // Первое кормление сразу: таймер уже считает.
     wd->kick();
     ++kicks_;
     return Status::Ok;
@@ -268,7 +257,7 @@ Status Service::stop() noexcept {
     const uint32_t caps = wd->caps();
     if ((caps & wd_cap(platform::WatchdogCaps::Stoppable)) == 0u
         || wd->stop == nullptr) {
-// Независимый таймер на STM32F1 остановить нельзя — и это правильно: выключить сторожа на время значит выключить защиту.
+        // Независимый таймер на STM32F1 остановить нельзя.
         return Status::NotSupported;
     }
     if (!wd->stop()) return Status::Unavailable;
@@ -285,7 +274,7 @@ void Service::kick(uint32_t now) noexcept {
         P().watchdog->kick();
         ++kicks_;
     }
-// last_kick_ms_ обновляем и в программном режиме: по нему считается «сколько ещё можно спать».
+    // last_kick_ms_ нужен и в программном режиме — для sleep_limit_ms().
     last_kick_ms_ = now;
 }
 
@@ -297,7 +286,7 @@ void Service::on_tick() noexcept {
 
     ++checks_;
 
-// Открытое окно длительной операции: кормим железо, но не судим сроки.
+    // Открытое окно длительной операции: кормим железо, но не судим сроки.
     const bool stalled = (stall_until_ms_ != 0u) && !time_reached(now, stall_until_ms_);
 
     bool     miss       = false;
@@ -325,8 +314,8 @@ void Service::on_tick() noexcept {
         }
     }
 
-// Защёлка: решение о просрочке принимается ОДИН раз и само не отменяется, иначе оживший
-// участник отменял бы сброс. Снять её может только приложение (rearm) или сброс устройства.
+    // Защёлка: решение о просрочке принимается один раз и само не отменяется,
+    // иначе оживший участник отменял бы сброс; снимает только rearm() или сброс.
     if (warned_) return;
 
     if (!miss || stalled) {
@@ -334,10 +323,10 @@ void Service::on_tick() noexcept {
         return;
     }
 
-// Просрочка: кормление прекращается, устройство сбросит аппаратный таймер.
+    // Просрочка: кормление прекращается, устройство сбросит аппаратный таймер.
     ++misses_;
     if (worst_late > max_late_ms_) max_late_ms_ = worst_late;
-// Из прерывания — только в кольцо, без вывода в ITM/UART.
+    // Из прерывания — только в кольцо, без вывода в ITM/UART.
     log::from_isr(log::Level::Error, "WD", "participant missed");
 
     if (!warned_) {
@@ -346,11 +335,10 @@ void Service::on_tick() noexcept {
         note_fault(worst, worst_late);
 
         if (cfg_.mode == Mode::Warning && cfg_.on_warning != nullptr) {
-// Колбэк из прерывания тика: короткий, без блокировок/сна/обмена; задача — успеть сообщить наружу до сброса.
+            // Колбэк из прерывания тика: короткий, без блокировок/сна/обмена.
             cfg_.on_warning(cfg_.warning_arg);
         }
     }
-// Железо не кормим: устройство сбросит аппаратный таймер через свой срок.
 }
 
 void Service::count_early() noexcept {
@@ -368,7 +356,7 @@ void Service::note_fault(uint32_t participant, uint32_t late_ms) noexcept {
     (void)note_write(kNoteIdxFault, code);
     (void)note_write(kNoteIdxLate, static_cast<uint16_t>(late_ms > 0xFFFFu ? 0xFFFFu
                                                                        : late_ms));
-// В какой загрузке случилось: следующая загрузка отличит «свою» отметку от устаревшей.
+    // Загрузка, в которой случилось: следующая отличит свою отметку от старой.
     (void)note_write(kNoteIdxFBoot, static_cast<uint16_t>(boot_count_));
 }
 
@@ -398,7 +386,7 @@ Status Service::allow_stall(uint32_t ms) noexcept {
     const uint32_t now = now_ms();
     Lock lock;
     const uint32_t target = now + ms;
-// Продлеваем только вперёд: вложенные разрешения не должны укорачивать окно друг друга.
+    // Продлеваем только вперёд: вложенные разрешения не укорачивают окно.
     if (stall_until_ms_ == 0u || time_reached(now, stall_until_ms_) ||
         static_cast<int32_t>(target - stall_until_ms_) > 0) {
         stall_until_ms_ = target;
@@ -416,14 +404,13 @@ uint32_t Service::stall_left_ms() noexcept {
 
 uint32_t Service::sleep_limit_ms() noexcept {
     Lock lock;
-// Сбрасывать нечему — спать можно сколько угодно.
     if (!inited_ || !running_ || !hardware_) return kNoDeadline;
 
-// Во время длительной операции сервис не тикает во сне, поэтому спать нельзя вовсе.
+    // Во время длительной операции тик не идёт, поэтому спать нельзя вовсе.
     const uint32_t now = now_ms();
     if (stall_until_ms_ != 0u && !time_reached(now, stall_until_ms_)) return 0u;
 
-// Аппаратный таймер сбросит в last_kick + hw_timeout; проснуться нужно РАНЬШЕ на запас (он уже учитывает период проверки и гранулярность).
+    // Таймер сбросит в last_kick + hw_timeout; проснуться нужно раньше на запас.
     const uint32_t deadline = last_kick_ms_ + hw_timeout_ms_;
     if (time_reached(now, deadline)) return 0u;
 
@@ -459,8 +446,7 @@ Fault Service::last_fault() noexcept {
     f.cause      = reset_cause_;
     f.boot_count = boot_count_;
 
-// Отметку читаем ЛЕНИВО, а не кэшируем при init(): она в регистрах, переживающих сброс,
-// приложение вправе прочитать её в любой момент и видно, что её между чтениями никто не портит.
+    // Отметку читаем лениво: она в регистрах, переживающих сброс.
     const uint16_t code  = note_read(kNoteIdxFault);
     const uint16_t late  = note_read(kNoteIdxLate);
     const uint16_t stamp = note_read(kNoteIdxFBoot);
@@ -469,7 +455,7 @@ Fault Service::last_fault() noexcept {
         ((reset_cause_ & cause_bit(platform::ResetCause::IndependentWatchdog)) != 0u) ||
         ((reset_cause_ & cause_bit(platform::ResetCause::WindowWatchdog)) != 0u);
 
-// Отметка относится к ПРЕДЫДУЩЕЙ загрузке — только тогда она причина текущего запуска; старая игнорируется.
+    // Только отметка предыдущей загрузки — причина текущего запуска.
     const bool fresh = (code != 0u) && (stamp != 0u) &&
                        (static_cast<uint32_t>(stamp) + 1u == boot_count_);
 
@@ -479,7 +465,7 @@ Fault Service::last_fault() noexcept {
                                           : static_cast<uint32_t>(code - 1u);
         f.late_ms     = late;
     } else if (wd_reset) {
-// Сброс от сторожа без отметки: отметить не успели (например, не работало прерывание тика) — это тоже информация.
+        // Сброс сторожа без отметки: отметить не успели (например, тик не работал).
         f.valid = true;
     }
     return f;
@@ -504,14 +490,13 @@ Status Service::rearm() noexcept {
 
     for (uint32_t i = 0; i < participants_; ++i) {
         slots_[i]->last_ms_.store(now, MemoryOrderRelaxed);
-// Снимаем и признак отказа: приложение, вызвав rearm(), утверждает, что подсистема перезапущена.
         slots_[i]->failed_.store(false, MemoryOrderSeqCst);
     }
     warned_      = false;
     fault_noted_ = false;
     ++rearms_;
 
-// Сразу кормим: таймер всё это время не кормили, поэтому rearm — только осознанное действие приложения.
+    // Таймер не кормили — сразу кормим.
     kick(now);
     return Status::Ok;
 }

@@ -1,4 +1,3 @@
-// crypto/hmac.cpp — HMAC-SHA256.
 #include "hmac.hpp"
 
 namespace embed {
@@ -8,7 +7,6 @@ namespace {
 constexpr uint8_t kIpad = 0x36u;
 constexpr uint8_t kOpad = 0x5Cu;
 
-/// Привести ключ к длине блока: длинный — хэшируем, короткий — дополняем нулями.
 void normalize_key(const void* key, Size key_len,
                    uint8_t block_key[HmacSha256BlockSize]) noexcept {
     utilities::fast_memset(block_key, 0, HmacSha256BlockSize);
@@ -16,7 +14,7 @@ void normalize_key(const void* key, Size key_len,
         return;
     }
     if (key_len > HmacSha256BlockSize) {
-        Sha256::hash(key, key_len, block_key);   // 32 байта + нули
+        Sha256::hash(key, key_len, block_key);
         return;
     }
     utilities::fast_memcpy(block_key, key, key_len);
@@ -80,5 +78,5 @@ bool hmac_sha256_verify(const void* key, Size key_len,
     return ok;
 }
 
-} // namespace crypto
-} // namespace embed
+}
+}

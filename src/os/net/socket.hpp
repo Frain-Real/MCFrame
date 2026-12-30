@@ -1,17 +1,3 @@
-// os/net/socket.hpp
-// ---------------------------------------------------------------------------
-// Сетевой слой MCFrame: минимальный контракт сокетов, не привязанный к lwIP.
-//
-// Зачем свой интерфейс: MQTT/HTTP/SNTP — это протоколы, а не драйверы. Один
-// и тот же код должен работать поверх lwIP (ESP32-C3), внешнего модема,
-// loopback-модели в host-тестах и будущего TLS-транспорта. Сокет здесь —
-// объект с методами send/recv/connect; фабрика выдаёт уже созданные объекты
-// (статический пул), поэтому в горячем пути нет malloc.
-//
-// ВАЖНО: реализация обязана соблюдать таймауты и возвращать Timeout, а не
-// зависать. HTTP/MQTT считают таймаут частью контракта: без него task с
-// сетевым клиентом блокирует весь планировщик.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "../common.hpp"
@@ -32,9 +18,8 @@ struct Endpoint {
 
 enum class Protocol : uint8_t { Tcp = 0u, Udp = 1u };
 
-/// Единый дедлайн ожидающих операций сокета. Пока таймер ОС запущен,
-/// считаются миллисекунды; без таймера — запас опросов (по одному на
-/// миллисекунду таймаута), чтобы драйвер не мог зависнуть.
+/// Единый дедлайн ожидающих операций сокета: мс по таймеру ОС, иначе запас
+/// опросов (1 на мс), чтобы драйвер не мог зависнуть.
 class SocketDeadline {
 public:
     explicit SocketDeadline(uint32_t timeout_ms) noexcept
@@ -60,28 +45,14 @@ private:
     uint32_t guard_;
 };
 
-/// Один открытый сокет. Для TCP используются connect/send/recv; для UDP —
-/// send_to/recv_from. Неподдержанная операция возвращает NotSupported.
-///
-/// Единый контракт (эталон — W5500):
-/// - sent/received обнуляются на входе и на любом выходе содержат число
-///   байт, реально принятых/переданных транспортом до возврата.
-/// - Таймаут: connect/recv/recv_from ждут не дольше timeout_ms и возвращают
-///   Timeout только по истечении срока; timeout_ms == 0 — один неблокирующий
-///   опрос. Таймаут recv/recv_from не закрывает сокет и не теряет данные:
-///   вызов можно повторить. Пустой буфер при timeout_ms > 0 не повод для
-///   немедленного Timeout.
-/// - Частичная запись: send возвращает Ok и sent <= len. При sent > 0
-///   вызывающий дописывает остаток. Ok с sent == 0 допустим только для
-///   len == 0. Нет прогресса при len > 0 — Busy (буфер занят) или Timeout;
-///   сокет при этом остаётся открытым. При ошибке после частичной записи
-///   sent сохраняет уже переданные байты.
-/// - Ошибки и закрытие: фатальная ошибка транспорта или закрытие соединения
-///   переводят сокет в closed (open() == false, слот пула освобождается).
-///   recv при закрытии соединения возвращает Unavailable с received == 0.
-///   Неудачный connect (Timeout/ошибка) и внутренний таймаут подтверждения
-///   SEND закрывают сокет: состояние соединения после них неизвестно.
-///   Таймаут ожидания данных и Busy сокет не закрывают.
+/// Один открытый сокет. TCP — connect/send/recv, UDP — send_to/recv_from;
+/// неподдержанная операция возвращает NotSupported.
+/// Контракт (эталон — W5500): sent/received заполняются реально переданными
+/// байтами; Timeout — только по истечении timeout_ms (0 — один неблокирующий
+/// опрос), recv при Timeout не закрывает сокет; send допускает частичную запись
+/// (Ok, sent <= len; sent == 0 только при len == 0), нет прогресса — Busy/Timeout;
+/// фатальная ошибка или закрытие → closed (recv: Unavailable, received == 0);
+/// неудачный connect и таймаут SEND закрывают сокет, таймаут recv и Busy — нет.
 class Socket {
 public:
     virtual ~Socket() = default;
@@ -100,9 +71,8 @@ public:
 
     /// TCP-сервер: перевести сокет в LISTEN. По умолчанию не поддержано.
     virtual Status listen(uint16_t) noexcept { return Status::NotSupported; }
-    /// То же, но слушать только заданный локальный IPv4-адрес (например,
-    /// адрес интерфейса AP/STA). Реализация по умолчанию отказывает:
-    /// молча слушать все интерфейсы вместо запрошенного нельзя.
+    /// Слушать только заданный локальный IPv4; по умолчанию NotSupported
+    /// (молча подменять на INADDR_ANY нельзя).
     virtual Status listen_on(uint16_t, const uint8_t[4]) noexcept {
         return Status::NotSupported;
     }
@@ -111,8 +81,7 @@ public:
         (void)out;
         return Status::NotSupported;
     }
-    /// Адрес удалённой стороны (для TCP — peer установленного соединения).
-    /// Нужен серверам для фильтрации клиентов. По умолчанию не поддержано.
+    /// Адрес удалённой стороны (для фильтрации клиентов сервером).
     virtual Status peer(Endpoint& out) const noexcept {
         out = Endpoint{};
         return Status::NotSupported;
@@ -122,8 +91,7 @@ protected:
     Socket() = default;
 };
 
-/// Фабрика сокетов/резолвер. Реализация хранит статический пул сокетов;
-/// create() возвращает объект, который живёт до close()/повторного create().
+/// Фабрика сокетов/резолвер; пул статический, объект живёт до close().
 class Factory {
 public:
     virtual ~Factory() = default;
@@ -132,8 +100,7 @@ public:
     virtual Status resolve(const char* host, Endpoint& out) noexcept = 0;
 };
 
-/// Слушающий TCP-сокет с явным жизненным циклом. Владеет одним Socket из
-/// пула фабрики; close()/rearm() освобождают/пересоздают его.
+/// Слушающий TCP-сокет; владеет одним Socket из пула, close()/rearm() его пересоздают.
 class Listener {
 public:
     Listener() noexcept = default;
@@ -145,8 +112,7 @@ public:
         return open(factory, port, nullptr);
     }
 
-    /// Открыть listener на конкретном локальном адресе. Если сокет не умеет
-    /// bind, open() вернёт NotSupported — привязка не подменяется на INADDR_ANY.
+    /// Открыть на конкретном локальном адресе; без bind — NotSupported.
     Status open(Factory& factory, uint16_t port, const uint8_t bind_addr[4]) noexcept {
         close();
         factory_ = &factory;
@@ -180,8 +146,7 @@ public:
         return st;
     }
 
-    /// После accepted-соединения на том же аппаратном сокете (W5500)
-    /// пересоздать listener. Для C3/lwIP с отдельным accepted-сокетом не нужен.
+    /// Пересоздать listener после accepted на том же аппаратном сокете (W5500).
     Status rearm() noexcept {
         if (factory_ == nullptr || port_ == 0u) return Status::Unavailable;
         const uint16_t p = port_;
@@ -210,7 +175,7 @@ private:
     bool same_socket_ = false;
 };
 
-/// Проверка «host — это IPv4-литерал». Полезно реализациям resolve.
+/// Проверка «host — IPv4-литерал».
 inline bool parse_ipv4(const char* text, uint8_t out[4]) noexcept {
     if (text == nullptr) return false;
     uint32_t part = 0u, value = 0u, count = 0u;

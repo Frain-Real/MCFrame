@@ -1,13 +1,4 @@
-// deferred_timer.hpp
-// ---------------------------------------------------------------------------
-// Таймер, колбэк которого исполняется НЕ в прерывании.
-//
-// TimerModule вызывает cb прямо из TickIsr. Если в cb взять мьютекс, подождать
-// или сходить в Flash — это ошибка, которую легко не заметить. DeferredTimer
-// подставляет в TimerModule короткий ISR-колбэк, который только кладёт работу
-// в WorkQueue; пользовательский колбэк выполняется в задаче.
-//
-// ---------------------------------------------------------------------------
+// Таймер, колбэк которого исполняется не в прерывании, а в задаче WorkQueue.
 #pragma once
 
 #include "timer.hpp"
@@ -21,17 +12,9 @@ template <Size N>
 class DeferredTimer {
     using Timer = config::OsTimer;
 
-    /// Общее состояние таймера и поставленной в очередь работы.
-    ///
-    /// Сама работа в WorkQueue не может хранить указатель на DeferredTimer:
-    /// remove()/уничтожение объекта обнуляет его поля, и отложенный вызов
-    /// обращался бы к мёртвому объекту. Поэтому очередь ссылается на State,
-    /// который живёт, пока у него есть ссылки: одна у созданного таймера и
-    /// по одной у каждой поставленной работы. remove() помечает состояние
-    /// неактивным, а запоздавший invoke() при исполнении вернёт ссылку, не
-    /// трогая пользовательский колбэк. Очередь при этом не дренируется:
-    /// чужие работы на общем WorkQueue исполнять в remove()/деструкторе
-    /// нельзя.
+    /// Состояние живёт за счёт ссылок: у таймера и у каждой поставленной
+    /// работы. remove() помечает его неактивным, а запоздавший invoke()
+    /// лишь вернёт ссылку, не трогая мёртвый DeferredTimer.
     struct State {
         Callback_h    cb = nullptr;
         void*         arg = nullptr;
@@ -41,11 +24,7 @@ class DeferredTimer {
         atomic_t<uint32_t> dropped{0u};
     };
 
-    // Активных таймеров не больше, чем слотов TimerModule; запас нужен для
-    // состояний, которые ещё держит уже поставленная, но не исполненная
-    // работа (например, воркер на другом ядре). Максимум таких «зависших»
-    // состояний — kMaxStates: каждое освобождается, когда воркер исполнит
-    // свой invoke (пусть и с active == false).
+    // Слотов TimerModule плюс запас для ещё не исполненных работ.
     static constexpr Size kMaxStates =
         static_cast<Size>(MCFRAME_TIMER_COUNT) + 4u;
 
@@ -108,11 +87,11 @@ class DeferredTimer {
             Lock l;
             if (!s->active || s->wq == nullptr) return;
             wq = s->wq;
-            ++s->refs;              // ссылка для поставленной работы
+            ++s->refs;              // ссылка для работы
         }
         if (wq->post_from_isr(&invoke, s)) return;
 
-        // Очередь переполнена: снимаем ссылку и учитываем потерю.
+        // Очередь переполнена: учитываем потерю.
         Lock l;
         (void)s->dropped.fetch_add(1u, MemoryOrderRelaxed);
         release_locked(s);
@@ -127,9 +106,7 @@ public:
         if (created_) (void)remove();
     }
 
-    /// Создать таймер поверх очереди работ.
-    /// WorkQueue и DeferredTimer обязаны жить дольше таймера; очередь также
-    /// должна пережить уже поставленные в неё работы.
+    /// WorkQueue и DeferredTimer обязаны жить дольше таймера (и его работ).
     Status create(WorkQueue<N>& wq, uint32_t period_ms, bool periodic,
                   Callback_h cb, void* arg = nullptr) noexcept {
         if (created_) return Status::AlreadyExists;
@@ -168,8 +145,7 @@ public:
     Status remove() noexcept {
         if (!created_) return Status::Unavailable;
 
-        // Сначала убираем таймер: TimerModule держит свой Lock на время
-        // TickIsr, поэтому после RemoveTimer() новых on_timer уже не будет.
+        // После RemoveTimer() новых on_timer уже не будет.
         const Status st = Timer::RemoveTimer(handle_);
 
         {

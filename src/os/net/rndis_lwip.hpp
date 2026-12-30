@@ -1,14 +1,3 @@
-// os/net/rndis_lwip.hpp
-// ---------------------------------------------------------------------------
-// RNDIS как lwIP netif. Включается только если в проекте есть lwIP
-// (ESP-IDF/C3, STM32+lwIP): lwIP владеет TCP/IP, RNDIS — только Ethernet.
-//
-//   Rndis rndis;
-//   RndisNetif netif(rndis, hal);
-//   netif.init(cfg);                 // static IP
-//   // bulk OUT: rndis.receive(data, len);  (sink уже подключён)
-//   // цикл: netif.poll();
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "socket.hpp"
@@ -27,6 +16,7 @@
 
 namespace embed::net {
 
+// Требует lwIP в проекте (ESP-IDF/C3, STM32+lwIP): RNDIS отвечает только за Ethernet.
 class RndisNetif {
 public:
     RndisNetif(usb::rndis::Rndis& rndis, usb::Hal& hal) noexcept

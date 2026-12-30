@@ -246,7 +246,6 @@ static int lfs_bd_prog(lfs_t *lfs,
             continue;
         }
 
-        // pcache уже сброшен (целым блоком или вручную).
         LFS_ASSERT(pcache->block == LFS_BLOCK_NULL);
 
         pcache->block = block;
@@ -433,7 +432,6 @@ static inline void lfs_gstate_tole32(lfs_gstate_t *a) {
 }
 #endif
 
-// Операции над forward-CRC (отслеживание стёртого состояния).
 struct lfs_fcrc {
     lfs_size_t size;
     uint32_t crc;
@@ -588,7 +586,6 @@ static void lfs_alloc_ckpoint(lfs_t *lfs) {
     lfs->lookahead.ckpoint = lfs->block_count;
 }
 
-// Сброс lookahead при монтировании и после неудачного обхода.
 static void lfs_alloc_drop(lfs_t *lfs) {
     lfs->lookahead.size = 0;
     lfs->lookahead.next = 0;
@@ -639,7 +636,6 @@ static int lfs_alloc(lfs_t *lfs, lfs_block_t *block) {
                 *block = (lfs->lookahead.start + lfs->lookahead.next)
                         % lfs->block_count;
 
-                // Сразу искать следующий свободный, чтобы checkpoint дал больше блоков.
                 while (true) {
                     lfs->lookahead.next += 1;
                     lfs->lookahead.ckpoint -= 1;
@@ -825,7 +821,6 @@ static int lfs_dir_traverse_filter(void *p,
 #endif
 
 #ifndef LFS_READONLY
-// Максимальная глубина рекурсии lfs_dir_traverse: commit -> move -> filter.
 #define LFS_DIR_TRAVERSE_DEPTH 3
 
 struct lfs_dir_traverse {
@@ -855,7 +850,6 @@ static int lfs_dir_traverse(lfs_t *lfs,
         lfs_tag_t tmask, lfs_tag_t ttag,
         uint16_t begin, uint16_t end, int16_t diff,
         int (*cb)(void *data, lfs_tag_t tag, const void *buffer), void *data) {
-    // Рекурсия ограничена; используем явный стек.
     struct lfs_dir_traverse stack[LFS_DIR_TRAVERSE_DEPTH-1];
     unsigned sp = 0;
     int res;
@@ -934,7 +928,6 @@ popped:
 
         if (lfs_tag_type3(tag) == LFS_FROM_NOOP) {
         } else if (lfs_tag_type3(tag) == LFS_FROM_MOVE) {
-            // Без этой проверки rename даёт O(n^3); дубликаты при фильтрации не важны, достаточно O(n^2).
             if (cb == lfs_dir_traverse_filter) {
                 continue;
             }
@@ -1049,7 +1042,7 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
     dir->pair[0] = pair[(r+0)%2];
     dir->pair[1] = pair[(r+1)%2];
     dir->rev = revs[(r+0)%2];
-    dir->off = 0; // nonzero = found some commits
+    dir->off = 0;
 
     for (int i = 0; i < 2; i++) {
         lfs_off_t off = 0;
@@ -1085,7 +1078,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
             tag = lfs_frombe32(tag) ^ ptag;
 
             if (!lfs_tag_isvalid(tag)) {
-                // Считаем стёртым только если последний тег — crc.
                 maybeerased = (lfs_tag_type2(ptag) == LFS_TYPE_CCRC);
                 break;
             } else if (off + lfs_tag_dsize(tag) > lfs->cfg->block_size) {
@@ -1113,7 +1105,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
 
                 ptag ^= (lfs_tag_t)(lfs_tag_chunk(tag) & 1U) << 31;
 
-                // CRC в seed даёт дешёвые псевдослучайные числа.
                 lfs->seed = lfs_crc(lfs->seed, &crc, sizeof(crc));
 
                 besttag = tempbesttag;
@@ -1197,7 +1188,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
                     tempbesttag = tag;
                 } else if ((LFS_MKTAG(0x7ff, 0x3ff, 0) & tag) ==
                         (LFS_MKTAG(0x7ff, 0x3ff, 0) & tempbesttag)) {
-                    // Идентичный тег с другим содержимым -> besttag перезаписан.
                     tempbesttag = -1;
                 } else if (res == LFS_CMP_GT &&
                         lfs_tag_id(tag) <= lfs_tag_id(tempbesttag)) {
@@ -1264,7 +1254,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
 
 static int lfs_dir_fetch(lfs_t *lfs,
         lfs_mdir_t *dir, const lfs_block_t pair[2]) {
-    // mask=-1, tag=-1 не совпадёт: выставлен invalid-бит.
     return (int)lfs_dir_fetchmatch(lfs, dir, pair,
             (lfs_tag_t)-1, (lfs_tag_t)-1, NULL, NULL, NULL);
 }
@@ -1605,7 +1594,6 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
         }
     }
 
-    // Проверяем crc только не-padding коммитов; битый padding всё равно поведёт к компактированию.
     lfs_off_t off = commit->begin;
     uint32_t crc = 0xffffffff;
     int err = lfs_bd_crc(lfs,
@@ -1619,7 +1607,6 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
         return LFS_ERR_CORRUPT;
     }
 
-    // Проверять crc, чтобы не принять чужой crc из «замороженного» блока.
     err = lfs_bd_crc(lfs,
             NULL, &lfs->rcache, sizeof(uint32_t),
             commit->block, off1, sizeof(uint32_t), &crc);
@@ -1646,7 +1633,6 @@ static int lfs_dir_alloc(lfs_t *lfs, lfs_mdir_t *dir) {
 
     dir->rev = 0;
 
-    // Не затираем блок, а считаем ревизию валидной.
     int err = lfs_bd_read(lfs,
             NULL, &lfs->rcache, sizeof(dir->rev),
             dir->pair[0], 0, &dir->rev, sizeof(dir->rev));
@@ -1705,7 +1691,6 @@ static int lfs_dir_split(lfs_t *lfs,
     tail.tail[0] = dir->tail[0];
     tail.tail[1] = dir->tail[1];
 
-    // LFS_OK_RELOCATED здесь не важен.
     int res = lfs_dir_compact(lfs, &tail, attrs, attrcount, source, split, end);
     if (res < 0) {
         return res;
@@ -1750,7 +1735,6 @@ static int lfs_dir_commit_commit(void *p, lfs_tag_t tag, const void *buffer) {
 
 #ifndef LFS_READONLY
 static bool lfs_dir_needsrelocation(lfs_t *lfs, lfs_mdir_t *dir) {
-    // Wear-leveling пары: при ревизии == n*block_cycles форсировать перенос (модуль (block_cycles+1)|1).
     return (lfs->cfg->block_cycles > 0
             && ((dir->rev + 1) % ((lfs->cfg->block_cycles+1)|1) == 0));
 }
@@ -1883,14 +1867,12 @@ static int lfs_dir_compact(lfs_t *lfs,
         break;
 
 relocate:
-        // Коммит повреждён — сбросить кэши и переносить блок.
         relocated = true;
         lfs_cache_drop(lfs, &lfs->pcache);
         if (!tired) {
             LFS_DEBUG("Bad block at 0x%"PRIx32, dir->pair[1]);
         }
 
-        // Superblock перенести нельзя — ФС заморожена.
         if (lfs_pair_cmp(dir->pair, (const lfs_block_t[2]){0, 1}) == 0) {
             LFS_WARN("Superblock 0x%"PRIx32" has become unwritable",
                     dir->pair[1]);
@@ -1915,7 +1897,6 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
         const struct lfs_mattr *attrs, int attrcount,
         lfs_mdir_t *source, uint16_t begin, uint16_t end) {
     while (true) {
-        // Первую половину ищем делением пополам (не бинарный поиск; деградация приемлема).
         lfs_size_t split = begin;
         while (end - split > 1) {
             lfs_size_t size = 0;
@@ -1971,7 +1952,6 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
             return size;
         }
 
-        // Расширенный superblock не сжать: не расширяем при заполнении > ~88%.
         if (lfs->block_count - size > lfs->block_count/8) {
             LFS_DEBUG("Expanding superblock at rev %"PRIu32, dir->rev);
             int err = lfs_dir_split(lfs, dir, attrs, attrcount,
@@ -2106,7 +2086,6 @@ compact:
     goto fixmlist;
 
 fixmlist:;
-    // Два прохода по mlist: mdir может быть в списке; пару копируем, чтобы refetch не затёр её.
     lfs_block_t oldpair[2] = {pair[0], pair[1]};
     for (struct lfs_mlist *d = lfs->mlist; d; d = d->next) {
         if (lfs_pair_cmp(d->m.pair, oldpair) == 0) {
@@ -2179,12 +2158,10 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
         return state;
     }
 
-    // Обновить, если не в mlist; если в mlist — могло уже обновиться.
     if (lfs_pair_cmp(dir->pair, lpair) == 0) {
         *dir = ldir;
     }
 
-    // Решение может требовать drop/relocate/steal; развёрнуто итеративно, чтобы не растить стек.
 
     if (state == LFS_OK_DROPPED) {
         int err = lfs_dir_getgstate(lfs, dir, &lfs->gdelta);
@@ -2192,7 +2169,6 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
             return err;
         }
 
-        // steal tail не создаёт рекурсивного drop.
         lpair[0] = pdir.pair[0];
         lpair[1] = pdir.pair[1];
         lfs_pair_tole32(dir->tail);
@@ -2240,7 +2216,6 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
 
         bool hasparent = (tag != LFS_ERR_NOENT);
         if (tag != LFS_ERR_NOENT) {
-            // С родителем всегда есть pred — получится orphan.
             int err = lfs_fs_preporphans(lfs, +1);
             if (err) {
                 return err;
@@ -2286,7 +2261,6 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
         }
         LFS_ASSERT(!(hasparent && err == LFS_ERR_NOENT));
 
-        // Каталога нет — считаем его новым.
         if (err != LFS_ERR_NOENT) {
             if (lfs_gstate_hasorphans(&lfs->gstate)) {
                 err = lfs_fs_preporphans(lfs, -(int8_t)hasparent);
@@ -2305,7 +2279,6 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
                 lfs_fs_prepmove(lfs, 0x3ff, NULL);
             }
 
-            // Заменить плохую пару: либо чистим desync, либо desync не было.
             lpair[0] = pdir.pair[0];
             lpair[1] = pdir.pair[1];
             lfs_pair_tole32(ldir.pair);
@@ -2337,7 +2310,6 @@ static int lfs_dir_commit(lfs_t *lfs, lfs_mdir_t *dir,
     }
 
     if (orphans) {
-        // Убрать orphan'ы после вложенных сбоев (иначе noop).
         int err = lfs_fs_deorphan(lfs, false);
         if (err) {
             return err;
@@ -2351,7 +2323,6 @@ static int lfs_dir_commit(lfs_t *lfs, lfs_mdir_t *dir,
 
 #ifndef LFS_READONLY
 static int lfs_mkdir_(lfs_t *lfs, const char *path) {
-    // deorphan один раз после poweron.
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
@@ -2399,7 +2370,6 @@ static int lfs_mkdir_(lfs_t *lfs, const char *path) {
             return err;
         }
 
-        // Родитель предшественника может устареть при relocate; ловим через mlist.
         cwd.type = 0;
         cwd.id = 0;
         lfs->mlist = &cwd;
@@ -2767,7 +2737,6 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
         const char *path, int flags,
         const struct lfs_file_config *cfg) {
 #ifndef LFS_READONLY
-    // deorphan один раз после poweron.
     if ((flags & LFS_O_WRONLY) == LFS_O_WRONLY) {
         int err = lfs_fs_forceconsistency(lfs);
         if (err) {
@@ -2931,7 +2900,6 @@ static int lfs_file_open_(lfs_t *lfs, lfs_file_t *file,
 static int lfs_file_close_(lfs_t *lfs, lfs_file_t *file) {
     int err = 0;
 #ifndef LFS_READONLY
-    // После ошибки файла ничего делать нельзя.
     if (!(file->flags & LFS_F_ERRED)) {
         err = lfs_file_sync_(lfs, file);
     }
@@ -3129,7 +3097,6 @@ static int lfs_file_sync_(lfs_t *lfs, lfs_file_t *file) {
             size = file->ctz.size;
         } else {
             type = LFS_TYPE_CTZSTRUCT;
-            // Копия ctz, чтобы аллокатор работал при relocate.
             ctz = file->ctz;
             lfs_ctz_tole32(&ctz);
             buffer = &ctz;
@@ -3148,7 +3115,6 @@ static int lfs_file_sync_(lfs_t *lfs, lfs_file_t *file) {
         file->flags &= ~LFS_F_DIRTY;
     }
 
-    // Пометить другие дескрипторы dirty/desync.
     for (lfs_file_t *f = (lfs_file_t*)lfs->mlist; f; f = f->next) {
         if (file != f
                 && f->type == LFS_TYPE_REG
@@ -3378,7 +3344,6 @@ static lfs_soff_t lfs_file_seek_(lfs_t *lfs, lfs_file_t *file,
         return npos;
     }
 
-    // Чтение в пределах кэша — без flush и перечитывания.
     if ((file->flags & LFS_F_READING)
             && file->off != lfs->cfg->block_size) {
         int oindex = lfs_ctz_index(lfs, &(lfs_off_t){file->pos});
@@ -3435,7 +3400,6 @@ static int lfs_file_truncate_(lfs_t *lfs, lfs_file_t *file, lfs_off_t size) {
             memcpy(file->cache.buffer, lfs->rcache.buffer, size);
 
         } else {
-            // Нужен flush: метаданные меняются напрямую.
             int err = lfs_file_flush(lfs, file);
             if (err) {
                 return err;
@@ -3448,7 +3412,6 @@ static int lfs_file_truncate_(lfs_t *lfs, lfs_file_t *file, lfs_off_t size) {
                 return err;
             }
 
-            // pos/block/off согласованно, иначе возврат к старой позиции сломается.
             file->pos = size;
             file->ctz.head = file->block;
             file->ctz.size = size;
@@ -3521,7 +3484,6 @@ static int lfs_stat_(lfs_t *lfs, const char *path, struct lfs_info *info) {
 
 #ifndef LFS_READONLY
 static int lfs_remove_(lfs_t *lfs, const char *path) {
-    // deorphan один раз после poweron.
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
@@ -3536,7 +3498,6 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
     struct lfs_mlist dir;
     dir.next = lfs->mlist;
     if (lfs_tag_type3(tag) == LFS_TYPE_DIR) {
-        // Перед удалением каталог должен быть пуст.
         lfs_block_t pair[2];
         lfs_stag_t res = lfs_dir_get(lfs, &cwd, LFS_MKTAG(0x700, 0x3ff, 0),
                 LFS_MKTAG(LFS_TYPE_STRUCT, lfs_tag_id(tag), 8), pair);
@@ -3554,13 +3515,11 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
             return LFS_ERR_NOTEMPTY;
         }
 
-        // Пометить ФС как orphaned.
         err = lfs_fs_preporphans(lfs, +1);
         if (err) {
             return err;
         }
 
-        // Каталог может измениться от коммита предшественника, если родитель — его потомок.
         dir.type = 0;
         dir.id = 0;
         lfs->mlist = &dir;
@@ -3599,7 +3558,6 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
 
 #ifndef LFS_READONLY
 static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
-    // deorphan один раз после poweron.
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
@@ -3635,7 +3593,6 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
             return LFS_ERR_NAMETOOLONG;
         }
 
-        // Rename в том же каталоге на меньший id требует глобального обновления.
         if (samepair && newid <= newoldid) {
             newoldid += 1;
         }
@@ -3646,7 +3603,6 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
     } else if (samepair && newid == newoldid) {
         return 0;
     } else if (lfs_tag_type3(prevtag) == LFS_TYPE_DIR) {
-        // Перед удалением каталог должен быть пуст.
         lfs_block_t prevpair[2];
         lfs_stag_t res = lfs_dir_get(lfs, &newcwd, LFS_MKTAG(0x700, 0x3ff, 0),
                 LFS_MKTAG(LFS_TYPE_STRUCT, newid, 8), prevpair);
@@ -3655,7 +3611,6 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         }
         lfs_pair_fromle32(prevpair);
 
-        // Перед удалением каталог должен быть пуст.
         err = lfs_dir_fetch(lfs, &prevdir.m, prevpair);
         if (err) {
             return err;
@@ -3665,13 +3620,11 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
             return LFS_ERR_NOTEMPTY;
         }
 
-        // Пометить ФС как orphaned.
         err = lfs_fs_preporphans(lfs, +1);
         if (err) {
             return err;
         }
 
-        // Каталог может измениться от коммита предшественника, если родитель — его потомок.
         prevdir.type = 0;
         prevdir.id = 0;
         lfs->mlist = &prevdir;
@@ -3695,7 +3648,6 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         return err;
     }
 
-    // Если каталоги разные, move дочистит commit; иначе move уже поправил.
     if (!samepair && lfs_gstate_hasmove(&lfs->gstate)) {
         lfs_fs_prepmove(lfs, 0x3ff, NULL);
         err = lfs_dir_commit(lfs, &oldcwd, LFS_MKATTRS(
@@ -3819,7 +3771,7 @@ static int lfs_removeattr_(lfs_t *lfs, const char *path, uint8_t type) {
 
 static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     lfs->cfg = cfg;
-    lfs->block_count = cfg->block_count;  // May be 0
+    lfs->block_count = cfg->block_count;
     int err = 0;
 
 #ifdef LFS_MULTIVERSION
@@ -3830,10 +3782,8 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
                     <= LFS_DISK_VERSION_MINOR));
 #endif
 
-    // bool должен сохранять истинность (компилятор до C99 не поддерживается).
     LFS_ASSERT((bool)0x80000000);
 
-    // Проверить наличие обязательных io-функций.
     LFS_ASSERT(lfs->cfg->read != NULL);
 #ifndef LFS_READONLY
     LFS_ASSERT(lfs->cfg->prog != NULL);
@@ -3849,7 +3799,6 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     LFS_ASSERT(lfs->cfg->cache_size % lfs->cfg->prog_size == 0);
     LFS_ASSERT(lfs->cfg->block_size % lfs->cfg->cache_size == 0);
 
-    // Блок должен вмещать все ctz-указатели.
     LFS_ASSERT(lfs->cfg->block_size >= 128);
     LFS_ASSERT(4*lfs_npw2(0xffffffff / (lfs->cfg->block_size-2*4))
             <= lfs->cfg->block_size);
@@ -3894,7 +3843,6 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     lfs_cache_zero(lfs, &lfs->rcache);
     lfs_cache_zero(lfs, &lfs->pcache);
 
-    // Lookahead инициализируется после выбора seed при mount.
     LFS_ASSERT(lfs->cfg->lookahead_size > 0);
     if (lfs->cfg->lookahead_buffer) {
         lfs->lookahead.buffer = lfs->cfg->lookahead_buffer;
@@ -4026,7 +3974,6 @@ static int lfs_format_(lfs_t *lfs, const struct lfs_config *cfg) {
             goto cleanup;
         }
 
-        // Форсируем компактирование, чтобы на диске не осталось старой версии.
         root.erased = false;
         err = lfs_dir_commit(lfs, &root, NULL, 0);
         if (err) {
@@ -4054,7 +4001,6 @@ struct lfs_tortoise_t {
 
 static int lfs_tortoise_detectcycles(
     const lfs_mdir_t *dir, struct lfs_tortoise_t *tortoise) {
-    // Циклы в tail — Brent's algorithm.
     if (lfs_pair_issync(dir->tail, tortoise->pair)) {
         LFS_WARN("Cycle detected in tail list");
         return LFS_ERR_CORRUPT;
@@ -4138,7 +4084,6 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
                         lfs_fs_disk_version_minor(lfs));
                 needssuperblock = true;
             }
-            // Бит зарезервирован на диске и не мешает gstate.
             lfs_fs_prepsuperblock(lfs, needssuperblock);
 
             if (superblock.name_max) {
@@ -4173,11 +4118,9 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
 
                 lfs->attr_max = superblock.attr_max;
 
-                // attr_max изменился — пересчитать inline_max.
                 lfs->inline_max = lfs_min(lfs->inline_max, lfs->attr_max);
             }
 
-            // block_count=0 — берём с диска.
             if (lfs->cfg->block_count
                     && superblock.block_count != lfs->cfg->block_count) {
                 LFS_ERROR("Invalid block count (%"PRIu32" != %"PRIu32")",
@@ -4211,7 +4154,6 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
     lfs->gstate.tag += !lfs_tag_isvalid(lfs->gstate.tag);
     lfs->gdisk = lfs->gstate;
 
-    // Случайный старт аллокатора распределяет износ между загрузками.
     lfs->lookahead.start = lfs->seed % lfs->block_count;
     lfs_alloc_drop(lfs);
 
@@ -4228,11 +4170,9 @@ static int lfs_unmount_(lfs_t *lfs) {
 
 
 static int lfs_fs_stat_(lfs_t *lfs, struct lfs_fsinfo *fsinfo) {
-    // Если superblock актуален, мы на последней minor-версии.
     if (!lfs_gstate_needssuperblock(&lfs->gstate)) {
         fsinfo->disk_version = lfs_fs_disk_version(lfs);
 
-    // Иначе читаем minor с диска.
     } else {
         lfs_mdir_t dir;
         int err = lfs_dir_fetch(lfs, &dir, lfs->root);
@@ -4722,13 +4662,11 @@ static lfs_ssize_t lfs_fs_size_(lfs_t *lfs) {
 
 #ifndef LFS_READONLY
 static int lfs_fs_gc_(lfs_t *lfs) {
-    // Форсируем consistency: это janitorial-функция.
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
     }
 
-    // Компактить mdir; если compact_thresh не оставляет prog_size — ничего не выйдет.
     if (lfs->cfg->compact_thresh
             < lfs->cfg->block_size - lfs->cfg->prog_size) {
         lfs_mdir_t mdir = {.tail = {0, 1}};
@@ -4741,7 +4679,6 @@ static int lfs_fs_gc_(lfs_t *lfs) {
             if (!mdir.erased || ((lfs->cfg->compact_thresh == 0)
                     ? mdir.off > lfs->cfg->block_size - lfs->cfg->block_size/8
                     : mdir.off > lfs->cfg->compact_thresh)) {
-                // Триггер компактирования: mdir не стёрт + пустой commit.
                 mdir.erased = false;
                 err = lfs_dir_commit(lfs, &mdir, NULL, 0);
                 if (err) {
@@ -4784,7 +4721,6 @@ static int lfs_fs_grow_(lfs_t *lfs, lfs_size_t block_count) {
 
     
 #ifndef LFS_SHRINKNONRELOCATING
-    // Сжатие не поддерживается.
     LFS_ASSERT(block_count >= lfs->block_count);
 #endif
 #ifdef LFS_SHRINKNONRELOCATING
@@ -4904,7 +4840,6 @@ static void lfs1_crc(uint32_t *crc, const void *buffer, size_t size) {
 
 static int lfs1_bd_read(lfs_t *lfs, lfs_block_t block,
         lfs_off_t off, void *buffer, lfs_size_t size) {
-    // При записи в разные пары может понадобиться pcache.
     return lfs_bd_read(lfs, &lfs->pcache, &lfs->rcache, size,
             block, off, buffer, size);
 }
@@ -5091,7 +5026,6 @@ int lfs1_traverse(lfs_t *lfs, int (*cb)(void*, lfs_block_t), void *data) {
             }
         }
 
-        // Проверить вложенный v2-каталог.
         lfs_mdir_t dir2 = {.split=true, .tail={cwd[0], cwd[1]}};
         while (dir2.split) {
             err = lfs_dir_fetch(lfs, &dir2, dir2.tail);
@@ -5224,7 +5158,6 @@ static int lfs1_unmount(lfs_t *lfs) {
 static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
     struct lfs1 lfs1;
 
-    // Неопределённый размер ФС не годится для миграции.
     LFS_ASSERT(cfg->block_count != 0);
 
     int err = lfs1_mount(lfs, &lfs1, cfg);
@@ -5270,7 +5203,6 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
                     break;
                 }
 
-                // Проверить, что запись не перенесена.
                 if (entry1.d.type & 0x80) {
                     int moved = lfs1_moved(lfs, &entry1.d.u);
                     if (moved < 0) {
@@ -5347,7 +5279,6 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
                 }
             }
 
-            // Если перенос первого блока не удался — уже ничего не сделать.
             LFS_DEBUG("Migrating {0x%"PRIx32", 0x%"PRIx32"} "
                         "-> {0x%"PRIx32", 0x%"PRIx32"}",
                     lfs->root[0], lfs->root[1], dir1.head[0], dir1.head[1]);
@@ -5385,7 +5316,6 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
             }
         }
 
-        // Новый superblock означает успешную миграцию.
         err = lfs1_dir_fetch(lfs, &dir1, (const lfs_block_t[2]){0, 1});
         if (err) {
             goto cleanup;
@@ -5426,7 +5356,6 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
             goto cleanup;
         }
 
-        // Форсируем компактирование, чтобы старый v1 не смонтировался.
         dir2.erased = false;
         err = lfs_dir_commit(lfs, &dir2, NULL, 0);
         if (err) {

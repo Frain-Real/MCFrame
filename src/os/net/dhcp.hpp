@@ -1,9 +1,3 @@
-// os/net/dhcp.hpp
-// ---------------------------------------------------------------------------
-// DHCP-клиент и DHCP-кодек, не зависящий от W5500/RNDIS. Транспорт — обычный
-// UDP-сокет (порт 68), поэтому один и тот же код работает поверх W5500,
-// RNDIS и lwIP.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "socket.hpp"
@@ -39,12 +33,10 @@ public:
                               const uint8_t mac[6], const DhcpLease& lease) noexcept;
     static Size build_renew(uint8_t* out, Size cap, uint32_t xid,
                             const uint8_t mac[6], const DhcpLease& lease) noexcept;
-    /// Разобрать OFFER/ACK/NAK: XID, chaddr (MAC), magic и опции.
     static bool parse_reply(const uint8_t* pkt, Size len, uint32_t xid,
                             const uint8_t mac[6], uint8_t& type,
                             DhcpLease& lease) noexcept;
 
-    /// Сколько миллисекунд осталось до истечения lease (0 — истёк).
     static uint32_t remaining_ms(const DhcpLease& lease, uint64_t now_ms) noexcept {
         if (lease.lease_s == 0u || now_ms <= lease.obtained_ms) return lease.lease_s * 1000u;
         const uint64_t total = static_cast<uint64_t>(lease.lease_s) * 1000u;

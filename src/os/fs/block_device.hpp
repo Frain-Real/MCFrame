@@ -1,11 +1,9 @@
-// os/fs/block_device.hpp
 #pragma once
 
 #include "../common.hpp"
 
 namespace embed::fs {
 
-/// Блочное устройство (SD/MMC, NOR, RAM-диск) для ФС.
 class BlockDevice {
 public:
     virtual ~BlockDevice() = default;
@@ -20,4 +18,4 @@ public:
     virtual bool present() const noexcept { return true; }
 };
 
-} // namespace embed::fs
+}

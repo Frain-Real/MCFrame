@@ -1,4 +1,3 @@
-// shell.cpp
 #if defined(__GNUC__)
 #pragma GCC optimize("Os")
 #endif
@@ -69,15 +68,13 @@ void Console::feed(char c) noexcept {
         return;
     }
 
-    // Терминалы в режиме CRLF шлют "\r\n": второй байт не должен выглядеть
-    // как ввод пустой строки (иначе на каждую команду печатается лишний
-    // prompt). Одиночные '\r' и '\n' равноправны.
+    // CRLF: второй байт не должен выглядеть вводом пустой строки.
     if (swallow_lf_) {
         swallow_lf_ = false;
         if (c == '\n') return;
     }
 
-    if (c == 0x03) { // Ctrl+C — отменить текущую строку.
+    if (c == 0x03) {
         swallow_lf_ = false;
         reset_line();
         write("^C\r\n");
@@ -88,7 +85,7 @@ void Console::feed(char c) noexcept {
     if (c == '\r' || c == '\n') {
         if (c == '\r') swallow_lf_ = true;
         if (overflow_) {
-            // Сообщение и перевод строки уже выданы при переполнении.
+            // Сообщение о переполнении уже выдано.
             reset_line();
             prompt();
             return;
@@ -122,9 +119,7 @@ void Console::feed(char c) noexcept {
 
     if (c < 32 || c >= 127) return;
 
-    // Хвост длинной строки не теряется молча: строка помечается
-    // переполненной и отбрасывается целиком. Иначе усечённая команда могла
-    // бы выполниться с другим смыслом.
+    // Длинная строка отбрасывается целиком, а не исполняется усечённой.
     if ((len_ + 1u) >= kLineMax) {
         overflow_ = true;
         in_history_ = false;
@@ -454,8 +449,7 @@ void Console::write_u64(uint64_t value) noexcept {
         write_u32(static_cast<uint32_t>(value));
         return;
     }
-    // Старшая часть отдельно: на F103 64-битное деление на 10 использует
-    // библиотечную rutinu, но shell — не горячий путь.
+    // 64-битное деление дорогое, но shell — не горячий путь.
     char buf[21];
     uint32_t n = 0u;
     do {

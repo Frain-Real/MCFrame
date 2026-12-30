@@ -1,4 +1,3 @@
-// crypto/sha3.cpp — явные инстанцирования SHA-3 и SHAKE.
 #include "sha3.hpp"
 
 namespace embed {
@@ -12,5 +11,5 @@ template class Sha3<512u>;
 template class Shake<128u>;
 template class Shake<256u>;
 
-} // namespace crypto
-} // namespace embed
+}
+}

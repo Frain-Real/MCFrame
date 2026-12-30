@@ -6,14 +6,13 @@ namespace embed {
 
 uint8_t platform_dma_max_channels() noexcept;
 
-/// Контекст колбэка DMA: колбэк получает указатель на эту структуру, пользовательский указатель — в user.
+/// Колбэк DMA получает указатель на этот контекст; user — из DmaChannel::setCallback().
 struct DmaCallbackContext {
-    uint8_t channel;   ///< глобальный id канала
+    uint8_t channel;
     Status  result;    ///< Ok либо HardwareError
-    void*   user;      ///< то, что передали в DmaChannel::setCallback()
+    void*   user;
 };
 
-/// id канала -> (контроллер, номер) — раскладка DMA1/DMA2 живёт в платформе.
 void global_id_to_hw(uint8_t global_id, uint8_t& ctrl, uint8_t& ch) noexcept;
 
 Status platform_dma_configure_mem_to_periph(
@@ -119,24 +118,19 @@ public:
     Status init() noexcept;
     bool   is_initialized() const noexcept { return initialized_; }
 
-/// Захватить канал под запрос; hint_tx выбирает направление для пар TX/RX.
-/// Повторный захват того же запроса — вторая ссылка (арбитр -> драйвер); другая периферия получает Busy.
+/// Захватить канал; повторный захват того же запроса — вторая ссылка, другая периферия получает Busy.
     Status acquire(config::DmaRequest request,
                    DmaChannel& outChannel,
                    bool hint_tx = true) noexcept;
 
     Status release(DmaChannel& channel) noexcept;
 
-/// Свободен ли канал для нового владельца (не захвачен никем; повторный захват не считается).
-/// Проверка арбитра перед запуском работы по всем её каналам разом.
     bool channelAvailable(config::DmaRequest request) const noexcept;
 
     uint8_t channelHolders(uint8_t channel_id) const noexcept;
 
-/// Освободить захват, сделанный acquire().
     void onTransferComplete(uint8_t channel_id, Status result) noexcept;
 
-/// Сменить буфер при чтении (без перезапуска).
     config::DmaRequest request(uint8_t channel_id) const noexcept;
     const dma::BufferConfig* buffer(uint8_t channel_id) const noexcept;
     dma::TransferSize unitSize(uint8_t channel_id) const noexcept;
@@ -146,11 +140,10 @@ public:
     dma::Direction    direction(uint8_t channel_id) const noexcept;
 
 private:
-    friend class DmaChannel;   // configure() — внутренняя точка настройки
+    friend class DmaChannel;
 
     DmaManager() noexcept = default;
 
-/// Настроить передачу «память -> память».
     static constexpr uint8_t kMaxChannels =
         (config::TOTAL_CHANNELS > 0) ? config::TOTAL_CHANNELS : 1;
 
@@ -158,7 +151,6 @@ private:
         bool              occupied    = false;
         bool              owned       = false;
         bool              configured  = false;
-/// Конфигурация канала.
         uint8_t           holders     = 0u;
         config::DmaRequest request    = config::DmaRequest::None;
         dma::Direction    direction   = dma::Direction::MemToMem;

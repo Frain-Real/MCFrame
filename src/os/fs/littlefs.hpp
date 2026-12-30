@@ -1,5 +1,4 @@
-// Адаптер littlefs 2.x с LFS_NO_MALLOC: все буферы статические.
-// BlockSize — размер erase-блока (SD: 512; NOR/Flash: 4096).
+// Адаптер littlefs 2.x с LFS_NO_MALLOC; BlockSize — размер erase-блока (SD: 512; NOR/Flash: 4096).
 #pragma once
 
 #include "block_device.hpp"
@@ -202,7 +201,7 @@ private:
     uint8_t tmp_[BlockSize]{};
 };
 
-} // namespace embed::fs
+}
 
 #else
 
@@ -222,5 +221,5 @@ public:
     Status rename(const char*, const char*) noexcept { return Status::NotSupported; }
     Status mkdir(const char*) noexcept { return Status::NotSupported; }
 };
-} // namespace embed::fs
+}
 #endif

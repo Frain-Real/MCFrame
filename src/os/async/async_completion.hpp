@@ -1,21 +1,16 @@
 #pragma once
-// Объект завершения асинхронной операции: задача спит, её будит ISR/DMA или таймаут.
-// Одноразовый: перед новой операцией begin()/reset, результат несёт статус и объём.
+// Одноразовый объект завершения: задача спит, её будит ISR/DMA или таймаут.
 
 #include "async_kernel.hpp"
-#include "../core/primitives/types.hpp"   // atomic_t / atomic_bool / MemoryOrder
+#include "../core/primitives/types.hpp"
 
 namespace embed::async {
 
-/// Ограничение времени ожидания.
 enum class WaitPolicy : uint8_t {
-/// Ждать до завершения.
     Forever = 0,
-/// Ждать не дольше timeout_ms.
     Timeout,
 };
 
-/// Результат завершения операции.
 struct Completion {
     Status status      = Status::Busy;
     Size   transferred = 0u;
@@ -34,7 +29,6 @@ namespace detail {
 inline constexpr uint32_t kNoTimerYieldBudget = 10000u;
 } // namespace detail
 
-/// Одноразовый объект завершения операции ввода-вывода.
 class completion {
 public:
     completion() noexcept = default;
@@ -43,7 +37,6 @@ public:
     completion& operator=(const completion&) = delete;
 
 
-/// Подготовить к новой операции.
     void reset(WaitPolicy policy = WaitPolicy::Forever,
                uint32_t   timeout_ms = 0u,
                DoneCallback cb = nullptr,
@@ -56,14 +49,13 @@ public:
         timeout_ms_  = timeout_ms;
         start_ms_    = 0u;
         spin_budget_ = detail::kNoTimerYieldBudget;
-// Снятие защёлки Relaxed: порядок задаёт следующий store(done_, Release).
+        // Relaxed: порядок задаёт следующий store(done_, Release).
         waiting_.store(nullptr, MemoryOrderRelaxed);
 
-// Защёлку снимаем последней: ISR увидит согласованное состояние.
+        // Защёлку снимаем последней: ISR увидит согласованное состояние.
         done_.store(false, MemoryOrderRelease);
     }
 
-/// Начать отсчёт таймаута (перед стартом передачи).
     void begin() noexcept {
         if (policy_ == WaitPolicy::Timeout && kernel::has_time()) {
             start_ms_ = kernel::time_ms();
@@ -71,10 +63,10 @@ public:
     }
 
 
-/// Завершить операцию; безопасно из прерывания. false — уже было завершено.
+    /// Безопасно из прерывания; false — уже было завершено.
     bool post(const Completion& result) noexcept {
         bool expected = false;
-// CAS false -> true: первый вызов выигрывает защёлку; strong, т.к. цикла нет.
+        // CAS false -> true: strong, т.к. цикла нет.
         if (!done_.compare_exchange_strong(expected, true,
                                           MemoryOrderAcqRel,
                                           MemoryOrderAcquire)) {
@@ -89,7 +81,7 @@ public:
             cb_(snapshot, cb_arg_);
         }
 
-// Обмен атомарный: либо задача увидит done_ и не уснёт, либо уже ждёт и получит wake.
+        // Либо задача увидит done_ и не уснёт, либо уже ждёт и получит wake.
         TaskHandler w = waiting_.exchange(nullptr, MemoryOrderAcqRel);
         if (w != nullptr) (void)kernel::wake(w);
 
@@ -109,22 +101,21 @@ public:
         return done_.load(MemoryOrderAcquire);
     }
 
-/// Дождаться завершения; false — ждать невозможно (нет контекста задачи).
+    /// false — ждать невозможно (нет контекста задачи).
     bool wait() noexcept {
         if (done()) return true;
 
-// Удержание от глубокого сна: в STOP периферия остановится и обмен не завершится.
+        // В STOP периферия остановится и обмен не завершится.
         kernel::KeepAwake keep_awake;
 
         if (kernel::in_task()) {
             return kernel::has_time() ? wait_with_timer() : wait_with_budget();
         }
 
-// Планировщик не запущен: ограниченный цикл опроса.
+        // Планировщик не запущен: ограниченный цикл опроса.
         return wait_without_task();
     }
 
-/// Опрос без ожидания.
     bool poll() noexcept {
         if (done()) return true;
 
@@ -137,7 +128,6 @@ public:
     }
 
 
-/// Копия результата (по значению).
     Completion result() const noexcept {
         return Completion{status_, transferred_};
     }
@@ -145,7 +135,6 @@ public:
     Status status()      const noexcept { return status_; }
     Size   transferred() const noexcept { return transferred_; }
 
-/// Сколько миллисекунд прошло с begin().
     uint32_t elapsed_ms() const noexcept {
         if (!kernel::has_time()) return 0u;
         return static_cast<uint32_t>(kernel::time_ms() - start_ms_);
@@ -156,7 +145,6 @@ public:
         cb_arg_ = arg;
     }
 
-/// Задать опрос интерфейса для Polling.
     void set_poll(PollCallback poll_fn, void* arg) noexcept {
         poll_     = poll_fn;
         poll_arg_ = arg;
@@ -167,7 +155,6 @@ public:
     }
 
 private:
-/// Остаток таймаута в тиках с округлением вверх.
     uint32_t ticks_left() const noexcept {
         constexpr uint32_t kYieldCostMs = 1u;
         const uint64_t now = kernel::time_ms();
@@ -183,18 +170,18 @@ private:
             const TaskHandler self = kernel::current();
             if (self == nullptr) return done();
 
-            do_poll();                              // Polling-стратегия
+            do_poll();
 
             if (policy_ == WaitPolicy::Timeout) {
                 const uint32_t ticks = ticks_left();
-                if (ticks == 0u) break;             // время вышло
+                if (ticks == 0u) break;
                 park(self);
-                if (done()) return true;            // успело завершиться
+                if (done()) return true;
                 (void)kernel::block_on(this, ticks);
             } else {
                 park(self);
                 if (done()) return true;
-                (void)kernel::block_on(this, 0u);   // без ограничения
+                (void)kernel::block_on(this, 0u);
             }
         }
 
@@ -202,7 +189,6 @@ private:
         return true;
     }
 
-/// Ожидание без контекста задачи: опрос + уступка.
     bool wait_without_task() noexcept {
         for (;;) {
             if (done()) return true;
@@ -225,9 +211,9 @@ private:
                 return true;
             }
             --spin_budget_;
-            do_poll();                              // Polling-стратегия
+            do_poll();
             if (done()) return true;
-            kernel::yield();                        // уступаем, не крутимся
+            kernel::yield();
         }
     }
 
@@ -235,7 +221,7 @@ private:
         if (poll_ != nullptr) poll_(*this, poll_arg_);
     }
 
-/// Припарковать себя как ожидающего; атомарность обязательна.
+    /// Припарковать себя как ожидающего; атомарность обязательна.
     void park(TaskHandler self) noexcept {
         TaskHandler expected = nullptr;
         (void)waiting_.compare_exchange_strong(expected, self,
@@ -243,7 +229,7 @@ private:
                                               MemoryOrderAcquire);
     }
 
-/// Защёлка «операция завершена»: atomic, а не volatile.
+    /// Защёлка «операция завершена»: atomic, а не volatile.
     atomic_bool done_{false};
 
     Status        status_      = Status::Busy;
@@ -259,7 +245,6 @@ private:
     uint64_t      start_ms_    = 0u;
     uint32_t      spin_budget_ = detail::kNoTimerYieldBudget;
 
-/// Задача, ожидающая завершения (nullptr — никто).
     atomic_t<TaskHandler> waiting_{nullptr};
 };
 
