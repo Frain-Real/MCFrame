@@ -148,6 +148,23 @@ target_compile_definitions(mc_tests_stm32power PRIVATE
     MCFRAME_STM32_REGS_FAKE=1
     MCFRAME_STM32_DEEP_SLEEP=1)
 
+# ─────────── Энергосбережение F4/G4: STOP + RTC wakeup ───────────
+#
+# Настоящие power_m4.cpp и rtc_m4.cpp на модели регистров. Проверяется
+# настройка источника RTC wakeup (WUCKSEL), маршрут через EXTI line 22 и
+# NVIC, а также снятие всего этого после STOP.
+add_executable(mc_tests_stm32m4_power
+    host/test_stm32m4_power.cpp
+    ../src/platforms/stm32f4g4/rtc_m4.cpp
+    ../src/platforms/stm32f4g4/power_m4.cpp)
+target_link_libraries(mc_tests_stm32m4_power PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_stm32m4_power PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/host
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/stm32f4g4)
+target_compile_definitions(mc_tests_stm32m4_power PRIVATE
+    MCFRAME_STM32M4_REGS_FAKE=1)
+
 # ─────────── Сторожевой таймер: слежение за участниками и посмертная запись ───────────
 #
 # Политика сторожа проверяется на модели (src/platforms/mock/platform_watchdog_mock.hpp):
@@ -304,6 +321,10 @@ if(BUILD_TESTING)
 
     add_test(NAME stm32_power COMMAND mc_tests_stm32power)
     set_tests_properties(stm32_power PROPERTIES
+        FAIL_REGULAR_EXPRESSION "FAIL")
+
+    add_test(NAME stm32m4_power COMMAND mc_tests_stm32m4_power)
+    set_tests_properties(stm32m4_power PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL")
 
     add_test(NAME watchdog COMMAND mc_tests_watchdog)

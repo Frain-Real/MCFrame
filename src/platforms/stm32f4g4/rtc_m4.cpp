@@ -21,7 +21,8 @@ constexpr uint32_t kIsrRsf   = 1u << 5;
 uint8_t to_bcd(uint8_t v) noexcept { return static_cast<uint8_t>(((v / 10u) << 4) | (v % 10u)); }
 uint8_t from_bcd(uint8_t v) noexcept { return static_cast<uint8_t>(((v >> 4) * 10u) + (v & 0x0Fu)); }
 
-bool wait_bits(volatile uint32_t& reg, uint32_t mask, uint32_t want, uint32_t limit) noexcept {
+template <typename Reg>
+bool wait_bits(Reg& reg, uint32_t mask, uint32_t want, uint32_t limit) noexcept {
     while ((reg & mask) != want) {
         if (--limit == 0u) return false;
     }
