@@ -309,7 +309,9 @@ if(MCFRAME_OTA_PUBLIC_KEY)
     target_compile_definitions(MCFrame PUBLIC
         MCFRAME_OTA_PUBLIC_KEY_HEX="${MCFRAME_OTA_PUBLIC_KEY}")
 endif()
-if(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4" OR MCU_TARGET STREQUAL "mock")
+# Резервная копия метаданных: опция MCFRAME_META_BACKUP по умолчанию ON для
+# всех целей (F4 16K, G4 4K, F1/mock 2K — см. cmake/firmware_layout.cmake).
+if(MCFRAME_META_BACKUP)
     target_compile_definitions(MCFrame PUBLIC MCFRAME_META_BACKUP=1)
 else()
     target_compile_definitions(MCFrame PUBLIC MCFRAME_META_BACKUP=0)

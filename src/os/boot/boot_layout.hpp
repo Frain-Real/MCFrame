@@ -136,6 +136,10 @@ struct Layout {
     static constexpr uint8_t kNoSlot = 0xFFu;
 };
 
+#ifndef MCFRAME_META_BACKUP
+#define MCFRAME_META_BACKUP 0
+#endif
+
 /// Раскладка платы STM32F103RB (128 КБ Flash) из схемы выше.
 inline constexpr Layout kStm32F103Rb = {
     /* boot_offset */ 0u,
@@ -143,9 +147,14 @@ inline constexpr Layout kStm32F103Rb = {
     /* slot_offset */ {20u * 1024u, 72u * 1024u},
     /* slot_size   */ {52u * 1024u, 52u * 1024u},
     /* meta_offset */ 124u * 1024u,
-    /* meta_size   */ 4u * 1024u,
+    /* meta_size   */ 2u * 1024u,
+#if MCFRAME_META_BACKUP
+    /* meta_backup_offset */ 126u * 1024u,
+    /* meta_backup_size   */ 2u * 1024u,
+#else
     /* meta_backup_offset */ 0u,
     /* meta_backup_size   */ 0u,
+#endif
 };
 
 /// Раскладка для стенда: та же арифметика, но «Flash» — модель носителя на
@@ -182,13 +191,21 @@ inline constexpr Layout kMockStand = kStm32F103Rb;
 #define MCFRAME_FLASH_META_OFFSET (124u * 1024u)
 #endif
 #ifndef MCFRAME_FLASH_META_SIZE
-#define MCFRAME_FLASH_META_SIZE   (4u * 1024u)
+#define MCFRAME_FLASH_META_SIZE   (2u * 1024u)
 #endif
 #ifndef MCFRAME_FLASH_META_BACKUP_OFFSET
+#if MCFRAME_META_BACKUP
+#define MCFRAME_FLASH_META_BACKUP_OFFSET (126u * 1024u)
+#else
 #define MCFRAME_FLASH_META_BACKUP_OFFSET 0u
 #endif
+#endif
 #ifndef MCFRAME_FLASH_META_BACKUP_SIZE
+#if MCFRAME_META_BACKUP
+#define MCFRAME_FLASH_META_BACKUP_SIZE (2u * 1024u)
+#else
 #define MCFRAME_FLASH_META_BACKUP_SIZE 0u
+#endif
 #endif
 
 /// Раскладка текущей сборки (совпадает с линкером и с загрузчиком).

@@ -840,6 +840,8 @@ void test_signature_policy() {
 void test_meta_backup_fallback() {
 #if MCFRAME_META_BACKUP
     (void)std::puts("метаданные: битый primary -> backup:");
+    check("раскладка сборки содержит backup",
+          kLayout.meta_backup_size != 0u && kLayout.valid());
 
     const Layout lay = backup_layout();
     Config cfg = make_cfg();
@@ -862,6 +864,7 @@ void test_meta_backup_fallback() {
     check_eq<uint32_t>("версия из backup", L().installed_version(), 0x00030001u);
 #else
     (void)std::puts("метаданные: backup выключен сборкой");
+    check("раскладка сборки без backup", kLayout.meta_backup_size == 0u);
 #endif
 }
 
