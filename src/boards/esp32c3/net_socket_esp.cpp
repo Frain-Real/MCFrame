@@ -61,6 +61,7 @@ public:
         const int n = ::recv(fd_, data, cap, 0);
         if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? Status::Busy
                                                                    : Status::Unavailable;
+        if (n == 0) return Status::Unavailable;     // поток закрыт противоположной стороной
         received = static_cast<Size>(n);
         return Status::Ok;
     }
