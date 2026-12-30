@@ -139,6 +139,10 @@ inline void cmd_ota(Console& c, const char* args) noexcept {
     }
 
     if (ota_shell_detail::word_is(p, "activate", 8u)) {
+        if (c.restricted()) {
+            c.write("denied: dangerous command disabled: ota activate\n");
+            return;
+        }
         if (!has_confirmation_flag(args)) {
             c.write("dangerous command requires --yes: ota activate <slot> --yes\n");
             return;
@@ -185,6 +189,10 @@ inline void cmd_ota(Console& c, const char* args) noexcept {
     }
 
     if (ota_shell_detail::word_is(p, "rollback", 8u)) {
+        if (c.restricted()) {
+            c.write("denied: dangerous command disabled: ota rollback\n");
+            return;
+        }
         if (!has_confirmation_flag(args)) {
             c.write("dangerous command requires --yes: ota rollback --yes\n");
             return;

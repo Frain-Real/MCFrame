@@ -486,6 +486,24 @@ void test_optional_shell_commands() {
     out.buf[0] = '\0';
     sh.execute("ota rollback");
     check("ota rollback без --yes", contains(out.buf, "requires --yes"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.set_restricted(true);
+    sh.execute("ota activate 1 --yes");
+    check("ota activate запрещён в restricted", contains(out.buf, "denied") &&
+          !contains(out.buf, "not initialized"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ota rollback --yes");
+    check("ota rollback запрещён в restricted", contains(out.buf, "denied") &&
+          !contains(out.buf, "not initialized"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("ota status");
+    check("ota status разрешён в restricted", !contains(out.buf, "denied") &&
+          contains(out.buf, "not initialized"));
+    sh.set_restricted(false);
 }
 
 void test_shell_line_endings() {
