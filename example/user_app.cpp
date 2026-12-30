@@ -446,6 +446,7 @@ embed::Status user_app_shell_register(embed::scheduler& sched) noexcept {
     if (!sched.add_task(&g_shell_tcb, g_shell_stack, kShellStackWords)) {
         return Status::NoMemory;
     }
+    g_shell.write("MCFrame shell ready. Type 'help' for commands.\n");
     g_shell.prompt();
     return Status::Ok;
 }
