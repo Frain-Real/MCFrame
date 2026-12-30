@@ -808,6 +808,79 @@ void test_f4_rx_fifo0() {
           std::memcmp(ctx.data, pkt, sizeof(pkt)) == 0);
 }
 
+void test_f4_endpoints_and_bulk() {
+    std::puts("F4 OTG endpoints 1-3 / bulk chunking:");
+    struct Ctx { uint8_t ep; uint8_t data[128]; Size len; uint32_t callbacks; } ctx{};
+    auto cb = [](void* raw, uint8_t ep, const uint8_t* data, Size len) noexcept {
+        auto* st = static_cast<Ctx*>(raw);
+        st->ep = ep; st->len = len; ++st->callbacks;
+        if (len != 0u && len <= sizeof(st->data)) std::memcpy(st->data, data, len);
+    };
+    usb::fake::otg_reset_fake();
+    usb::fake::g_rcc.AHB1ENR = 0u;
+    usb::fake::g_rcc.AHB2ENR = 0u;
+    embed::stm32f4g4::usb::OtgFsHal hal;
+    check("F4 EP init", hal.init(nullptr, cb, &ctx) == Status::Ok);
+    for (uint32_t ep = 1u; ep <= 3u; ++ep) {
+        const uint32_t ct = usb::fake::otg_reg_value(0x900u + ep * 0x20u);
+        const uint32_t oc = usb::fake::otg_reg_value(0xB00u + ep * 0x20u);
+        check("F4 EPx IN has USBAEP + bulk + 64B",
+              (ct & 0x8000u) != 0u && (ct & (3u << 18)) == (2u << 18) && (ct & 0x7FFu) == 64u);
+        check("F4 EPx OUT has USBAEP + armed EPENA",
+              (oc & 0x8000u) != 0u && (oc & (3u << 18)) == (2u << 18) &&
+              (oc & 0x80000000u) != 0u);
+    }
+    check("F4 EP0 is control", (usb::fake::otg_reg_value(0x900u) & 0x8000u) != 0u &&
+          (usb::fake::otg_reg_value(0x900u) & (3u << 18)) == 0u);
+
+    uint8_t data[128]{};
+    for (size_t i = 0u; i < sizeof(data); ++i) data[i] = static_cast<uint8_t>(i);
+    check("F4 EP2 IN 128B accepted", hal.ep_write(0x82u, data, sizeof(data)) == Status::Ok);
+    check("F4 EP2 IN chunked into 2x64 packets",
+          usb::fake::g_otg_tx_packets[2] == 2u && usb::fake::g_otg_tx_log_len[2] == 128u &&
+          std::memcmp(usb::fake::g_otg_tx_log[2], data, sizeof(data)) == 0);
+    check("F4 EP3 IN accepted", hal.ep_write(0x83u, data, 64u) == Status::Ok &&
+          usb::fake::g_otg_tx_packets[3] == 1u);
+    check("F4 EP1 IN 512B MSC block", hal.ep_write(0x81u, data, 128u) == Status::Ok &&
+          usb::fake::g_otg_tx_packets[1] == 2u);
+    check("F4 ep_write rejects OUT/EP0/invalid addresses",
+          hal.ep_write(0x02u, data, 1u) == Status::InvalidArg &&
+          hal.ep_write(0x80u, data, 1u) == Status::InvalidArg &&
+          hal.ep_write(0x85u, data, 1u) == Status::InvalidArg &&
+          hal.ep_write(0x82u, nullptr, 1u) == Status::InvalidArg);
+
+    const uint8_t pkt[] = {'E', 'P', '2', 'o', 'u', 't'};
+    usb::fake::otg_push_rx(2u, 2u, pkt, sizeof(pkt));
+    hal.poll();
+    check("F4 EP2 OUT callback", ctx.ep == 2u && ctx.len == sizeof(pkt) &&
+          std::memcmp(ctx.data, pkt, sizeof(pkt)) == 0);
+    uint8_t buf[8]{};
+    Size got = 0u;
+    check("F4 EP2 ep_read returns queued packet",
+          hal.ep_read(0x02u, buf, sizeof(buf), got) == Status::Ok &&
+          got == sizeof(pkt) && std::memcmp(buf, pkt, sizeof(pkt)) == 0);
+    check("F4 EP2 ep_read empty -> Timeout",
+          hal.ep_read(0x02u, buf, sizeof(buf), got) == Status::Timeout && got == 0u);
+    check("F4 ep_read rejects IN/EP0", hal.ep_read(0x82u, buf, sizeof(buf), got) == Status::InvalidArg &&
+          hal.ep_read(0x00u, buf, sizeof(buf), got) == Status::InvalidArg);
+    // Повторная запись в EP1 не должна насыщать буфер: кольцо выбирается.
+    for (uint32_t i = 0u; i < 20u; ++i) {
+        const uint8_t chunk[32]{};
+        usb::fake::otg_push_rx(1u, 2u, chunk, sizeof(chunk));
+        hal.poll();
+    }
+    uint8_t big[256]{};
+    check("F4 EP1 ring drains 20 packets",
+          hal.ep_read(0x01u, big, sizeof(big), got) == Status::Ok && got == 256u &&
+          hal.ep_read(0x01u, big, sizeof(big), got) == Status::Timeout);
+
+    usb::fake::otg_set_gintsts(usb::fake::kOtgGintUsbRst);
+    hal.poll();
+    check("F4 bus reset re-arms bulk endpoints",
+          (usb::fake::otg_reg_value(0x920u) & 0x8000u) != 0u &&
+          (usb::fake::otg_reg_value(0xB20u) & 0x80000000u) != 0u);
+}
+
 void test_f4_set_address() {
     std::puts("F4 OTG SET_ADDRESS:");
     usb::fake::otg_reset_fake();
@@ -881,6 +954,7 @@ int main() {
     test_usb_hal_fake_smoke();
     test_f4_rx_grxstsp();
     test_f4_rx_fifo0();
+    test_f4_endpoints_and_bulk();
     test_f4_set_address();
     test_g4_epn_r_toggle();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,

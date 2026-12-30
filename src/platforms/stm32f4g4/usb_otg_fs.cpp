@@ -35,15 +35,18 @@ constexpr uint32_t kDctl      = 0x804u;
 constexpr uint32_t kDiepmsk   = 0x810u;
 constexpr uint32_t kDoepmsk   = 0x814u;
 constexpr uint32_t kDaintmsk  = 0x81Cu;
-constexpr uint32_t kDiepctl0  = 0x900u;
-constexpr uint32_t kDiepint0  = 0x908u;
-constexpr uint32_t kDieptsiz0 = 0x910u;
-constexpr uint32_t kDoepctl0  = 0xB00u;
-constexpr uint32_t kDoeptsiz0 = 0xB10u;
-constexpr uint32_t kDiepctl1  = 0x920u;
-constexpr uint32_t kDieptsiz1 = 0x930u;
-constexpr uint32_t kDoepctl1  = 0xB20u;
-constexpr uint32_t kDoeptsiz1 = 0xB30u;
+constexpr uint32_t kEpStride  = 0x20u;
+constexpr uint32_t kDiepctlBase  = 0x900u;
+constexpr uint32_t kDiepintBase  = 0x908u;
+constexpr uint32_t kDieptsizBase = 0x910u;
+constexpr uint32_t kDoepctlBase  = 0xB00u;
+constexpr uint32_t kDoepintBase  = 0xB08u;
+constexpr uint32_t kDoeptsizBase = 0xB10u;
+constexpr uint32_t diepctl(uint32_t ep) noexcept { return kDiepctlBase + ep * kEpStride; }
+constexpr uint32_t diepint(uint32_t ep) noexcept { return kDiepintBase + ep * kEpStride; }
+constexpr uint32_t dieptsiz(uint32_t ep) noexcept { return kDieptsizBase + ep * kEpStride; }
+constexpr uint32_t doepctl(uint32_t ep) noexcept { return kDoepctlBase + ep * kEpStride; }
+constexpr uint32_t doeptsiz(uint32_t ep) noexcept { return kDoeptsizBase + ep * kEpStride; }
 
 constexpr uint32_t kGintRxFlvl = 1u << 4;
 constexpr uint32_t kGintUsbRst = 1u << 12;
@@ -55,10 +58,12 @@ constexpr uint32_t kDiepEpena  = 1u << 31;
 constexpr uint32_t kDiepCnak   = 1u << 26;
 constexpr uint32_t kDiepStall  = 1u << 21;
 constexpr uint32_t kDiepSnak   = 1u << 27;
+constexpr uint32_t kUsbaep     = 1u << 15;
 constexpr uint32_t kEptypeCtl  = 0u << 18;
 constexpr uint32_t kEptypeBulk = 2u << 18;
 constexpr uint32_t kMpsiz64    = 64u;
 constexpr uint32_t kEp0Packet  = 64u;
+constexpr uint8_t  kBulkEpCount = 3u;   // EP1..EP3 (EP0 — control)
 constexpr uint32_t kDiepintXfrc = 1u << 0;
 // DCFG: DSPD[1:0], DAD[10:4]. Адрес устройства — только поле DAD; маска 0x7F
 // задевала DSPD и не попадала в DAD.
@@ -106,6 +111,27 @@ Size read_fifo(uint8_t* data, Size len) noexcept {
     return done;
 }
 
+// EP0 — control, EP1..3 — bulk 64 байта; USBAEP обязателен, иначе ядро
+// игнорирует endpoint (раньше ставился только MPSIZ|EP_TYPE).
+void configure_ep(uint32_t ep, uint32_t type) noexcept {
+    OTG_REG(diepctl(ep)) = kUsbaep | kMpsiz64 | type;
+    OTG_REG(doepctl(ep)) = kUsbaep | kMpsiz64 | type;
+}
+
+void arm_out_ep(uint8_t ep) noexcept {
+    OTG_REG(doeptsiz(ep)) = kMpsiz64 | (1u << 19);
+    OTG_REG(doepctl(ep)) = (OTG_REG(doepctl(ep)) & ~kDiepStall) | kDiepEpena | kDiepCnak;
+}
+
+bool wait_tx_done(uint32_t ep) noexcept {
+    uint32_t guard = 1000000u;
+    while ((OTG_REG(diepint(ep)) & kDiepintXfrc) == 0u) {
+        if (--guard == 0u) return false;
+    }
+    OTG_REG(diepint(ep)) = kDiepintXfrc;
+    return true;
+}
+
 } // namespace
 
 Status OtgFsHal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) noexcept {
@@ -121,6 +147,10 @@ Status OtgFsHal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) noe
     expect_out_ = false;
     pending_address_ = 0u;
     address_pending_ = false;
+    for (uint8_t i = 0u; i < kBulkEpCount; ++i) {
+        out_head_[i] = 0u;
+        out_count_[i] = 0u;
+    }
 
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
     RCC->AHB2ENR |= (1u << 7);       // OTGFSEN (F4, AHB2)
@@ -141,11 +171,8 @@ Status OtgFsHal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) noe
     OTG_REG(kGahbcfg) |= 1u;                  // GINTMSK
     OTG_REG(kDcfg) = (OTG_REG(kDcfg) & ~kDcfgDspdMask) | 3u;   // full speed
     OTG_REG(kDctl) |= kDctlSdis;              // soft disconnect
-    OTG_REG(kDiepctl0) = kMpsiz64 | kEptypeCtl;
-    OTG_REG(kDoepctl0) = kMpsiz64 | kEptypeCtl;
-    // EP1 — bulk IN/OUT для CDC/MSC (64 байта, как у FS).
-    OTG_REG(kDiepctl1) = kMpsiz64 | kEptypeBulk;
-    OTG_REG(kDoepctl1) = kMpsiz64 | kEptypeBulk;
+    configure_ep(0u, kEptypeCtl);
+    for (uint8_t ep = 1u; ep <= kBulkEpCount; ++ep) configure_ep(ep, kEptypeBulk);
     // FIFO (в 32-битных словах, всего 320): RX 128, TX0 64, TX1..3 по 32.
     // Без этого TX FIFO не настроен и запись в FIFO EP1..3 не работает.
     OTG_REG(kGrxfsiz) = 128u;
@@ -159,6 +186,7 @@ Status OtgFsHal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) noe
     OTG_REG(kGintmsk) = kGintRxFlvl | kGintUsbRst | kGintEnumDne |
                         kGintIepInt | kGintOepInt;
     fifo_flush(0u);
+    for (uint8_t ep = 1u; ep <= kBulkEpCount; ++ep) arm_out_ep(ep);
 
     OTG_REG(kDctl) &= ~kDctlSdis;             // подключиться к шине
     inited_ = true;
@@ -177,7 +205,7 @@ void OtgFsHal::poll() noexcept {
     }
     if ((st & kGintRxFlvl) != 0u) handle_rx();
     if ((st & kGintIepInt) != 0u) {
-        if ((OTG_REG(kDiepint0) & kDiepintXfrc) != 0u) handle_ep0_in_done();
+        if ((OTG_REG(diepint(0u)) & kDiepintXfrc) != 0u) handle_ep0_in_done();
         OTG_REG(kGintsts) = kGintIepInt;
     }
     if ((st & kGintOepInt) != 0u) OTG_REG(kGintsts) = kGintOepInt;
@@ -185,8 +213,13 @@ void OtgFsHal::poll() noexcept {
 
 void OtgFsHal::handle_reset() noexcept {
     OTG_REG(kDcfg) &= ~kDcfgDadMask;          // address 0, DSPD не трогаем
-    OTG_REG(kDiepctl0) = kMpsiz64 | kEptypeCtl;
-    OTG_REG(kDoepctl0) = kMpsiz64 | kEptypeCtl;
+    configure_ep(0u, kEptypeCtl);
+    for (uint8_t ep = 1u; ep <= kBulkEpCount; ++ep) {
+        configure_ep(ep, kEptypeBulk);
+        arm_out_ep(ep);
+        out_head_[ep - 1u] = 0u;
+        out_count_[ep - 1u] = 0u;
+    }
     ctrl_in_data_ = nullptr;
     ctrl_in_len_ = 0u;
     ctrl_in_pos_ = 0u;
@@ -220,6 +253,14 @@ void OtgFsHal::handle_rx() noexcept {
         ctrl_out_len_ = 0u;
         ctrl_pos_ = 0u;
         expect_out_ = false;
+        ctrl_in_data_ = nullptr;
+        ctrl_in_len_ = 0u;
+        ctrl_in_pos_ = 0u;
+        ctrl_in_active_ = false;
+        // Новый SETUP снимает STALL с EP0 (ядро тоже сбрасывает его, но
+        // не полагаемся на это для повторной попытки).
+        OTG_REG(diepctl(0u)) &= ~kDiepStall;
+        OTG_REG(doepctl(0u)) &= ~kDiepStall;
 
         if (s.length != 0u && !s.in()) {
             if (s.length > sizeof(ctrl_out_)) {
@@ -230,8 +271,8 @@ void OtgFsHal::handle_rx() noexcept {
             // Принимаем data stage. Для длины <=64 хватает одного пакета;
             // при большей длине OTG FS всё равно режет на 64-байтные пакеты.
             const uint32_t packets = (s.length + kEp0Packet - 1u) / kEp0Packet;
-            OTG_REG(kDoeptsiz0) = (packets << 19) | s.length;
-            OTG_REG(kDoepctl0) |= kDiepCnak;
+            OTG_REG(doeptsiz(0u)) = (packets << 19) | s.length;
+            OTG_REG(doepctl(0u)) |= kDiepCnak;
             return;
         }
 
@@ -264,7 +305,20 @@ void OtgFsHal::handle_rx() noexcept {
         uint8_t tmp[64]{};
         const Size n = (len > sizeof(tmp)) ? sizeof(tmp) : len;
         const Size got = read_fifo(tmp, n);
+        push_out(ep, tmp, got);
         if (out_cb_ != nullptr) out_cb_(ctx_, ep, tmp, got);
+    }
+}
+
+void OtgFsHal::push_out(uint8_t ep, const uint8_t* data, Size len) noexcept {
+    if (ep == 0u || ep > kBulkEpCount) return;
+    uint8_t* ring = out_buf_[ep - 1u];
+    Size& head = out_head_[ep - 1u];
+    Size& count = out_count_[ep - 1u];
+    for (Size i = 0u; i < len; ++i) {
+        if (count >= kOutRingSize) return;   // переполнение — пакет отбрасывается
+        ring[(head + count) % kOutRingSize] = data[i];
+        ++count;
     }
 }
 
@@ -272,22 +326,22 @@ void OtgFsHal::send_ep0_next() noexcept {
     if (!ctrl_in_active_) return;
     if (ctrl_in_pos_ >= ctrl_in_len_) {
         // ZLP/status IN: одна пустая передача.
-        OTG_REG(kDieptsiz0) = 1u << 19;
-        OTG_REG(kDiepctl0) |= kDiepEpena | kDiepCnak;
+        OTG_REG(dieptsiz(0u)) = 1u << 19;
+        OTG_REG(diepctl(0u)) |= kDiepEpena | kDiepCnak;
         ctrl_in_active_ = false;
         return;
     }
     Size chunk = ctrl_in_len_ - ctrl_in_pos_;
     if (chunk > kEp0Packet) chunk = kEp0Packet;
     write_fifo(0u, ctrl_in_data_ + ctrl_in_pos_, chunk);
-    OTG_REG(kDieptsiz0) = chunk | (1u << 19);
-    OTG_REG(kDiepctl0) |= kDiepEpena | kDiepCnak;
+    OTG_REG(dieptsiz(0u)) = chunk | (1u << 19);
+    OTG_REG(diepctl(0u)) |= kDiepEpena | kDiepCnak;
     ctrl_in_pos_ += chunk;
     if (ctrl_in_pos_ >= ctrl_in_len_) ctrl_in_active_ = false;
 }
 
 void OtgFsHal::handle_ep0_in_done() noexcept {
-    OTG_REG(kDiepint0) = kDiepintXfrc;
+    OTG_REG(diepint(0u)) = kDiepintXfrc;
     if (ctrl_in_active_) {
         send_ep0_next();
         return;
@@ -325,25 +379,61 @@ Status OtgFsHal::ep0_read(void* data, Size cap, Size& got) noexcept {
 }
 
 Status OtgFsHal::ep_write(uint8_t ep, const void* data, Size len) noexcept {
-    if (!inited_ || ep == 0u || ep > 3u) return Status::InvalidArg;
-    const auto* p = static_cast<const uint8_t*>(data);
-    if (p != nullptr) write_fifo(ep, p, len);
-    if (ep == 1u) {
-        OTG_REG(kDiepctl1) = kMpsiz64 | kEptypeBulk;
-        OTG_REG(kDieptsiz1) = static_cast<uint32_t>(len & 0x7FFu) | (1u << 19);
-        OTG_REG(kDiepctl1) |= kDiepEpena | kDiepCnak;
+    // Контракт Hal: ep — полный адрес endpoint (0x80 | номер для IN).
+    const uint8_t num = static_cast<uint8_t>(ep & 0x0Fu);
+    if (!inited_ || (ep & 0x80u) == 0u || (ep & 0x70u) != 0u ||
+        num == 0u || num > kBulkEpCount) {
+        return Status::InvalidArg;
     }
+    if (len != 0u && data == nullptr) return Status::InvalidArg;
+    const auto* p = static_cast<const uint8_t*>(data);
+    // OTG FS: один transfer = один 64-байтный пакет (XFRSIZ EP0 ограничен
+    // 7 битами), поэтому длинные передачи (MSC 512 Б, RNDIS ~1580 Б)
+    // режем здесь и ждём XFRC после каждого пакета.
+    Size pos = 0u;
+    do {
+        Size chunk = len - pos;
+        if (chunk > kMpsiz64) chunk = kMpsiz64;
+        if (chunk != 0u) write_fifo(num, p + pos, chunk);
+        OTG_REG(dieptsiz(num)) = static_cast<uint32_t>(chunk) | (1u << 19);
+        uint32_t ctl = OTG_REG(diepctl(num));
+        ctl &= ~kDiepStall;
+        ctl |= kDiepEpena | kDiepCnak;
+        OTG_REG(diepctl(num)) = ctl;
+        if (!wait_tx_done(num)) return Status::Timeout;
+        pos += chunk;
+        if (chunk == 0u) break;          // ZLP
+    } while (pos < len);
     return Status::Ok;
 }
 
-Status OtgFsHal::ep_read(uint8_t, void*, Size, Size& got) noexcept {
+Status OtgFsHal::ep_read(uint8_t ep, void* data, Size cap, Size& got) noexcept {
     got = 0u;
-    return Status::NotSupported;
+    const uint8_t num = static_cast<uint8_t>(ep & 0x0Fu);
+    if (!inited_ || (ep & 0x80u) != 0u || (ep & 0x70u) != 0u ||
+        num == 0u || num > kBulkEpCount) {
+        return Status::InvalidArg;
+    }
+    if (cap != 0u && data == nullptr) return Status::InvalidArg;
+    const uint8_t* ring = out_buf_[num - 1u];
+    Size& head = out_head_[num - 1u];
+    Size& count = out_count_[num - 1u];
+    if (count == 0u) return Status::Timeout;
+    Size n = count;
+    if (n > cap) n = cap;
+    auto* out = static_cast<uint8_t*>(data);
+    for (Size i = 0u; i < n; ++i) {
+        out[i] = ring[(head + i) % kOutRingSize];
+    }
+    head = (head + n) % kOutRingSize;
+    count -= n;
+    got = n;
+    return Status::Ok;
 }
 
 void OtgFsHal::stall_ep0() noexcept {
-    OTG_REG(kDiepctl0) |= kDiepStall | kDiepSnak;
-    OTG_REG(kDoepctl0) |= (1u << 21);
+    OTG_REG(diepctl(0u)) |= kDiepStall | kDiepSnak;
+    OTG_REG(doepctl(0u)) |= (1u << 21);
 }
 
 Status OtgFsHal::suspend() noexcept {

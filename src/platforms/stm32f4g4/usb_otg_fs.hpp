@@ -41,6 +41,9 @@ private:
     void handle_rx() noexcept;
     void handle_ep0_in_done() noexcept;
     void send_ep0_next() noexcept;
+    void push_out(uint8_t ep, const uint8_t* data, Size len) noexcept;
+
+    static constexpr Size kOutRingSize = 256u;
 
     SetupCallback setup_cb_ = nullptr;
     OutCallback   out_cb_ = nullptr;
@@ -57,6 +60,11 @@ private:
     bool          expect_out_ = false;
     uint8_t       pending_address_ = 0u;
     bool          address_pending_ = false;
+    // Приёмные кольца bulk OUT EP1..3. EPnR/RX FIFO не дают очереди сами,
+    // поэтому приложение забирает пакеты через ep_read().
+    uint8_t       out_buf_[3][kOutRingSize]{};
+    Size          out_head_[3]{};
+    Size          out_count_[3]{};
 };
 
 } // namespace embed::stm32f4g4::usb
