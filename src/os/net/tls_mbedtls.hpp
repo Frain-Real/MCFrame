@@ -84,7 +84,7 @@ public:
 
         rc = mbedtls_ssl_setup(&ssl_, &conf_);
         if (rc != 0) return fail(rc);
-        if (host != nullptr) {
+        if (host != nullptr && host[0] != '\0') {
             rc = mbedtls_ssl_set_hostname(&ssl_, host);
             if (rc != 0) return fail(rc);
         }

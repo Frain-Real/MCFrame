@@ -749,6 +749,33 @@ void test_tls_slots_and_hosts() {
         c->close();
         check_slot->close();
     }
+    // Без hostname TLS-слой не должен получать пустую строку.
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint remote{};
+        remote.port = 443u;
+        Socket* s = nullptr;
+        check("no-host create", tls.create(Protocol::Tcp, s) == Status::Ok && s != nullptr);
+        check("no-host connect", s != nullptr && s->connect(remote, 100u) == Status::Ok);
+        check("null hostname not passed as empty string",
+              !provider.sessions[0].host_seen && provider.sessions[0].host_name[0] == '\0');
+        s->close();
+    }
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsSocket sock;
+        TlsConfig cfg{};
+        Endpoint remote{};
+        remote.port = 443u;
+        check("empty-host begin", sock.begin(base, provider, "", cfg) == Status::Ok);
+        check("empty-host connect", sock.connect(remote, 100u) == Status::Ok);
+        check("empty hostname not passed as empty string",
+              !provider.sessions[0].host_seen && provider.sessions[0].host_name[0] == '\0');
+        sock.close();
+    }
 }
 
 void test_tls_deadline() {

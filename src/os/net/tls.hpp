@@ -189,7 +189,7 @@ private:
 
     void set_host(const char* host) noexcept {
         copy_host(host_, sizeof(host_), host);
-        host_bound_ = (host != nullptr);
+        host_bound_ = (host != nullptr && host[0] != '\0');
     }
 
     void reset_connection() noexcept {
