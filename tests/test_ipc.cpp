@@ -703,6 +703,9 @@ void test_log_shell() {
     out.buf[0] = '\0';
     sh.execute("version");
     check("version", contains(out.buf, "MCFrame"));
+    check("version: схема образа", contains(out.buf, " image="));
+    check("version: дата сборки", contains(out.buf, " built=") &&
+          contains(out.buf, __DATE__));
 
     sh.execute("nope");
     check("unknown command", contains(out.buf, "unknown command"));

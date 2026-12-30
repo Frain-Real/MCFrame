@@ -275,7 +275,27 @@ void cmd_reboot(embed::shell::Console& c, const char* /*args*/) noexcept {
 }
 
 void cmd_version(embed::shell::Console& c, const char* /*args*/) noexcept {
-    c.write("MCFrame 0.1.0\n");
+    // CMake может передать версию и схему образа; в локальной сборке без них
+    // честно показываем dev/unknown вместо захардкоженной версии.
+#if defined(MCFRAME_VERSION)
+    constexpr const char* kVersion = MCFRAME_VERSION;
+#else
+    constexpr const char* kVersion = "dev";
+#endif
+#if defined(MCFRAME_IMAGE)
+    constexpr const char* kImage = MCFRAME_IMAGE;
+#else
+    constexpr const char* kImage = "unknown";
+#endif
+    c.write("MCFrame ");
+    c.write(kVersion);
+    c.write(" image=");
+    c.write(kImage);
+    c.write(" built=");
+    c.write(__DATE__);
+    c.write(" ");
+    c.write(__TIME__);
+    c.write("\n");
 }
 
 } // namespace
