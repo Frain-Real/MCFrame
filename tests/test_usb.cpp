@@ -153,6 +153,8 @@ void test_core_cdc() {
           hal.ep0[1] == 2u && hal.ep0[2] == 67u);
     check("CDC interface 0 advertises 1 endpoint", hal.ep0[13] == 1u);
     check("CDC interface 1 advertises 2 endpoints", hal.ep0[48] == 2u);
+    check("CDC ACM interface class/subclass/protocol",
+          hal.ep0[14] == 2u && hal.ep0[15] == 2u && hal.ep0[16] == 0u);
     check("CDC interface bNumEndpoints match descriptors",
           interface_ep_counts_match(hal.ep0, hal.ep0_len));
     check("GET_DESCRIPTOR string manufacturer",
@@ -354,6 +356,8 @@ void test_rndis() {
     check("RNDIS init", dev.init(hal, rndis) == Status::Ok);
     check("RNDIS config", dev.setup(mk(0x80, 6, 0x0200, 0, 64)) == Status::Ok &&
           hal.ep0[4] == 2u && hal.ep0[49] == 0x0Au);   // data interface class
+    check("RNDIS interface class/subclass/protocol",
+          hal.ep0[14] == 2u && hal.ep0[15] == 2u && hal.ep0[16] == 0xFFu);
     uint8_t init[24]{};
     init[0] = 2u; init[4] = 24u;
     init[8] = 0x11u; init[9] = 0x22u; init[10] = 0x33u; init[11] = 0x44u;
