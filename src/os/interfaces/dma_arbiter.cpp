@@ -13,26 +13,84 @@ DmaArbiter& DmaArbiter::instance() noexcept {
 
 
 Status DmaArbiter::submit(const DmaJob& job, DmaTicket& out) noexcept {
-    return submitLocked(job, /*timeout_ms*/ 0u, out);
+    return submitLocked(job, out);
 }
 
 Status DmaArbiter::run(const DmaJob& job, uint32_t timeout_ms, Size& transferred) noexcept {
     transferred = 0u;
 
     DmaTicket t;
-    const Status st = submitLocked(job, timeout_ms, t);
+    const Status st = submitLocked(job, t);
     if (st != Status::Ok) return st;
 
-    slots_[t.slot].done.wait();
+    if (timeout_ms != 0u) {
+        Status wait_st = Status::Busy;
+        if (!slots_[t.slot].done.wait_for(timeout_ms, wait_st)) {
+            const Status result = timeoutWait(t, transferred);
+            release(t);
+            return result;
+        }
+    } else {
+        slots_[t.slot].done.wait();
+    }
 
-    const Status result = slots_[t.slot].result;
-    transferred = slots_[t.slot].transferred;
+    Status result = Status::Busy;
+    {
+        Lock lock;
+        Slot* s = find(t);
+        if (s == nullptr) return Status::InvalidArg;
+        result = s->result;
+        transferred = s->transferred;
+        unlock_early(lock);
+    }
     release(t);
     return result;
 }
 
-Status DmaArbiter::submitLocked(const DmaJob& job, uint32_t timeout_ms,
-                                DmaTicket& out) noexcept {
+Status DmaArbiter::timeoutWait(DmaTicket t, Size& transferred) noexcept {
+    DmaCancelFn cancel_fn = nullptr;
+    void* ctx = nullptr;
+    {
+        Lock lock;
+        Slot* s = find(t);
+        if (s == nullptr) return Status::InvalidArg;
+
+        if (s->state == State::Done) {
+            transferred = s->transferred;
+            return s->result;
+        }
+
+        if (s->state == State::Queued) {
+            s->result = Status::Timeout;
+            s->state  = State::Done;
+            ++stats_.cancelled;
+            need_dispatch_ = true;
+            dispatchLocked();
+            return Status::Timeout;
+        }
+
+        // Работа в обмене: abort() драйвера зовём без критической секции,
+        // он может синхронно завершить токен и войти в settle().
+        cancel_fn = s->job.cancel;
+        ctx       = s->job.ctx;
+    }
+
+    if (cancel_fn != nullptr) cancel_fn(ctx);
+
+    // Ждём именно остановки: токен не завершён таймаутом, поэтому драйвер
+    // (синхронно из cancel() или позже из ISR) пришлёт Aborted/Ok.
+    (void)slots_[t.slot].done.wait();
+
+    {
+        Lock lock;
+        Slot* s = find(t);
+        if (s != nullptr) transferred = s->transferred;
+        unlock_early(lock);
+    }
+    return Status::Timeout;
+}
+
+Status DmaArbiter::submitLocked(const DmaJob& job, DmaTicket& out) noexcept {
     out = DmaTicket{};
 
     if (job.start == nullptr || job.owner == nullptr) return Status::InvalidArg;
@@ -66,10 +124,9 @@ Status DmaArbiter::submitLocked(const DmaJob& job, uint32_t timeout_ms,
     slot->order       = ++order_;
     slot->state       = State::Queued;
 
-// Таймаут считается от приёма работы и включает ожидание в очереди.
-    slot->done.reset(timeout_ms == 0u ? async::WaitPolicy::Forever
-                                      : async::WaitPolicy::Timeout,
-                     timeout_ms, &onDone, slot);
+// Таймаут run() обслуживает сам арбитр (wait_for), поэтому токен всегда
+// ожидает завершения от драйвера.
+    slot->done.reset(async::WaitPolicy::Forever, 0u, &onDone, slot);
     slot->done.begin();
 
     ++stats_.submitted;

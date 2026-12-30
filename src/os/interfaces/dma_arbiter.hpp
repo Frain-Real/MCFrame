@@ -64,6 +64,8 @@ public:
     Status submit(const DmaJob& job, DmaTicket& out) noexcept;
 
 /// Принять работу и дождаться завершения; timeout_ms включает ожидание в очереди.
+/// При истечении срока работа отменяется, слот освобождается только после
+/// подтверждения остановки драйвером (post(Aborted)/post(Ok)).
 /// Только из задачи: из ISR использовать submit().
     Status run(const DmaJob& job, uint32_t timeout_ms, Size& transferred) noexcept;
 
@@ -111,7 +113,11 @@ private:
     DmaArbiter(const DmaArbiter&)            = delete;
     DmaArbiter& operator=(const DmaArbiter&) = delete;
 
-    Status submitLocked(const DmaJob& job, uint32_t timeout_ms, DmaTicket& out) noexcept;
+    Status submitLocked(const DmaJob& job, DmaTicket& out) noexcept;
+
+    /// Дедлайн run(): отменить работу (если она в обмене) и дождаться её
+    /// остановки. Возвращает результат, с которым нужно завершить run().
+    Status timeoutWait(DmaTicket t, Size& transferred) noexcept;
 
     void dispatchLocked() noexcept;
     bool startNextLocked() noexcept;

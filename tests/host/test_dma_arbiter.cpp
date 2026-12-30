@@ -44,6 +44,10 @@ struct StubOp {
 
     /// Объект завершения от арбитра (тест завершает работу вручную).
     async::completion* token = nullptr;
+    /// Наблюдения из cancel(): канал ещё удерживается, abort принят токеном.
+    config::DmaRequest busy_channel = config::DmaRequest::None;
+    bool channel_held_at_cancel = false;
+    bool cancel_accepted = false;
 
     static Status start(void* ctx, async::completion& token) noexcept {
         auto* op = static_cast<StubOp*>(ctx);
@@ -59,7 +63,13 @@ struct StubOp {
     static void cancel(void* ctx) noexcept {
         auto* op = static_cast<StubOp*>(ctx);
         ++op->cancels;
-        if (op->token != nullptr) (void)op->token->post_error(Status::Aborted);
+        if (op->busy_channel != config::DmaRequest::None) {
+            op->channel_held_at_cancel =
+                !DmaManager::instance().channelAvailable(op->busy_channel);
+        }
+        if (op->token != nullptr) {
+            op->cancel_accepted = op->token->post_error(Status::Aborted);
+        }
     }
 
     /// Завершить работу «из прерывания».
@@ -82,6 +92,7 @@ DmaJob makeJob(StubOp& op, config::DmaRequest tx,
     job.cancel = &StubOp::cancel;
     job.ctx    = &op;
     job.name   = op.name;
+    op.busy_channel = (tx != config::DmaRequest::None) ? tx : rx;
     return job;
 }
 
@@ -348,6 +359,33 @@ void test_queue_overflow() {
     arb().release(t);
 }
 
+void test_run_timeout_running() {
+    (void)std::puts("арбитр: run() по таймауту отменяет обмен и ждёт остановки:");
+
+    StubOp op; op.name = "run-timeout"; op.bytes = 4u;
+    const uint32_t cancelled_before = arb().stats().cancelled;
+    Size done = 0u;
+    const Status st = arb().run(makeJob(op, config::DmaRequest::Usart1Tx), 1u, done);
+
+    check("run() вернул Timeout", st == Status::Timeout);
+    check_eq<unsigned>("работа стартовала", op.starts, 1u);
+    check_eq<unsigned>("abort передан драйверу один раз", op.cancels, 1u);
+    check("канал удерживался до abort", op.channel_held_at_cancel);
+    check("abort-завершение принято токеном", op.cancel_accepted);
+    check("поздний post отвергнут", !op.finish());
+    check("канал освобождён", mgr().channelAvailable(config::DmaRequest::Usart1Tx));
+    check_eq<Size>("очередь пуста", arb().queued(), 0u);
+    check_eq<unsigned>("в работе 0", arb().stats().running, 0u);
+    check_eq<uint32_t>("отмена учтена", arb().stats().cancelled, cancelled_before + 1u);
+
+    StubOp next; next.bytes = 2u; next.finish_in_start = true;
+    Size n = 0u;
+    const Status st2 = arb().run(makeJob(next, config::DmaRequest::Usart1Tx), 0u, n);
+    check("следующий run() == Ok", st2 == Status::Ok);
+    check_eq<Size>("следующий run() передал байты", n, 2u);
+    check_eq<unsigned>("следующий драйвер стартовал", next.starts, 1u);
+}
+
 void test_argument_checks() {
     (void)std::puts("арбитр: некорректная работа отвергается:");
 
@@ -387,6 +425,7 @@ int main() {
     test_sync_completion_in_start();
     test_start_failure_releases_channel();
     test_cancel_and_timeout();
+    test_run_timeout_running();
     test_queue_overflow();
     test_argument_checks();
 

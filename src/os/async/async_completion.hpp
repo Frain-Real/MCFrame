@@ -49,6 +49,7 @@ public:
         timeout_ms_  = timeout_ms;
         start_ms_    = 0u;
         spin_budget_ = detail::kNoTimerYieldBudget;
+        claim_on_timeout_ = true;
         // Relaxed: порядок задаёт следующий store(done_, Release).
         waiting_.store(nullptr, MemoryOrderRelaxed);
 
@@ -136,6 +137,33 @@ public:
                 (void)post(Completion{Status::Timeout, transferred_});
             }
         }
+        return done();
+    }
+
+    /// Ожидать завершения не дольше timeout_ms, НЕ завершая операцию по
+    /// таймауту: токен остаётся активным, поздний post() будет принят.
+    /// true — операция завершилась (out — её статус), false — истёк срок.
+    bool wait_for(uint32_t timeout_ms, Status& out) noexcept {
+        if (done()) { out = status_; return true; }
+
+        const WaitPolicy saved_policy  = policy_;
+        const uint32_t   saved_timeout = timeout_ms_;
+        const uint64_t   saved_start   = start_ms_;
+        const bool       saved_claim   = claim_on_timeout_;
+
+        policy_           = WaitPolicy::Timeout;
+        timeout_ms_       = timeout_ms;
+        claim_on_timeout_ = false;
+        if (kernel::has_time()) start_ms_ = kernel::time_ms();
+
+        (void)wait_status();
+
+        policy_           = saved_policy;
+        timeout_ms_       = saved_timeout;
+        start_ms_         = saved_start;
+        claim_on_timeout_ = saved_claim;
+
+        out = done() ? status_ : Status::Timeout;
         return done();
     }
 
@@ -233,7 +261,9 @@ private:
             }
             return status_;
         }
-        (void)post(Completion{Status::Timeout, transferred_});
+        if (claim_on_timeout_) {
+            (void)post(Completion{Status::Timeout, transferred_});
+        }
         return Status::Timeout;
     }
 
@@ -292,6 +322,8 @@ private:
     uint32_t      timeout_ms_  = 0u;
     uint64_t      start_ms_    = 0u;
     uint32_t      spin_budget_ = detail::kNoTimerYieldBudget;
+    /// Локальный таймаут завершает операцию; wait_for() снимает защёлку.
+    bool          claim_on_timeout_ = true;
 
     atomic_t<TaskHandler> waiting_{nullptr};
 };
