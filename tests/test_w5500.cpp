@@ -141,7 +141,8 @@ int main() {
         1,2,3,4
     };
     uint8_t dip[4]{};
-    check("DNS parse A", net::DnsClient::parse_answer(dns, sizeof(dns), dip) &&
+    check("DNS parse A", net::DnsClient::parse_answer(dns, sizeof(dns),
+                                                      "www.example.com", 0x1234u, dip) &&
           dip[0] == 1 && dip[3] == 4);
 
     uint8_t disc[300]{};

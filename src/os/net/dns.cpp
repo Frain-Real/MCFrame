@@ -2,11 +2,42 @@
 #include "../config/time_config.hpp"
 
 namespace embed::net {
+namespace {
 
-Size DnsClient::build_query(uint8_t* out, Size cap, const char* host) noexcept {
+uint32_t g_xid_state = 0x6D2B79F5u;
+
+uint16_t next_xid() noexcept {
+    uint32_t seed = 0x9E3779B9u;
+    if (config::OsTimer::TimeAvailable()) {
+        seed ^= static_cast<uint32_t>(config::OsTimer::NowMs());
+    }
+    Lock lock;
+    uint32_t x = g_xid_state;
+    x ^= x << 13u;
+    x ^= x >> 17u;
+    x ^= x << 5u;
+    g_xid_state = x;
+    uint32_t v = x ^ seed;
+    v ^= v >> 16u;
+    v *= 0x7FEB352Du;
+    v ^= v >> 15u;
+    v *= 0x846CA68Bu;
+    v ^= v >> 16u;
+    return static_cast<uint16_t>(v ^ (v >> 16u));
+}
+
+char ascii_lower(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+} // namespace
+
+Size DnsClient::build_query(uint8_t* out, Size cap, const char* host,
+                            uint16_t xid) noexcept {
     if (out == nullptr || cap < 18u || host == nullptr || host[0] == '\0') return 0u;
     for (Size i = 0u; i < 12u; ++i) out[i] = 0u;
-    out[0] = 0x12u; out[1] = 0x34u;
+    out[0] = static_cast<uint8_t>(xid >> 8u);
+    out[1] = static_cast<uint8_t>(xid);
     out[2] = 0x01u; out[3] = 0x00u;
     out[5] = 0x01u;
     Size n = 12u;
@@ -45,17 +76,51 @@ bool DnsClient::skip_name(const uint8_t* pkt, Size len, Size& pos) noexcept {
     return false;
 }
 
-bool DnsClient::parse_answer(const uint8_t* pkt, Size len, uint8_t ip[4]) noexcept {
-    if (pkt == nullptr || len < 12u || ip == nullptr) return false;
-    if (pkt[0] != 0x12u || pkt[1] != 0x34u) return false;
+bool DnsClient::question_matches(const uint8_t* pkt, Size len, Size& pos,
+                                 const char* host) noexcept {
+    Size h = 0u;
+    for (uint8_t guard = 0u; guard < 128u; ++guard) {
+        if (pos >= len) return false;
+        const uint8_t b = pkt[pos++];
+        if (b == 0u) return host[h] == '\0';
+        if (b > 63u || (b & 0xC0u) != 0u || pos + b > len) return false;
+        const Size start = h;
+        while (host[h] != '\0' && host[h] != '.') ++h;
+        if (h - start != b) return false;
+        for (Size i = 0u; i < b; ++i) {
+            if (ascii_lower(static_cast<char>(pkt[pos + i])) !=
+                ascii_lower(host[start + i])) {
+                return false;
+            }
+        }
+        pos = static_cast<Size>(pos + b);
+        if (host[h] == '.') {
+            ++h;
+            if (host[h] == '\0') return false;
+        }
+    }
+    return false;
+}
+
+bool DnsClient::parse_answer(const uint8_t* pkt, Size len, const char* host,
+                             uint16_t xid, uint8_t ip[4]) noexcept {
+    if (pkt == nullptr || len < 12u || host == nullptr || ip == nullptr) return false;
+    if (static_cast<uint16_t>((pkt[0] << 8) | pkt[1]) != xid) return false;
+    const uint16_t flags = static_cast<uint16_t>((pkt[2] << 8) | pkt[3]);
+    if ((flags & 0x8000u) == 0u) return false;          // QR: это ответ
+    if ((flags & 0x7800u) != 0u) return false;          // opcode = QUERY
+    if ((flags & 0x0200u) != 0u) return false;          // TC: ответ обрезан
+    if ((flags & 0x000Fu) != 0u) return false;          // RCODE = NOERROR
     const uint16_t qd = static_cast<uint16_t>((pkt[4] << 8) | pkt[5]);
     const uint16_t an = static_cast<uint16_t>((pkt[6] << 8) | pkt[7]);
-    if (an == 0u) return false;
+    if (qd != 1u || an == 0u) return false;
     Size pos = 12u;
-    for (uint16_t i = 0u; i < qd; ++i) {
-        if (!skip_name(pkt, len, pos) || pos + 4u > len) return false;
-        pos += 4u;
-    }
+    if (!question_matches(pkt, len, pos, host)) return false;
+    if (pos + 4u > len) return false;
+    const uint16_t qtype = static_cast<uint16_t>((pkt[pos] << 8) | pkt[pos + 1u]);
+    const uint16_t qclass = static_cast<uint16_t>((pkt[pos + 2u] << 8) | pkt[pos + 3u]);
+    if (qtype != 1u || qclass != 1u) return false;
+    pos += 4u;
     for (uint16_t i = 0u; i < an; ++i) {
         if (!skip_name(pkt, len, pos) || pos + 10u > len) return false;
         const uint16_t type = static_cast<uint16_t>((pkt[pos] << 8) | pkt[pos + 1u]);
@@ -80,8 +145,9 @@ Status DnsClient::resolve(Socket& sock, const uint8_t dns[4], const char* host,
         for (uint8_t i = 0u; i < 4u; ++i) out.addr[i] = literal[i];
         return Status::Ok;
     }
+    const uint16_t xid = next_xid();
     uint8_t q[260]{};
-    const Size qn = build_query(q, sizeof(q), host);
+    const Size qn = build_query(q, sizeof(q), host, xid);
     if (qn == 0u) return Status::InvalidArg;
     Endpoint server{};
     for (uint8_t i = 0u; i < 4u; ++i) server.addr[i] = dns[i];
@@ -101,7 +167,13 @@ Status DnsClient::resolve(Socket& sock, const uint8_t dns[4], const char* host,
             continue;
         }
         if (st != Status::Ok) return st;
-        if (parse_answer(rx, got, out.addr)) return Status::Ok;
+        if (from.port != server.port) continue;
+        bool same_addr = true;
+        for (uint8_t i = 0u; i < 4u; ++i) {
+            if (from.addr[i] != server.addr[i]) { same_addr = false; break; }
+        }
+        if (!same_addr) continue;
+        if (parse_answer(rx, got, host, xid, out.addr)) return Status::Ok;
     }
     return Status::Timeout;
 }

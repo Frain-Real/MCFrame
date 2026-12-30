@@ -114,24 +114,10 @@ public:
         Socket* s = nullptr;
         Status st = create(Protocol::Udp, s);
         if (st != Status::Ok) return st;
-        Endpoint dns{};
-        for (uint8_t i = 0u; i < 4u; ++i) dns.addr[i] = cfg_.dns[i];
-        dns.port = 53u;
-        uint8_t q[260]{};
-        const Size qn = build_dns_query(q, sizeof(q), host);
-        if (qn == 0u) { s->close(); return Status::InvalidArg; }
-        Size sent = 0u;
-        st = s->send_to(dns, q, qn, sent);
-        if (st != Status::Ok) { s->close(); return st; }
-        uint8_t rx[512]{};
-        Size got = 0u;
-        Endpoint from{};
-        st = s->recv_from(from, rx, sizeof(rx), got, 3000u);
+        DnsClient codec;
+        st = codec.resolve(*s, cfg_.dns, host, out, 3000u);
         s->close();
-        if (st != Status::Ok) return st;
-        if (!DnsClient::parse_answer(rx, got, ip)) return Status::NotFound;
-        for (uint8_t i = 0u; i < 4u; ++i) out.addr[i] = ip[i];
-        return Status::Ok;
+        return st;
     }
 
     /// DHCP DISCOVER/REQUEST через RNDIS (broadcast, UDP 68→67).
@@ -345,27 +331,6 @@ private:
     static bool same_ip(const uint8_t a[4], const uint8_t b[4]) noexcept {
         for (uint8_t i = 0u; i < 4u; ++i) if (a[i] != b[i]) return false;
         return true;
-    }
-
-    static Size build_dns_query(uint8_t* out, Size cap, const char* host) noexcept {
-        if (out == nullptr || cap < 18u || host == nullptr) return 0u;
-        for (Size i = 0u; i < 12u; ++i) out[i] = 0u;
-        out[0] = 0x12u; out[1] = 0x34u; out[2] = 0x01u;
-        out[5] = 0x01u;
-        Size n = 12u;
-        Size label = 0u;
-        for (const char* p = host;; ++p) {
-            if (*p == '.' || *p == '\0') {
-                if (label == 0u || label > 63u || n + 1u + label + 5u > cap) return 0u;
-                out[n++] = static_cast<uint8_t>(label);
-                for (Size i = 0u; i < label; ++i) out[n++] = static_cast<uint8_t>(p[i - label]);
-                label = 0u;
-                if (*p == '\0') break;
-            } else if (++label > 63u) return 0u;
-        }
-        out[n++] = 0u; out[n++] = 0x00u; out[n++] = 0x01u;
-        out[n++] = 0x00u; out[n++] = 0x01u;
-        return n;
     }
 
     usb::rndis::Rndis* rndis_ = nullptr;

@@ -9,6 +9,7 @@
 #include "os/net/tls.hpp"
 #include "os/shell/net_shell.hpp"
 #include "os/net/ca_store.hpp"
+#include "os/net/dns.hpp"
 #include "hal/mock/mock_hal.hpp"
 #include "os/net/sntp.hpp"
 #include "os/time/rtc.hpp"
@@ -16,6 +17,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <utility>
 
 using namespace embed;
@@ -94,10 +96,96 @@ private:
     bool open_ = false;
 };
 
+class UdpScriptSocket final : public net::Socket {
+public:
+    struct Datagram {
+        uint8_t data[512]{};
+        Size len = 0u;
+        net::Endpoint from{};
+    };
+
+    void reset() noexcept {
+        q_len_ = q_pos_ = 0u;
+        tx_len_ = 0u;
+        open_ = false;
+        on_send_ = nullptr;
+    }
+    void set_from(const net::Endpoint& ep) noexcept { default_from_ = ep; }
+    void push(const void* p, Size n) noexcept { push_from(p, n, default_from_); }
+    void push_from(const void* p, Size n, const net::Endpoint& from) noexcept {
+        if (q_len_ >= kQueue) return;
+        const auto* b = static_cast<const uint8_t*>(p);
+        const Size m = n < sizeof(q_[0].data) ? n : sizeof(q_[0].data);
+        for (Size i = 0u; i < m; ++i) q_[q_len_].data[i] = b[i];
+        q_[q_len_].len = m;
+        q_[q_len_].from = from;
+        ++q_len_;
+    }
+    void set_on_send(std::function<void(const uint8_t*, Size, UdpScriptSocket&)> fn) {
+        on_send_ = std::move(fn);
+    }
+    Status connect(const net::Endpoint&, uint32_t) noexcept override {
+        open_ = true;
+        return Status::Ok;
+    }
+    Status send(const void* p, Size n, Size& sent) noexcept override {
+        const auto* b = static_cast<const uint8_t*>(p);
+        for (Size i = 0u; i < n && tx_len_ < sizeof(tx_); ++i) tx_[tx_len_++] = b[i];
+        sent = n;
+        open_ = true;
+        return Status::Ok;
+    }
+    Status recv(void*, Size, Size& got, uint32_t) noexcept override {
+        got = 0u;
+        return open_ ? Status::Timeout : Status::Unavailable;
+    }
+    Status send_to(const net::Endpoint&, const void* p, Size n, Size& sent) noexcept override {
+        open_ = true;
+        if (tx_len_ + n > sizeof(tx_)) return Status::NoMemory;
+        const Size off = tx_len_;
+        const auto* b = static_cast<const uint8_t*>(p);
+        for (Size i = 0u; i < n; ++i) tx_[tx_len_++] = b[i];
+        sent = n;
+        if (on_send_) on_send_(tx_ + off, n, *this);
+        return Status::Ok;
+    }
+    Status recv_from(net::Endpoint& ep, void* p, Size cap, Size& got,
+                     uint32_t) noexcept override {
+        got = 0u;
+        if (!open_) return Status::Unavailable;
+        if (q_pos_ >= q_len_) return Status::Timeout;
+        const Datagram& d = q_[q_pos_++];
+        const Size m = d.len < cap ? d.len : cap;
+        auto* out = static_cast<uint8_t*>(p);
+        for (Size i = 0u; i < m; ++i) out[i] = d.data[i];
+        got = m;
+        ep = d.from;
+        return Status::Ok;
+    }
+    Status listen(uint16_t) noexcept override { return Status::NotSupported; }
+    Status accept(net::Socket*&) noexcept override { return Status::NotSupported; }
+    void close() noexcept override { open_ = false; }
+    bool open() const noexcept override { return open_; }
+    Size tx_len() const noexcept { return tx_len_; }
+    const uint8_t* tx() const noexcept { return tx_; }
+
+private:
+    static constexpr Size kQueue = 8u;
+    Datagram q_[kQueue]{};
+    Size q_len_ = 0u;
+    Size q_pos_ = 0u;
+    uint8_t tx_[4096]{};
+    Size tx_len_ = 0u;
+    net::Endpoint default_from_{127, 0, 0, 1, 123};
+    std::function<void(const uint8_t*, Size, UdpScriptSocket&)> on_send_{};
+    bool open_ = false;
+};
+
 class MockFactory final : public net::Factory {
 public:
     Status create(net::Protocol proto, net::Socket*& out) noexcept override {
-        out = (proto == net::Protocol::Tcp) ? &tcp : &udp;
+        if (proto == net::Protocol::Tcp) out = &tcp;
+        else out = &udp;
         out->close();
         return Status::Ok;
     }
@@ -116,7 +204,7 @@ public:
         return Status::NotFound;
     }
     ScriptSocket tcp;
-    ScriptSocket udp;
+    UdpScriptSocket udp;
 };
 
 void test_socket_ipv4() {
@@ -395,6 +483,125 @@ void test_http() {
     check("chunked body", n2 == 5u && std::strcmp(body2, "hello") == 0);
 }
 
+Size build_dns_reply(uint8_t* out, Size cap, const uint8_t* query, Size qn,
+                     uint16_t xid, bool corrupt_question,
+                     const uint8_t ip[4]) noexcept {
+    if (qn < 18u || 12u + (qn - 12u) + 16u > cap) return 0u;
+    out[0] = static_cast<uint8_t>(xid >> 8u);
+    out[1] = static_cast<uint8_t>(xid);
+    out[2] = 0x81u; out[3] = 0x80u;
+    out[4] = 0x00u; out[5] = 0x01u;
+    out[6] = 0x00u; out[7] = 0x01u;
+    out[8] = 0x00u; out[9] = 0x00u;
+    out[10] = 0x00u; out[11] = 0x00u;
+    const Size qlen = qn - 12u;
+    for (Size i = 0u; i < qlen; ++i) out[12u + i] = query[12u + i];
+    if (corrupt_question && qlen > 1u) out[12u + 1u] ^= 0x01u;
+    Size pos = static_cast<Size>(12u + qlen);
+    out[pos++] = 0xC0u; out[pos++] = 0x0Cu;
+    out[pos++] = 0x00u; out[pos++] = 0x01u;
+    out[pos++] = 0x00u; out[pos++] = 0x01u;
+    out[pos++] = 0x00u; out[pos++] = 0x00u;
+    out[pos++] = 0x00u; out[pos++] = 0x3Cu;
+    out[pos++] = 0x00u; out[pos++] = 0x04u;
+    for (uint8_t i = 0u; i < 4u; ++i) out[pos++] = ip[i];
+    return pos;
+}
+
+void test_dns() {
+    std::puts("DNS:");
+    MockFactory f;
+    DnsClient client;
+    const uint8_t dns[4] = {127, 0, 0, 1};
+    const net::Endpoint server{127, 0, 0, 1, 53};
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    uint16_t xid1 = 0u;
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        xid1 = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t reply[512]{};
+        const uint8_t ip[4] = {10, 1, 2, 3};
+        const Size rn = build_dns_reply(reply, sizeof(reply), q, n, xid1, false, ip);
+        s.push(reply, rn);
+    });
+    net::Endpoint out{};
+    Status st = client.resolve(f.udp, dns, "example.com", out, 100u);
+    check("DNS good response accepted", st == Status::Ok &&
+          out.addr[0] == 10 && out.addr[1] == 1 && out.addr[2] == 2 && out.addr[3] == 3);
+    check("DNS query XID not fixed", xid1 != 0x1234u);
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    uint16_t xid2 = 0u;
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        xid2 = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t reply[512]{};
+        const uint8_t ip[4] = {10, 1, 2, 4};
+        const Size rn = build_dns_reply(reply, sizeof(reply), q, n, xid2, false, ip);
+        s.push(reply, rn);
+    });
+    check("DNS second query accepted", client.resolve(f.udp, dns, "example.com", out, 100u) == Status::Ok);
+    check("DNS query XID varies", xid1 != xid2);
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    uint16_t xid3 = 0u;
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        xid3 = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t bad[512]{};
+        uint8_t good[512]{};
+        const uint8_t bad_ip[4] = {6, 6, 6, 6};
+        const uint8_t good_ip[4] = {5, 6, 7, 8};
+        const Size bn = build_dns_reply(bad, sizeof(bad), q, n,
+                                        static_cast<uint16_t>(xid3 ^ 0x0100u), false, bad_ip);
+        const Size gn = build_dns_reply(good, sizeof(good), q, n, xid3, false, good_ip);
+        s.push(bad, bn);
+        s.push(good, gn);
+    });
+    st = client.resolve(f.udp, dns, "example.com", out, 100u);
+    check("DNS wrong XID rejected, good accepted", st == Status::Ok &&
+          out.addr[0] == 5 && out.addr[3] == 8);
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        const uint16_t xid = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t bad[512]{};
+        uint8_t good[512]{};
+        const uint8_t bad_ip[4] = {4, 3, 2, 1};
+        const uint8_t good_ip[4] = {5, 6, 7, 9};
+        const Size bn = build_dns_reply(bad, sizeof(bad), q, n, xid, true, bad_ip);
+        const Size gn = build_dns_reply(good, sizeof(good), q, n, xid, false, good_ip);
+        s.push(bad, bn);
+        s.push(good, gn);
+    });
+    st = client.resolve(f.udp, dns, "example.com", out, 100u);
+    check("DNS wrong question rejected, good accepted", st == Status::Ok &&
+          out.addr[0] == 5 && out.addr[3] == 9);
+
+    f.udp.reset();
+    f.udp.set_from(server);
+    f.udp.set_on_send([&](const uint8_t* q, Size n, UdpScriptSocket& s) {
+        const uint16_t xid = static_cast<uint16_t>((q[0] << 8) | q[1]);
+        uint8_t r1[512]{};
+        uint8_t r2[512]{};
+        uint8_t r3[512]{};
+        const uint8_t ip1[4] = {9, 9, 9, 9};
+        const uint8_t ip2[4] = {8, 8, 8, 8};
+        const uint8_t ip3[4] = {5, 6, 7, 10};
+        const Size n1 = build_dns_reply(r1, sizeof(r1), q, n, xid, false, ip1);
+        const Size n2 = build_dns_reply(r2, sizeof(r2), q, n, xid, false, ip2);
+        const Size n3 = build_dns_reply(r3, sizeof(r3), q, n, xid, false, ip3);
+        s.push_from(r1, n1, net::Endpoint{127, 0, 0, 2, 53});
+        s.push_from(r2, n2, net::Endpoint{127, 0, 0, 1, 54});
+        s.push_from(r3, n3, net::Endpoint{127, 0, 0, 1, 53});
+    });
+    st = client.resolve(f.udp, dns, "example.com", out, 100u);
+    check("DNS wrong source rejected, good accepted", st == Status::Ok &&
+          out.addr[0] == 5 && out.addr[3] == 10);
+}
+
 void test_sntp() {
     std::puts("SNTP:");
     config::OsTimer::Config tc{};
@@ -435,6 +642,7 @@ int main() {
     test_listener();
     test_tcp_shell();
     test_http();
+    test_dns();
     test_sntp();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
