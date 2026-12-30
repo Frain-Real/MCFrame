@@ -113,6 +113,12 @@ void Service::reset_session_state() noexcept {
 Status Service::init(const Config& cfg) noexcept {
     if (inited_) shutdown();
     if (cfg.storage == nullptr) return Status::InvalidArg;
+    // Политика signed без верификатора не имеет права стартовать: иначе
+    // приём работал бы без проверки подписи и отказывал только в конце
+    // передачи, оставляя принятый образ в слоте.
+    if (cfg.require_signature && cfg.verify_signature == nullptr) {
+        return Status::InvalidArg;
+    }
 
     cfg_ = cfg;
     storage_ = cfg_.storage;      // shutdown() закрывает носитель через это поле

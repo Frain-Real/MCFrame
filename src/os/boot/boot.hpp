@@ -121,6 +121,12 @@ struct Decision {
 #define MCFRAME_BOOT_REQUIRE_SIGNATURE 0
 #endif
 
+/// Проверка подписи образа. Контракт совпадает с ota::SignatureVerifier, но
+/// объявлен здесь, чтобы загрузчику не требовался заголовок сервиса OTA.
+using VerifySignature = bool (*)(void* ctx, uint8_t kind,
+                                 const uint8_t* message, Size message_len,
+                                 const uint8_t* signature, Size signature_len) noexcept;
+
 /// Настройка загрузчика.
 struct Config {
     /// Носитель, на котором лежат слоты и метаданные. Обычно это вся
@@ -155,6 +161,12 @@ struct Config {
     /// (kRecFlagSignOk). Сама подпись проверяется при OTA-приёме; загрузчик
     /// лишь не даёт обойти эту проверку. Политика signed включает это поле.
     bool require_signature = (MCFRAME_BOOT_REQUIRE_SIGNATURE != 0);
+
+    /// Верификатор подписи для приёмника OTA. Переносится в ota::Config:
+    /// политика signed без верификатора обязана отказывать на init, а не
+    /// принимать образы, которые некому проверить.
+    VerifySignature verify_signature = nullptr;
+    void*            signature_ctx = nullptr;
 
     /// Подтверждение загрузки: сколько раз разрешено пытаться запустить
     /// активированную прошивку до отката. Значение должно совпадать с
