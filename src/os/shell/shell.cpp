@@ -19,6 +19,8 @@ void Console::init(Writer writer, void* ctx) noexcept {
     write_ = writer;
     write_ctx_ = ctx;
     len_ = 0u;
+    overflow_ = false;
+    swallow_lf_ = false;
     table_count_ = 0u;
     for (Size i = 0u; i < kMaxTables; ++i) {
         tables_[i] = nullptr;
@@ -54,12 +56,24 @@ const Command* Console::find(const char* name, Size name_len) const noexcept {
 }
 
 void Console::feed(char c) noexcept {
-    if (c == '\r') return;
+    // Терминалы в режиме CRLF шлют "\r\n": второй байт не должен выглядеть
+    // как ввод пустой строки (иначе на каждую команду печатается лишний
+    // prompt). Одиночные '\r' и '\n' равноправны.
+    if (swallow_lf_) {
+        swallow_lf_ = false;
+        if (c == '\n') return;
+    }
 
-    if (c == '\n') {
-        line_[len_] = '\0';
-        execute(line_);
+    if (c == '\r' || c == '\n') {
+        if (c == '\r') swallow_lf_ = true;
+        if (overflow_) {
+            write("line too long (max 63 chars), command discarded\n");
+        } else {
+            line_[len_] = '\0';
+            execute(line_);
+        }
         len_ = 0u;
+        overflow_ = false;
         prompt();
         return;
     }
@@ -69,9 +83,18 @@ void Console::feed(char c) noexcept {
         return;
     }
 
-    if (c >= 32 && c < 127 && (len_ + 1u) < kLineMax) {
-        line_[len_++] = c;
+    if (c < 32 || c >= 127) return;
+
+    // Хвост длинной строки не теряется молча: строка помечается
+    // переполненной, и на Enter отбрасывается целиком. Иначе усечённая
+    // команда могла бы выполниться с другим смыслом.
+    if (overflow_) return;
+    if ((len_ + 1u) >= kLineMax) {
+        overflow_ = true;
+        write("line too long (max 63 chars)\n");
+        return;
     }
+    line_[len_++] = c;
 }
 
 void Console::execute(const char* text) noexcept {

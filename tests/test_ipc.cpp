@@ -476,6 +476,69 @@ void test_optional_shell_commands() {
     check("ota без init сообщает об этом", contains(out.buf, "not initialized"));
 }
 
+void test_shell_line_endings() {
+    (void)std::puts("shell line endings / overflow:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+
+    // Одиночный CR завершает строку.
+    sh.feed('h');
+    sh.feed('e');
+    sh.feed('l');
+    sh.feed('p');
+    sh.feed('\r');
+    check("CR исполняет строку", contains(out.buf, "commands:"));
+
+    // CRLF — один перевод строки, без лишнего prompt.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.feed('h');
+    sh.feed('e');
+    sh.feed('l');
+    sh.feed('p');
+    sh.feed('\r');
+    sh.feed('\n');
+    embed::Size prompt_count = 0u;
+    for (embed::Size i = 0u; i + 1u < out.len; ++i) {
+        if (out.buf[i] == '>' && out.buf[i + 1u] == ' ') ++prompt_count;
+    }
+    check("CRLF: один prompt", prompt_count == 1u);
+    check("CRLF: команда исполнена", contains(out.buf, "commands:"));
+
+    // Backspace стирает последний символ.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.feed('h');
+    sh.feed('e');
+    sh.feed('l');
+    sh.feed('x');
+    sh.feed('\b');
+    sh.feed('p');
+    sh.feed('\n');
+    check("backspace правит строку", contains(out.buf, "commands:"));
+    check("backspace: опечатка не ушла", !contains(out.buf, "unknown"));
+
+    // Переполнение: сообщение есть, усечённая команда НЕ исполняется.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
+    sh.feed('\n');
+    check("overflow: есть сообщение", contains(out.buf, "line too long"));
+    check("overflow: команда отброшена", !contains(out.buf, "unknown command"));
+
+    // После переполнения консоль снова принимает команды.
+    out.len = 0u;
+    out.buf[0] = '\0';
+    for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
+    sh.feed('\r');
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("help");
+    check("после overflow консоль работает", contains(out.buf, "commands:"));
+}
+
 } // namespace
 
 int main() {
@@ -489,6 +552,7 @@ int main() {
     test_deferred_timer();
     test_log_shell();
     test_optional_shell_commands();
+    test_shell_line_endings();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {
