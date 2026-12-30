@@ -32,12 +32,13 @@ public:
         a.sin_port = htons(remote.port);
         std::memcpy(&a.sin_addr.s_addr, remote.addr, 4);
         if (::connect(fd_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) return Status::Ok;
-        if (errno != EINPROGRESS) return Status::Unavailable;
+        if (errno != EINPROGRESS) { close(); return Status::Unavailable; }
         Status st = wait(true, timeout_ms);
-        if (st != Status::Ok) return st;
+        if (st != Status::Ok) { close(); return st; }
         int err = 0;
         socklen_t len = sizeof(err);
         if (::getsockopt(fd_, SOL_SOCKET, SO_ERROR, &err, &len) < 0 || err != 0) {
+            close();
             return Status::Unavailable;
         }
         return Status::Ok;
