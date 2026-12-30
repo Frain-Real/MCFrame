@@ -919,6 +919,36 @@ void test_semaphore_counters() {
     check_eq<unsigned>("бинарный: signal_from_isr даёт 1", bs_isr.value(), 1u);
     check("бинарный: wait видит событие из прерывания",
           bs_isr.wait() == Status::Ok);
+
+#if MCFRAME_TEST_HOOKS
+    // Регресс B1: signal_from_isr при непустой очереди ожидания будил задачу,
+    // но НЕ клал ресурс в счётчик. Проснувшаяся задача видела 0 и снова
+    // засыпала — сигнал терялся. Хук сигналит ровно в момент, когда задача
+    // уже стоит в wait_queue (под тем же Lock).
+    struct WaiterHook {
+        semaphore<sem_type::binary>* sem;
+        unsigned signals;
+        unsigned value_after_signal;
+    };
+    semaphore<sem_type::binary> waiter_sem;
+    WaiterHook h{&waiter_sem, 0u, 0u};
+    auto hook = [](void* arg) noexcept {
+        auto* c = static_cast<WaiterHook*>(arg);
+        ++c->signals;
+        c->sem->signal_from_isr();
+        c->value_after_signal = c->sem->value();
+    };
+    embed::scheduler::instance().set_block_hook(hook, &h);
+    const Status wst = waiter_sem.wait(0u);
+    embed::scheduler::instance().set_block_hook(nullptr, nullptr);
+    check("ожидающий: wait завершился успешно", wst == Status::Ok);
+    check_eq<unsigned>("ожидающий: ресурс выдан до пробуждения",
+                       h.value_after_signal, 1u);
+    check_eq<unsigned>("ожидающий: wait забрал выданный ресурс",
+                       waiter_sem.value(), 0u);
+    check_eq<unsigned>("ожидающий: сигнал обработан один раз",
+                       h.signals, 1u);
+#endif
 }
 
 } // namespace
