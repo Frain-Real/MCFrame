@@ -229,6 +229,13 @@ void test_mqtt() {
     f.tcp.push(q2rel, sizeof(q2rel));
     check("incoming qos2 released", c.poll(100u) == Status::Ok && ctx.count == 1);
 
+    // QoS=3 зарезервирован: пакет отвергается до вызова callback.
+    ctx.count = 0;
+    const uint8_t q3pub[] = {0x36, 0x0B, 0x00, 0x05, 'd','e','v','/','x',
+                             0x00, 0x09, '4','2'};
+    f.tcp.push(q3pub, sizeof(q3pub));
+    check("QoS=3 rejected", c.poll(100u) == Status::Corruption && ctx.count == 0);
+
     // Пакет больше буфера: тело вычитывается из потока, следующий пакет
     // разбирается с правильной границы.
     f.tcp.clear_tx();
