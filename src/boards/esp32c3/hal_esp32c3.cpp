@@ -51,9 +51,17 @@ void GpioPin::detach_irq() noexcept {
 }
 
 Status Uart::configure(const hal::UartConfig& cfg) noexcept {
+    uart_word_length_t data_bits = UART_DATA_8_BITS;
+    switch (cfg.data_bits) {
+    case 5u: data_bits = UART_DATA_5_BITS; break;
+    case 6u: data_bits = UART_DATA_6_BITS; break;
+    case 7u: data_bits = UART_DATA_7_BITS; break;
+    case 8u: data_bits = UART_DATA_8_BITS; break;
+    default: return Status::InvalidArg;
+    }
     uart_config_t c{};
     c.baud_rate = static_cast<int>(cfg.baud_rate);
-    c.data_bits = UART_DATA_8_BITS;
+    c.data_bits = data_bits;
     c.parity = cfg.parity == hal::UartParity::Even ? UART_PARITY_EVEN
              : cfg.parity == hal::UartParity::Odd ? UART_PARITY_ODD
              : UART_PARITY_DISABLE;
