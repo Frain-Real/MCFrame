@@ -470,12 +470,16 @@ struct CoreModel {
     /// без этого STOP нечем разбудить (линия EXTI сама по себе ядро не
     /// выводит — нужно разрешённое прерывание).
     bool     alarm_irq_enabled_at_wfi = false;
+    /// Глубина критической секции в момент остановки ядра: прерывание между
+    /// остановкой SysTick и восстановлением тактирования не должно исполняться.
+    uint32_t critical_depth_at_deep_wfi = 0u;
 
     void reset() noexcept {
         wfi_calls = deep_wfi_calls = dsb_calls = 0u;
         stuck_in_stop = false;
         systick_running_at_deep_wfi = false;
         alarm_irq_enabled_at_wfi = false;
+        critical_depth_at_deep_wfi = 0u;
     }
 };
 

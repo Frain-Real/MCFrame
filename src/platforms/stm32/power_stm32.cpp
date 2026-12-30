@@ -425,6 +425,10 @@ uint32_t deep_sleep(uint32_t max_ms) noexcept {
     }
 
     // ── 2. Источник пробуждения: линия EXTI17 и её обработчик ──
+    // Держим критическую секцию до восстановления SysTick и тактирования:
+    // иначе ISR между остановкой тика и выходом из STOP может вызвать PendSV
+    // и переключить задачу посреди незавершённого сна.
+    const Lock lock;
     RTC->CRH |= RTC_CRH_ALRIE;
     EXTI->IMR |= (1u << kExtiRtcAlarmLine);
     EXTI->PR   = (1u << kExtiRtcAlarmLine);     // старый флаг не должен будить сразу

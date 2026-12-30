@@ -3,6 +3,7 @@
 // Реализация программной модели регистров STM32F103 (см. stm32_regs_fake.hpp).
 // ---------------------------------------------------------------------------
 #include "stm32_regs_fake.hpp"
+#include "platform_critical_mock.hpp"
 
 namespace embed::test {
 
@@ -74,6 +75,7 @@ void fakeWfi() noexcept {
     g_core.systick_running_at_deep_wfi = g_systick.running();
     g_core.alarm_irq_enabled_at_wfi =
         g_nvic.enabled(static_cast<uint32_t>(RTCAlarm_IRQn));
+    g_core.critical_depth_at_deep_wfi = embed::mock_platform::critical_depth();
 
     // STOP: ядро выходит только по вооружённому источнику. Им может быть
     // только будильник RTC на линии EXTI17 — если он не запрограммирован,

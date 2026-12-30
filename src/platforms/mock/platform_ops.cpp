@@ -10,6 +10,7 @@
 #include "boot_mock.hpp"                  // модель перехода к другой прошивке
 #include "flash_mock.hpp"                 // модели Flash/внешней памяти + FlashOps
 #include "platform_power_mock.hpp"
+#include "platform_critical_mock.hpp"
 
 #include <cstdint>
 #include <cstddef>
@@ -30,6 +31,8 @@ alignas(16) static uint32_t g_stack_pool[kStackPoolWords];
 
 // ── Критическая секция: считаем уровень вложенности ─────────────────────────
 static uint32_t g_crit_nest = 0u;
+
+uint32_t critical_depth() noexcept { return g_crit_nest; }
 
 } // namespace embed::mock_platform
 
