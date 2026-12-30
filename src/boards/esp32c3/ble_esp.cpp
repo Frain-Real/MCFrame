@@ -326,13 +326,15 @@ int BleEsp::gatt_access(uint16_t conn, uint16_t, ::ble_gatt_access_ctxt* ctxt,
     if (self == nullptr || ctxt == nullptr) return BLE_ATT_ERR_UNLIKELY;
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         const uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+        if (len > 64u) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        if (id == 1 && (len == 0u || len > 32u)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        if (id == 2 && (len == 0u || len > 64u)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         char tmp[65]{};
-        const uint16_t n = (len < sizeof(tmp) - 1u) ? len : sizeof(tmp) - 1u;
-        if (os_mbuf_copydata(ctxt->om, 0, n, tmp) != 0) return BLE_ATT_ERR_UNLIKELY;
-        tmp[n] = '\0';
-        if (id == 1) copy_str(self->ssid_, sizeof(self->ssid_), tmp);
-        else if (id == 2) copy_str(self->pass_, sizeof(self->pass_), tmp);
-        if (self->write_cb_ != nullptr) self->write_cb_(self->write_ctx_, id, tmp, n);
+        if (os_mbuf_copydata(ctxt->om, 0, len, tmp) != 0) return BLE_ATT_ERR_UNLIKELY;
+        tmp[len] = '\0';
+        if (id == 1) { std::memcpy(self->ssid_, tmp, len); self->ssid_[len] = '\0'; }
+        else if (id == 2) { std::memcpy(self->pass_, tmp, len); self->pass_[len] = '\0'; }
+        if (self->write_cb_ != nullptr) self->write_cb_(self->write_ctx_, id, tmp, len);
         return 0;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR && id == 4) {

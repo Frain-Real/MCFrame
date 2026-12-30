@@ -1,11 +1,13 @@
 // ESP32-C3 application: NVS, WiFi AP+STA, BLE peripheral GATT, UART shell.
 #include "board.hpp"
 #include "boards/common/shell_board.hpp"
+#include "wifi_credentials_c3.hpp"
 #include "os/kernel/kernel_api.hpp"
 #include "os/shell/shell.hpp"
 
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_partition.h"
 #include "nvs_flash.h"
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
@@ -17,15 +19,10 @@ extern "C" bool mcframe_c3_power_init(void);
 namespace {
 
 constexpr char kTag[] = "mcframe";
-constexpr char kDefaultSsid[] = "MCFrame-C3";
-constexpr char kDefaultPass[] = "mcframe123";
 
 embed::shell::Console g_shell;
 embed::kernel::task   g_shell_task;
 StackType_t           g_shell_stack[4096];
-
-char g_ssid[33]{};
-char g_pass[65]{};
 
 void shell_write(void* /*ctx*/, const char* text) noexcept {
     if (text == nullptr) return;
@@ -35,51 +32,54 @@ void shell_write(void* /*ctx*/, const char* text) noexcept {
     (void)board::console().write(text, len, written, 100u);
 }
 
-void load_credentials() noexcept {
-    embed::Size len = 0u;
-    if (board::nvs().read("wifi_ssid", g_ssid, sizeof(g_ssid) - 1u, len) == embed::Status::Ok) {
-        g_ssid[len] = '\0';
-    } else {
-        embed::Size n = 0u;
-        while (kDefaultSsid[n] != '\0') { g_ssid[n] = kDefaultSsid[n]; ++n; }
-        g_ssid[n] = '\0';
-    }
-    if (board::nvs().read("wifi_pass", g_pass, sizeof(g_pass) - 1u, len) == embed::Status::Ok) {
-        g_pass[len] = '\0';
-    } else {
-        embed::Size n = 0u;
-        while (kDefaultPass[n] != '\0') { g_pass[n] = kDefaultPass[n]; ++n; }
-        g_pass[n] = '\0';
-    }
-}
-
-void save_credentials(const char* ssid, const char* pass) noexcept {
-    if (ssid != nullptr) (void)board::nvs().write("wifi_ssid", ssid, std::strlen(ssid));
-    if (pass != nullptr) (void)board::nvs().write("wifi_pass", pass, std::strlen(pass));
-}
-
 void ble_write(void* /*ctx*/, uint16_t attr, const void* data, embed::Size len) noexcept {
+    auto& creds = embed::c3::current_credentials();
     if (attr == 3u) {
-        const char* ssid = g_ssid;
-        const char* pass = g_pass;
-        save_credentials(ssid, pass);
+        const embed::Size ssid_len = std::strlen(creds.ssid);
+        const embed::Size pass_len = std::strlen(creds.password);
+        const embed::c3::CredError err =
+            embed::c3::check_credentials(creds.ssid, ssid_len, creds.password, pass_len);
+        if (err != embed::c3::CredError::Ok) {
+            ESP_LOGE(kTag, "BLE provisioning rejected: %s", embed::c3::credential_error(err));
+            return;
+        }
         embed::hal::NetworkConfig cfg{};
-        cfg.ssid = ssid;
-        cfg.password = pass;
-        (void)board::wifi().reconfigure(cfg);
+        cfg.ssid = creds.ssid;
+        cfg.password = creds.password;
+        if (board::wifi().reconfigure(cfg) != embed::Status::Ok) {
+            ESP_LOGE(kTag, "BLE provisioning: WiFi reconfigure failed");
+            return;
+        }
+        const embed::c3::SaveResult saved = embed::c3::save_credentials(creds);
+        if (saved == embed::c3::SaveResult::HardwareError) {
+            ESP_LOGE(kTag, "BLE provisioning: NVS save failed");
+        } else if (saved == embed::c3::SaveResult::PasswordNotPersisted) {
+            ESP_LOGE(kTag, "BLE provisioning: password kept in RAM only (NVS encryption disabled)");
+        } else if (saved == embed::c3::SaveResult::Invalid) {
+            ESP_LOGE(kTag, "BLE provisioning: invalid credentials");
+            return;
+        }
         ESP_LOGI(kTag, "provisioning applied via BLE");
         return;
     }
     if (data == nullptr || len == 0u) return;
     const char* s = static_cast<const char*>(data);
-    const embed::Size n = (len < 32u) ? len : 32u;
     if (attr == 1u) {
-        for (embed::Size i = 0u; i < n; ++i) g_ssid[i] = s[i];
-        g_ssid[n] = '\0';
+        if (embed::c3::check_ssid(s, len) != embed::c3::CredError::Ok) {
+            ESP_LOGE(kTag, "BLE provisioning: invalid SSID");
+            return;
+        }
+        for (embed::Size i = 0u; i < len; ++i) creds.ssid[i] = s[i];
+        creds.ssid[len] = '\0';
+        for (embed::Size i = len + 1u; i < sizeof(creds.ssid); ++i) creds.ssid[i] = '\0';
     } else if (attr == 2u) {
-        const embed::Size pn = (len < 64u) ? len : 64u;
-        for (embed::Size i = 0u; i < pn; ++i) g_pass[i] = s[i];
-        g_pass[pn] = '\0';
+        if (embed::c3::check_password(s, len) != embed::c3::CredError::Ok) {
+            ESP_LOGE(kTag, "BLE provisioning: invalid password");
+            return;
+        }
+        for (embed::Size i = 0u; i < len; ++i) creds.password[i] = s[i];
+        creds.password[len] = '\0';
+        for (embed::Size i = len + 1u; i < sizeof(creds.password); ++i) creds.password[i] = '\0';
     }
 }
 
@@ -113,7 +113,42 @@ void confirm_ota() noexcept {
     }
 }
 
+#if defined(CONFIG_NVS_ENCRYPTION) && CONFIG_NVS_ENCRYPTION
+bool has_plaintext_credentials() noexcept {
+    const esp_partition_t* part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    if (part == nullptr) return false;
+    constexpr char kPass[] = "wifi_pass";
+    constexpr char kSsid[] = "wifi_ssid";
+    constexpr size_t kNeedle = sizeof(kPass) - 1u;
+    const size_t size = static_cast<size_t>(part->size);
+    char buf[128];
+    size_t carry = 0u;
+    for (size_t off = 0u; off < size; ) {
+        const size_t chunk = (size - off < (sizeof(buf) - carry)) ? (size - off) : (sizeof(buf) - carry);
+        if (esp_partition_read(part, off, buf + carry, chunk) != ESP_OK) return false;
+        const size_t total = carry + chunk;
+        for (size_t i = 0u; i + kNeedle <= total; ++i) {
+            if (std::memcmp(buf + i, kPass, kNeedle) == 0 ||
+                std::memcmp(buf + i, kSsid, kNeedle) == 0) {
+                return true;
+            }
+        }
+        carry = (total < kNeedle - 1u) ? total : (kNeedle - 1u);
+        std::memmove(buf, buf + total - carry, carry);
+        off += chunk;
+    }
+    return false;
+}
+#endif
+
 void nvs_boot() noexcept {
+#if defined(CONFIG_NVS_ENCRYPTION) && CONFIG_NVS_ENCRYPTION
+    if (has_plaintext_credentials()) {
+        ESP_LOGW(kTag, "legacy plaintext NVS credentials found: erasing before encryption");
+        (void)nvs_flash_erase();
+    }
+#endif
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         (void)nvs_flash_erase();
@@ -128,14 +163,15 @@ extern "C" void app_main(void) {
     nvs_boot();
     board::init();
     (void)mcframe_c3_power_init();
-    load_credentials();
+    embed::c3::load_credentials();
 
+    const auto& creds = embed::c3::current_credentials();
     embed::hal::NetworkConfig net{};
-    net.ssid = g_ssid;
-    net.password = g_pass;
+    net.ssid = creds.ssid;
+    net.password = creds.password;
     (void)board::wifi().init(net);
     (void)board::wifi().subscribe(&wifi_event, nullptr);
-    if (g_ssid[0] != '\0') (void)board::wifi().connect();
+    if (creds.ssid[0] != '\0') (void)board::wifi().connect();
 
     embed::hal::BleConfig bcfg{};
     bcfg.name = "MCFrame-C3";

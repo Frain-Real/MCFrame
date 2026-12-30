@@ -52,7 +52,8 @@ def main() -> int:
     sdk = (ROOT / "sdkconfig.defaults").read_text()
     for needle in ["CONFIG_FREERTOS_HZ=1000", "CONFIG_FREERTOS_UNICORE=y",
                    "CONFIG_PARTITION_TABLE_CUSTOM=y", "CONFIG_BT_ENABLED=y",
-                   "CONFIG_BT_NIMBLE_ENABLED=y", "CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n"]:
+                   "CONFIG_BT_NIMBLE_ENABLED=y", "CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n",
+                   "CONFIG_NVS_ENCRYPTION=y", "CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y"]:
         if needle not in sdk:
             print(f"sdkconfig missing {needle}", file=sys.stderr)
             return 1

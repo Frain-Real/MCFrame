@@ -18,6 +18,20 @@ void copy_str(char* dst, Size cap, const char* src) noexcept {
     if (src != nullptr) while (src[i] != '\0' && i + 1u < cap) { dst[i] = src[i]; ++i; }
     dst[i] = '\0';
 }
+bool valid_len(const char* s, Size max) noexcept {
+    if (s == nullptr) return false;
+    Size n = 0u;
+    while (s[n] != '\0') {
+        if (n >= max) return false;
+        ++n;
+    }
+    return n > 0u;
+}
+void copy_fixed(uint8_t* dst, Size cap, const char* src, Size len) noexcept {
+    std::memset(dst, 0, cap);
+    if (len > cap) len = cap;
+    std::memcpy(dst, src, len);
+}
 } // namespace
 
 void WifiEsp::copy_cfg(const NetworkConfig& cfg) noexcept {
@@ -27,6 +41,7 @@ void WifiEsp::copy_cfg(const NetworkConfig& cfg) noexcept {
 
 Status WifiEsp::init(const NetworkConfig& cfg) noexcept {
     if (inited_) return Status::AlreadyExists;
+    if (!valid_len(cfg.ssid, 32u) || !valid_len(cfg.password, 64u)) return Status::InvalidArg;
     copy_cfg(cfg);
 
     queue_ = xQueueCreateStatic(8u, sizeof(NetEvent), reinterpret_cast<uint8_t*>(queue_buf_),
@@ -55,15 +70,15 @@ Status WifiEsp::init(const NetworkConfig& cfg) noexcept {
 
     if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK) return Status::HardwareError;
     wifi_config_t sta{};
-    copy_str(reinterpret_cast<char*>(sta.sta.ssid), sizeof(sta.sta.ssid), ssid_);
-    copy_str(reinterpret_cast<char*>(sta.sta.password), sizeof(sta.sta.password), pass_);
+    copy_fixed(sta.sta.ssid, sizeof(sta.sta.ssid), ssid_, std::strlen(ssid_));
+    copy_fixed(sta.sta.password, sizeof(sta.sta.password), pass_, std::strlen(pass_));
     sta.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
     if (esp_wifi_set_config(WIFI_IF_STA, &sta) != ESP_OK) return Status::HardwareError;
 
     wifi_config_t ap{};
-    copy_str(reinterpret_cast<char*>(ap.ap.ssid), sizeof(ap.ap.ssid), ssid_);
-    ap.ap.ssid_len = static_cast<uint8_t>(std::strlen(reinterpret_cast<const char*>(ap.ap.ssid)));
-    copy_str(reinterpret_cast<char*>(ap.ap.password), sizeof(ap.ap.password), pass_);
+    copy_fixed(ap.ap.ssid, sizeof(ap.ap.ssid), ssid_, std::strlen(ssid_));
+    ap.ap.ssid_len = static_cast<uint8_t>(std::strlen(ssid_));
+    copy_fixed(ap.ap.password, sizeof(ap.ap.password), pass_, std::strlen(pass_));
     ap.ap.channel = 1u;
     ap.ap.max_connection = 4u;
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
@@ -78,16 +93,17 @@ Status WifiEsp::init(const NetworkConfig& cfg) noexcept {
 
 Status WifiEsp::reconfigure(const NetworkConfig& cfg) noexcept {
     if (!inited_) return init(cfg);
+    if (!valid_len(cfg.ssid, 32u) || !valid_len(cfg.password, 64u)) return Status::InvalidArg;
     copy_cfg(cfg);
     wifi_config_t sta{};
-    copy_str(reinterpret_cast<char*>(sta.sta.ssid), sizeof(sta.sta.ssid), ssid_);
-    copy_str(reinterpret_cast<char*>(sta.sta.password), sizeof(sta.sta.password), pass_);
+    copy_fixed(sta.sta.ssid, sizeof(sta.sta.ssid), ssid_, std::strlen(ssid_));
+    copy_fixed(sta.sta.password, sizeof(sta.sta.password), pass_, std::strlen(pass_));
     sta.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
     if (esp_wifi_set_config(WIFI_IF_STA, &sta) != ESP_OK) return Status::HardwareError;
     wifi_config_t ap{};
-    copy_str(reinterpret_cast<char*>(ap.ap.ssid), sizeof(ap.ap.ssid), ssid_);
-    ap.ap.ssid_len = static_cast<uint8_t>(std::strlen(reinterpret_cast<const char*>(ap.ap.ssid)));
-    copy_str(reinterpret_cast<char*>(ap.ap.password), sizeof(ap.ap.password), pass_);
+    copy_fixed(ap.ap.ssid, sizeof(ap.ap.ssid), ssid_, std::strlen(ssid_));
+    ap.ap.ssid_len = static_cast<uint8_t>(std::strlen(ssid_));
+    copy_fixed(ap.ap.password, sizeof(ap.ap.password), pass_, std::strlen(pass_));
     ap.ap.channel = 1u;
     ap.ap.max_connection = 4u;
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
@@ -109,11 +125,12 @@ Status WifiEsp::disconnect() noexcept {
 }
 Status WifiEsp::start_ap(const NetworkConfig& cfg) noexcept {
     if (!inited_) return Status::Unavailable;
+    if (!valid_len(cfg.ssid, 32u) || !valid_len(cfg.password, 64u)) return Status::InvalidArg;
     copy_cfg(cfg);
     wifi_config_t ap{};
-    copy_str(reinterpret_cast<char*>(ap.ap.ssid), sizeof(ap.ap.ssid), ssid_);
-    ap.ap.ssid_len = static_cast<uint8_t>(std::strlen(reinterpret_cast<const char*>(ap.ap.ssid)));
-    copy_str(reinterpret_cast<char*>(ap.ap.password), sizeof(ap.ap.password), pass_);
+    copy_fixed(ap.ap.ssid, sizeof(ap.ap.ssid), ssid_, std::strlen(ssid_));
+    ap.ap.ssid_len = static_cast<uint8_t>(std::strlen(ssid_));
+    copy_fixed(ap.ap.password, sizeof(ap.ap.password), pass_, std::strlen(pass_));
     ap.ap.channel = 1u;
     ap.ap.max_connection = 4u;
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
