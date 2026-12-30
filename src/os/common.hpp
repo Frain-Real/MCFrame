@@ -24,8 +24,12 @@ namespace embed {
     struct Lock
     {
         uint32_t state_;
-        Lock() noexcept  : state_(platform::ops().critical_enter()) {}
-        ~Lock() noexcept { platform::ops().critical_exit(state_); }
+        bool     active_;
+        Lock() noexcept
+            : state_(platform::ops().critical_enter()), active_(true) {}
+        ~Lock() noexcept {
+            if (active_) platform::ops().critical_exit(state_);
+        }
 
         Lock(const Lock&)            = delete;
         Lock& operator=(const Lock&) = delete;
@@ -35,8 +39,10 @@ namespace embed {
     /// чтобы не уснуть с выключенными прерываниями). Повторный вызов
     /// в деструкторе становится безопасным no-op.
     inline void unlock_early(Lock& l) noexcept {
+        if (!l.active_) return;
         platform::ops().critical_exit(l.state_);
-        l.state_ = 0u;
+        l.state_  = 0u;
+        l.active_ = false;
     }
 
     // ------------------------------------------------------------------------
