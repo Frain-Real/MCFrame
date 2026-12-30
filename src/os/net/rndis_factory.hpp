@@ -44,6 +44,7 @@ public:
     Status send_to(const Endpoint& remote, const void* data, Size len, Size& sent) noexcept override;
     Status recv_from(Endpoint& remote, void* data, Size cap, Size& received,
                      uint32_t timeout_ms) noexcept override;
+    Status peer(Endpoint& remote) const noexcept override;
     void close() noexcept override;
     bool open() const noexcept override { return open_; }
 
@@ -329,6 +330,14 @@ inline void RndisSocket::close() noexcept {
     open_ = false;
     state_ = State::Closed;
     rx_len_ = rx_pos_ = udp_len_ = 0u;
+}
+inline Status RndisSocket::peer(Endpoint& remote) const noexcept {
+    remote = Endpoint{};
+    if (!open_ || proto_ != Protocol::Tcp || state_ != State::Established) {
+        return Status::Unavailable;
+    }
+    remote = remote_;
+    return Status::Ok;
 }
 inline Status RndisSocket::connect(const Endpoint& remote, uint32_t timeout_ms) noexcept {
     if (!open_ || owner_ == nullptr) return Status::Unavailable;

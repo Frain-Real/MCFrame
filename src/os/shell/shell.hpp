@@ -18,10 +18,14 @@ namespace embed::shell {
 
 using Writer = void (*)(void* ctx, const char* text) noexcept;
 
+/// Флаги команды.
+constexpr uint8_t kCommandDangerous = 0x01u;
+
 struct Command {
     const char* name;
     const char* help;
     void (*run)(class Console& console, const char* args);
+    uint8_t     flags = 0u;
 };
 
 class Console {
@@ -34,6 +38,7 @@ private:
     Size         len_ = 0u;
     bool         overflow_ = false;
     bool         swallow_lf_ = false;
+    bool         restricted_ = false;
     Writer       write_ = nullptr;
     void*        write_ctx_ = nullptr;
 
@@ -76,6 +81,23 @@ public:
     void help() noexcept;
 
     Size command_count() const noexcept;
+
+    /// Подменить только приёмник вывода (например, при подключении TCP).
+    void bind_writer(Writer writer, void* ctx) noexcept;
+    Writer writer() const noexcept { return write_; }
+    void* writer_ctx() const noexcept { return write_ctx_; }
+
+    /// Ограниченная консоль не исполняет команды с kCommandDangerous.
+    /// Нужна для консолей, доступных удалённо или без подтверждения.
+    void set_restricted(bool restricted) noexcept { restricted_ = restricted; }
+    bool restricted() const noexcept { return restricted_; }
+
+    /// Скопировать таблицы команд (без строки ввода и приёмника вывода).
+    /// Нужно сетевой сессии, чтобы у каждого подключения был свой ввод.
+    bool copy_commands(const Console& other) noexcept;
+
+    /// Сбросить набранную, но не исполненную строку.
+    void reset_input() noexcept;
 };
 
 /// Статическая таблица встроенных команд (определена в shell_builtins.cpp).

@@ -35,7 +35,13 @@ void check(const char* what, bool ok) {
 
 class ScriptSocket final : public net::Socket {
 public:
-    void reset() noexcept { rx_len_ = tx_len_ = 0u; rx_pos_ = 0u; open_ = false; eof_ = false; }
+    void reset() noexcept {
+        rx_len_ = tx_len_ = 0u;
+        rx_pos_ = 0u;
+        open_ = false;
+        bound_ = false;
+        eof_ = false;
+    }
     void push(const void* p, Size n) noexcept {
         const auto* b = static_cast<const uint8_t*>(p);
         for (Size i = 0u; i < n && rx_len_ < sizeof(rx_); ++i) rx_[rx_len_++] = b[i];
@@ -72,7 +78,25 @@ public:
         return recv(p, cap, got, to);
     }
     Status listen(uint16_t port) noexcept override {
-        port_ = port; open_ = true; return Status::Ok;
+        if (!bind_supported_) return Status::NotSupported;
+        port_ = port;
+        bound_ = false;
+        open_ = true;
+        return Status::Ok;
+    }
+    Status listen_on(uint16_t port, const uint8_t addr[4]) noexcept override {
+        if (!bind_supported_ || addr == nullptr) return Status::NotSupported;
+        port_ = port;
+        for (uint8_t i = 0u; i < 4u; ++i) bind_addr_[i] = addr[i];
+        bound_ = true;
+        open_ = true;
+        return Status::Ok;
+    }
+    Status peer(net::Endpoint& out) const noexcept override {
+        if (!peer_supported_) return Status::NotSupported;
+        if (!open_) return Status::Unavailable;
+        out = peer_;
+        return Status::Ok;
     }
     Status accept(net::Socket*& out) noexcept override {
         if (!open_) return Status::Unavailable;
@@ -82,6 +106,11 @@ public:
     void close() noexcept override { open_ = false; }
     bool open() const noexcept override { return open_; }
     uint16_t port() const noexcept { return port_; }
+    bool bound() const noexcept { return bound_; }
+    const uint8_t* bind_addr() const noexcept { return bind_addr_; }
+    void set_peer(const net::Endpoint& ep) noexcept { peer_ = ep; }
+    void set_peer_supported(bool yes) noexcept { peer_supported_ = yes; }
+    void set_bind_supported(bool yes) noexcept { bind_supported_ = yes; }
 
     Size tx_len() const noexcept { return tx_len_; }
     const uint8_t* tx() const noexcept { return tx_; }
@@ -96,9 +125,14 @@ private:
     uint8_t tx_[4096]{};
     Size tx_len_ = 0u;
     net::Endpoint ep_{};
+    net::Endpoint peer_{};
+    uint8_t bind_addr_[4]{};
     uint16_t port_ = 0u;
     bool open_ = false;
     bool eof_ = false;
+    bool bound_ = false;
+    bool peer_supported_ = true;
+    bool bind_supported_ = true;
 };
 
 class UdpScriptSocket final : public net::Socket {
@@ -696,6 +730,38 @@ void test_listener() {
     check("listener close", !listener.listening());
 }
 
+int g_danger_runs = 0;
+void cmd_danger_test(shell::Console&, const char*) { ++g_danger_runs; }
+
+const shell::Command kDangerCommands[] = {
+    {"boom", "тестовая опасная команда", &cmd_danger_test, shell::kCommandDangerous},
+};
+
+shell::TcpServer::Config shell_config(uint16_t port, const char* token) {
+    shell::TcpServer::Config cfg{};
+    cfg.port = port;
+    cfg.token = token;
+    cfg.bind_interface = true;
+    cfg.bind_addr[0] = 192u;
+    cfg.bind_addr[1] = 168u;
+    cfg.bind_addr[2] = 4u;
+    cfg.bind_addr[3] = 1u;
+    return cfg;
+}
+
+bool start_shell_timer() {
+    config::OsTimer::Config tc{};
+    tc.min_tick_ms = 1u;
+    tc.max_tick_ms = 1000u;
+    tc.default_tick_ms = 10u;
+    tc.alarm_tick_ms = 1000u;
+    if (!config::OsTimer::TimeAvailable()) {
+        if (config::OsTimer::Init(tc) != Status::Ok) return false;
+        if (config::OsTimer::Start() != Status::Ok) return false;
+    }
+    return config::OsTimer::TimeAvailable();
+}
+
 void test_tcp_shell() {
     std::puts("Shell over TCP:");
     ScriptSocket sock;
@@ -706,9 +772,219 @@ void test_tcp_shell() {
     port.attach(sock, console);
     const uint8_t cmd[] = "help\n";
     sock.push(cmd, sizeof(cmd) - 1u);
-    port.poll();
+    check("TCP console poll", port.poll());
     check("TCP shell output", sock.tx_len() > 0u && contains(sock.tx(), sock.tx_len(), "commands:"));
+    sock.clear_tx();
+    const uint8_t danger[] = "reboot\n";
+    sock.push(danger, sizeof(danger) - 1u);
+    check("TCP console poll after danger", port.poll());
+    check("dangerous denied by default",
+          contains(sock.tx(), sock.tx_len(), "denied") &&
+          !contains(sock.tx(), sock.tx_len(), "rebooting"));
     port.detach();
+}
+
+void test_tcp_shell_security() {
+    std::puts("TCP shell security:");
+    MockFactory factory;
+    shell::Console console;
+    shell::TcpServer server(factory, console);
+    shell::TcpServer::Config cfg = shell_config(2323u, "test-token-123");
+    using State = shell::TcpServer::State;
+
+    check("secure shell requires timer", server.begin(cfg) == Status::Unavailable);
+
+    shell::TcpServer::Config bad = cfg;
+    bad.port = 0u;
+    check("reject port 0", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.token = nullptr;
+    check("reject missing token", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.token = "short";
+    check("reject short token", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.token = "bad token1";
+    check("reject space in token", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.auth_timeout_ms = 0u;
+    check("reject zero timeout", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.max_auth_attempts = 0u;
+    check("reject zero attempts", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.max_auth_attempts = 11u;
+    check("reject too many attempts", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.bind_interface = false;
+    check("reject listen-all", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    for (uint8_t& v : bad.bind_addr) v = 0u;
+    check("reject zero bind address", server.begin(bad) == Status::InvalidArg);
+    bad = cfg;
+    bad.allow_peers = true;
+    check("reject empty peer mask", server.begin(bad) == Status::InvalidArg);
+
+    check("timer for secure shell", start_shell_timer());
+
+    factory.tcp.set_bind_supported(false);
+    check("bind failure is closed", server.begin(cfg) == Status::NotSupported);
+    check("not listening after bind failure",
+          !server.listening() && server.state() == State::Closed && !server.connected());
+    factory.tcp.set_bind_supported(true);
+
+    check("secure begin", server.begin(cfg) == Status::Ok);
+    check("listening", server.listening() && server.state() == State::Listening &&
+          !server.connected());
+    check("bound to configured address",
+          factory.tcp.bound() && factory.tcp.port() == 2323u &&
+          factory.tcp.bind_addr()[0] == 192u && factory.tcp.bind_addr()[1] == 168u &&
+          factory.tcp.bind_addr()[2] == 4u && factory.tcp.bind_addr()[3] == 1u);
+    check("second begin rejected", server.begin(cfg) == Status::AlreadyExists);
+
+    server.poll();
+    check("client accepted", server.connected() && server.state() == State::Authenticating);
+    check("auth prompt sent", contains(factory.tcp.tx(), factory.tcp.tx_len(), "Token:"));
+
+    factory.tcp.clear_tx();
+    const uint8_t help[] = "help\n";
+    factory.tcp.push(help, sizeof(help) - 1u);
+    server.poll();
+    check("command before auth rejected",
+          contains(factory.tcp.tx(), factory.tcp.tx_len(), "authentication failed") &&
+          !contains(factory.tcp.tx(), factory.tcp.tx_len(), "commands:"));
+    check("still authenticating", server.connected() && !server.authenticated() &&
+          server.state() == State::Authenticating);
+
+    factory.tcp.clear_tx();
+    const uint8_t token[] = "test-token-123\n";
+    factory.tcp.push(token, sizeof(token) - 1u);
+    server.poll();
+    check("token accepted", server.authenticated() && server.state() == State::Shell &&
+          contains(factory.tcp.tx(), factory.tcp.tx_len(), "OK"));
+
+    factory.tcp.clear_tx();
+    factory.tcp.push(help, sizeof(help) - 1u);
+    server.poll();
+    check("help after auth", contains(factory.tcp.tx(), factory.tcp.tx_len(), "commands:"));
+
+    factory.tcp.clear_tx();
+    const uint8_t reboot[] = "reboot\n";
+    factory.tcp.push(reboot, sizeof(reboot) - 1u);
+    server.poll();
+    check("dangerous command denied",
+          contains(factory.tcp.tx(), factory.tcp.tx_len(), "denied") &&
+          !contains(factory.tcp.tx(), factory.tcp.tx_len(), "rebooting"));
+
+    factory.tcp.clear_tx();
+    factory.tcp.close();
+    server.poll();
+    check("disconnect re-arms listener",
+          !server.connected() && server.listening() && server.state() == State::Listening);
+}
+
+void test_tcp_shell_limits() {
+    std::puts("TCP shell limits:");
+    using State = shell::TcpServer::State;
+
+    {
+        MockFactory f;
+        shell::Console console;
+        shell::TcpServer server(f, console);
+        shell::TcpServer::Config cfg = shell_config(2401u, "lockout-token");
+        cfg.max_auth_attempts = 2u;
+        cfg.auth_timeout_ms = 1000u;
+        check("lockout begin", server.begin(cfg) == Status::Ok);
+        server.poll();
+        f.tcp.clear_tx();
+        const uint8_t bad[] = "wrong1\nwrong2\n";
+        f.tcp.push(bad, sizeof(bad) - 1u);
+        server.poll();
+        check("lockout message", contains(f.tcp.tx(), f.tcp.tx_len(), "too many attempts"));
+        check("lockout closes connection",
+              !server.connected() && server.listening() && server.state() == State::Listening);
+    }
+
+    {
+        MockFactory f;
+        shell::Console console;
+        shell::TcpServer server(f, console);
+        shell::TcpServer::Config cfg = shell_config(2402u, "timeout-token");
+        cfg.auth_timeout_ms = 100u;
+        cfg.max_auth_attempts = 3u;
+        check("timeout begin", server.begin(cfg) == Status::Ok);
+        server.poll();
+        f.tcp.clear_tx();
+        const uint64_t t0 = config::OsTimer::NowMs();
+        for (unsigned i = 0u; i < 64u && config::OsTimer::NowMs() - t0 < 150u; ++i) {
+            config::OsTimer::TickIsr();
+        }
+        check("timer advanced", config::OsTimer::NowMs() - t0 >= 150u);
+        server.poll();
+        check("auth timeout message",
+              contains(f.tcp.tx(), f.tcp.tx_len(), "authentication timeout"));
+        check("auth timeout closes connection",
+              !server.connected() && server.listening() && server.state() == State::Listening);
+    }
+
+    {
+        MockFactory f;
+        shell::Console console;
+        shell::TcpServer server(f, console);
+        shell::TcpServer::Config cfg = shell_config(2403u, "peer-token-123");
+        cfg.allow_peers = true;
+        cfg.allow_addr[0] = 192u;
+        cfg.allow_addr[1] = 168u;
+        cfg.allow_addr[2] = 4u;
+        cfg.allow_addr[3] = 0u;
+        cfg.allow_mask[0] = 255u;
+        cfg.allow_mask[1] = 255u;
+        cfg.allow_mask[2] = 255u;
+        cfg.allow_mask[3] = 0u;
+        check("peer filter begin", server.begin(cfg) == Status::Ok);
+
+        f.tcp.set_peer(net::Endpoint{10, 0, 0, 5, 5555u});
+        server.poll();
+        check("wrong peer denied",
+              contains(f.tcp.tx(), f.tcp.tx_len(), "access denied") &&
+              !server.connected() && server.state() == State::Listening);
+
+        f.tcp.clear_tx();
+        f.tcp.set_peer_supported(false);
+        server.poll();
+        check("peer lookup failure denied",
+              contains(f.tcp.tx(), f.tcp.tx_len(), "access denied") &&
+              !server.connected() && server.state() == State::Listening);
+
+        f.tcp.clear_tx();
+        f.tcp.set_peer_supported(true);
+        f.tcp.set_peer(net::Endpoint{192, 168, 4, 50, 5555u});
+        server.poll();
+        check("allowed peer reaches auth",
+              server.connected() && server.state() == State::Authenticating &&
+              contains(f.tcp.tx(), f.tcp.tx_len(), "Token:"));
+    }
+
+    {
+        g_danger_runs = 0;
+        shell::Console console;
+        console.init(nullptr, nullptr);
+        check("custom command table added", console.add(kDangerCommands, 1u));
+        MockFactory f;
+        shell::TcpServer server(f, console);
+        shell::TcpServer::Config cfg = shell_config(2404u, "danger-token-123");
+        cfg.allow_dangerous = true;
+        check("dangerous allow begin", server.begin(cfg) == Status::Ok);
+        server.poll();
+        const uint8_t token[] = "danger-token-123\n";
+        f.tcp.push(token, sizeof(token) - 1u);
+        server.poll();
+        check("dangerous allow auth", server.authenticated());
+        const uint8_t boom[] = "boom\n";
+        f.tcp.push(boom, sizeof(boom) - 1u);
+        server.poll();
+        check("explicit allow_dangerous runs command", g_danger_runs == 1);
+    }
 }
 
 void test_http() {
@@ -1332,6 +1608,8 @@ int main() {
     test_ca_store();
     test_listener();
     test_tcp_shell();
+    test_tcp_shell_security();
+    test_tcp_shell_limits();
     test_http();
     test_dns();
     test_dhcp();

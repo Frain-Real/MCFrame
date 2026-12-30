@@ -18,6 +18,7 @@ namespace embed::shell {
 void Console::init(Writer writer, void* ctx) noexcept {
     write_ = writer;
     write_ctx_ = ctx;
+    restricted_ = false;
     len_ = 0u;
     overflow_ = false;
     swallow_lf_ = false;
@@ -125,6 +126,19 @@ void Console::execute(const char* text) noexcept {
         write("\n");
         return;
     }
+    if (restricted_ && (cmd->flags & kCommandDangerous) != 0u) {
+        write("denied: dangerous command disabled: ");
+        char tmp[Console::kLineMax];
+        Size n = 0u;
+        while (name[n] != '\0' && n + 1u < sizeof(tmp)) {
+            tmp[n] = name[n];
+            ++n;
+        }
+        tmp[n] = '\0';
+        write(tmp);
+        write("\n");
+        return;
+    }
     if (cmd->run != nullptr) cmd->run(*this, args);
 }
 
@@ -200,6 +214,30 @@ Size Console::command_count() const noexcept {
     Size n = 0u;
     for (Size t = 0u; t < table_count_; ++t) n += table_counts_[t];
     return n;
+}
+
+void Console::bind_writer(Writer writer, void* ctx) noexcept {
+    write_ = writer;
+    write_ctx_ = ctx;
+}
+
+bool Console::copy_commands(const Console& other) noexcept {
+    if (&other == this) return true;
+    table_count_ = 0u;
+    for (Size i = 0u; i < kMaxTables; ++i) {
+        tables_[i] = nullptr;
+        table_counts_[i] = 0u;
+    }
+    for (Size t = 0u; t < other.table_count_; ++t) {
+        if (!add(other.tables_[t], other.table_counts_[t])) return false;
+    }
+    return true;
+}
+
+void Console::reset_input() noexcept {
+    len_ = 0u;
+    overflow_ = false;
+    swallow_lf_ = false;
 }
 
 } // namespace embed::shell

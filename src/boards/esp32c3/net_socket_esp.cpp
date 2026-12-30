@@ -98,15 +98,25 @@ public:
     }
 
     Status listen(uint16_t port) noexcept override {
+        return listen_impl(port, nullptr);
+    }
+
+    Status listen_on(uint16_t port, const uint8_t addr[4]) noexcept override {
+        if (addr == nullptr) return Status::InvalidArg;
+        return listen_impl(port, addr);
+    }
+
+    Status peer(net::Endpoint& remote) const noexcept override {
+        remote = net::Endpoint{};
         if (fd_ < 0) return Status::Unavailable;
         sockaddr_in a{};
-        a.sin_family = AF_INET;
-        a.sin_port = htons(port);
-        a.sin_addr.s_addr = htonl(INADDR_ANY);
-        if (::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
-            return Status::HardwareError;
+        socklen_t len = sizeof(a);
+        if (::getpeername(fd_, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
+            return Status::Unavailable;
         }
-        if (::listen(fd_, 2) != 0) return Status::HardwareError;
+        if (len < sizeof(sockaddr_in)) return Status::Unavailable;
+        std::memcpy(remote.addr, &a.sin_addr.s_addr, 4);
+        remote.port = ntohs(a.sin_port);
         return Status::Ok;
     }
 
@@ -126,6 +136,23 @@ public:
 
 private:
     static Status adopt(int fd, Socket*& out) noexcept;
+
+    Status listen_impl(uint16_t port, const uint8_t* local_addr) noexcept {
+        if (fd_ < 0) return Status::Unavailable;
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(port);
+        if (local_addr != nullptr) {
+            std::memcpy(&a.sin_addr.s_addr, local_addr, 4);
+        } else {
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+        }
+        if (::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
+            return Status::HardwareError;
+        }
+        if (::listen(fd_, 2) != 0) return Status::HardwareError;
+        return Status::Ok;
+    }
 
     Status wait(bool for_write, uint32_t timeout_ms) noexcept {
         fd_set set;
