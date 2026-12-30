@@ -15,6 +15,7 @@
 #include "stm32m4_min.h"
 
 #include "../common/platform_ops_common.hpp"   // общий разбор Fault и validate() Ops
+#include "../common/flash_range.hpp"           // общий range-check встроенной Flash
 
 #include <cstdint>
 
@@ -167,9 +168,7 @@ bool flash_unlock() noexcept {
 void flash_lock() noexcept { FLASH->CR |= FLASH_CR_LOCK; }
 
 bool flash_in_range(uint32_t addr, uint32_t len) noexcept {
-    if (addr < kFlashBase) return false;
-    const uint32_t off = addr - kFlashBase;
-    return off <= kFlashCapacity && len <= kFlashCapacity - off;
+    return detail::flash_range_contains(addr, len, kFlashBase, kFlashCapacity);
 }
 
 bool flash_erase(uint32_t addr, uint32_t len) noexcept {

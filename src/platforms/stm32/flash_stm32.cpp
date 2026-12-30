@@ -5,6 +5,8 @@
 #include "flash_stm32.hpp"
 #include "stm32_regs.hpp"
 
+#include "../common/flash_range.hpp"   // общий range-check [addr, addr+len) в Flash
+
 #include <cstring>
 
 // Фолбэк размера Flash при нечитаемом регистре — минимальные 64 КБ: лучше
@@ -110,9 +112,9 @@ bool erase(uint32_t addr, uint32_t len) noexcept {
     const uint32_t cap = capacity_bytes();
     if (len == 0u || (len % kPageSize) != 0u) return false;
     if ((addr % kPageSize) != 0u) return false;
-    if (addr < base()) return false;
-    const uint32_t off = addr - base();
-    if (off > cap || len > cap - off) return false;     // без переполнения суммы
+    if (!embed::platform::detail::flash_range_contains(addr, len, base(), cap)) {
+        return false;
+    }
     // При LOCK CR.PER/CR.STRT игнорируются без флагов ошибок: стирание
     // «прошло бы успешно», ничего не стерев.
     if (locked()) return false;
@@ -144,9 +146,9 @@ bool program(uint32_t addr, const void* data, uint32_t len) noexcept {
     if (locked()) return false;
 
     const uint32_t cap = capacity_bytes();
-    if (addr < base()) return false;
-    const uint32_t off = addr - base();
-    if (off > cap || len > cap - off) return false;     // без переполнения суммы
+    if (!embed::platform::detail::flash_range_contains(addr, len, base(), cap)) {
+        return false;
+    }
 
     const auto* src = static_cast<const uint8_t*>(data);
     uint32_t pos = 0u;
@@ -184,9 +186,9 @@ bool program(uint32_t addr, const void* data, uint32_t len) noexcept {
 bool read(uint32_t addr, void* data, uint32_t len) noexcept {
     if (data == nullptr && len != 0u) return false;
     const uint32_t cap = capacity_bytes();
-    if (addr < base()) return false;
-    const uint32_t off = addr - base();
-    if (off > cap || len > cap - off) return false;     // без переполнения суммы
+    if (!embed::platform::detail::flash_range_contains(addr, len, base(), cap)) {
+        return false;
+    }
 
     // Flash отображена в адресное пространство: чтение — обычная память.
     std::memcpy(data, reinterpret_cast<const void*>(addr), len);
