@@ -9,6 +9,8 @@ jobs:
     name: mock-${{ matrix.build_type }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     strategy:
       fail-fast: false
       matrix:
@@ -53,8 +55,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: max-cores
-            cmake_args: -DMCFRAME_MAX_CORES=2
           - name: meta-backup-on
             cmake_args: -DMCFRAME_META_BACKUP=ON
           - name: meta-backup-off
@@ -86,13 +86,6 @@ jobs:
       - name: Tests
         run: ctest --test-dir .build/options --timeout 120 --output-on-failure
 
-      - name: Verify MCFRAME_MAX_CORES came from the option
-        if: matrix.name == 'max-cores'
-        run: |
-          ctest --test-dir .build/options -R '^build_config$' --timeout 120 -V \
-            --output-on-failure | tee /tmp/max-cores.log
-          grep -q "MCFRAME_MAX_CORES: actual=2 expected=2 (OK)" /tmp/max-cores.log
-
       - name: Verify documented config options reached the build
         if: matrix.name == 'config-limits'
         run: |
@@ -102,6 +95,32 @@ jobs:
           grep -q "MCFRAME_MAX_TASKS: actual=16 expected=16 (OK)" /tmp/config-limits.log
           grep -q "MCFRAME_NVS_VALUE_MAX: actual=1024 expected=1024 (OK)" /tmp/config-limits.log
           grep -q "MCFRAME_NVS_MAX_KEYS: actual=128 expected=128 (OK)" /tmp/config-limits.log
+
+  smp-rejected:
+    name: smp-rejected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reject MCFRAME_MAX_CORES > 1
+        run: |
+          mkdir -p .build
+          set +e
+          cmake -S . -B .build/smp -DMCU_TARGET=mock \
+            -DCMAKE_BUILD_TYPE=Debug -DMCFRAME_MAX_CORES=2 \
+            > .build/smp.log 2>&1
+          rc=$?
+          set -e
+          cat .build/smp.log
+          test "$rc" -ne 0
+          grep -q "MCFRAME_MAX_CORES=2" .build/smp.log
+          grep -q "SMP" .build/smp.log
+
+      - name: Single core configures
+        run: |
+          cmake -S . -B .build/smp-ok -DMCU_TARGET=mock \
+            -DCMAKE_BUILD_TYPE=Debug -DMCFRAME_MAX_CORES=1
 
   target-plan:
     name: target-matrix
@@ -144,6 +163,58 @@ jobs:
 
       - name: Build, install and consume SDK
         run: ./tools/install_smoke.sh
+
+  install-tls:
+    name: install-tls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: mbedTLS Python generator deps
+        run: |
+          python3 -m venv .build/mbedtls-venv
+          .build/mbedtls-venv/bin/pip install --quiet -r requirements-mbedtls.txt
+          echo "$PWD/.build/mbedtls-venv/bin" >> "$GITHUB_PATH"
+          echo "PYTHONPATH=$PWD/.build/mbedtls-venv/lib/python$(python3 -c 'import sys;print(f"{sys.version_info.major}.{sys.version_info.minor}")')/site-packages" >> "$GITHUB_ENV"
+
+      - name: Build and install SDK with mbedTLS
+        run: |
+          cmake -S . -B .build/tls-install -DMCU_TARGET=mock \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DMCFRAME_MBEDTLS=ON \
+            -DPython3_EXECUTABLE="$PWD/.build/mbedtls-venv/bin/python"
+          cmake --build .build/tls-install -j2
+          cmake --install .build/tls-install --prefix "$PWD/.build/tls-prefix"
+
+      - name: Consume MCFrame::Tls from installed package
+        run: |
+          mkdir -p .build/tls-consumer
+          cat > .build/tls-consumer/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(tls_consumer CXX)
+          set(CMAKE_CXX_STANDARD 17)
+          find_package(MCFrame CONFIG REQUIRED)
+          add_executable(tls_consumer main.cpp)
+          target_link_libraries(tls_consumer PRIVATE MCFrame::Tls)
+          EOF
+          cat > .build/tls-consumer/main.cpp <<'EOF'
+          #include "os/net/tls_mbedtls.hpp"
+
+          int main() {
+              embed::net::MbedTlsProvider<1> provider;
+              embed::net::TlsSession* session = nullptr;
+              return provider.create(session) == embed::Status::Ok ? 0 : 1;
+          }
+          EOF
+          cmake -S .build/tls-consumer -B .build/tls-consumer/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/.build/tls-prefix"
+          cmake --build .build/tls-consumer/build -j2
+          test -f .build/tls-consumer/build/tls_consumer
+          .build/tls-consumer/build/tls_consumer
 
   stm32-phase2:
     name: ${{ matrix.target }}-phase2
@@ -194,20 +265,23 @@ jobs:
           test -f .build/stm32g4/bootloader_fw.bin
           arm-none-eabi-size .build/stm32g4/bootloader/bootloader_fw
 
-  sanitizers:
-    name: sanitizers
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: ASan/UBSan host tests
+      - name: Debug build
         run: |
-          cmake -S . -B .build/san -DMCU_TARGET=mock -DCMAKE_BUILD_TYPE=Debug -DMCFRAME_SANITIZE=ON
-          cmake --build .build/san -j2
-          ctest --test-dir .build/san --timeout 120 --output-on-failure
+          rm -rf .build/${{ matrix.target }}
+          ./build.sh ${{ matrix.target }} Debug
+
+      - name: Verify Debug images
+        run: |
+          test -f .build/${{ matrix.target }}/firmware/phase2/phase2_fw.elf
+          test -f .build/${{ matrix.target }}/firmware/phase3/phase3_fw.elf
+          grep -q "CMAKE_BUILD_TYPE:STRING=Debug" .build/${{ matrix.target }}/CMakeCache.txt
+          grep -q "MCFRAME_PHASE0_STUB:BOOL=OFF" .build/${{ matrix.target }}/CMakeCache.txt
+          arm-none-eabi-size .build/${{ matrix.target }}/firmware/phase2/phase2_fw.elf
+          arm-none-eabi-size .build/${{ matrix.target }}/firmware/phase3/phase3_fw.elf
+
+      - name: Debug LTO for G4
+        if: matrix.target == 'stm32g4'
+        run: grep -q -- "-flto" .build/stm32g4/src/CMakeFiles/MCFrame.dir/flags.make
 
   esp32c3-idf:
     name: esp32c3-idf-build
@@ -331,6 +405,17 @@ jobs:
           grep -Eq '^MCFRAME_BOOT_SECURITY:[^=]*=signed$' .build/stm32/CMakeCache.txt
           tools/check_size.sh .build/stm32/bootloader_fw.bin 20480 "signed bootloader"
           tools/check_size.sh .build/stm32/example_fw.bin 53248 "signed example slot"
+
+      - name: Debug slot build (F1, LTO в Debug)
+        run: |
+          rm -rf .build/stm32
+          ./build.sh stm32 Debug -DMCFRAME_IMAGE=slot
+
+      - name: "Size budget (Debug slot: 52 КБ + загрузчик 20 КБ)"
+        run: |
+          grep -q "CMAKE_BUILD_TYPE:STRING=Debug" .build/stm32/CMakeCache.txt
+          tools/check_size.sh .build/stm32/bootloader_fw.bin 20480 "debug bootloader"
+          tools/check_size.sh .build/stm32/example_fw.bin 53248 "debug example slot"
 
   rust:
     name: rust-host-arm
