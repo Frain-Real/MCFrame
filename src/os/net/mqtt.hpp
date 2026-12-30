@@ -103,7 +103,7 @@ public:
         if (has_will) {
             n = put_string(body, n, sizeof(body), cfg_.will_topic);
             if (n == 0u || n + 2u > sizeof(body)) { close(); return Status::NoMemory; }
-            if (cfg_.will_len > 65535u || n + 2u + cfg_.will_len > sizeof(body)) {
+            if (cfg_.will_len > 65535u || cfg_.will_len > sizeof(body) - n - 2u) {
                 close();
                 return Status::NoMemory;
             }
@@ -168,7 +168,7 @@ public:
             body[n++] = static_cast<uint8_t>(id & 0xFFu);
         }
         if (payload_len > 0u) {
-            if (payload == nullptr || n + payload_len > sizeof(body)) return Status::NoMemory;
+            if (payload == nullptr || payload_len > sizeof(body) - n) return Status::NoMemory;
             const auto* p = static_cast<const uint8_t*>(payload);
             for (Size i = 0u; i < payload_len; ++i) body[n++] = p[i];
         }

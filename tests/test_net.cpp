@@ -286,6 +286,12 @@ void test_mqtt() {
     const char payload[] = "hello";
     check("publish qos0", c.publish("dev/temp", payload, 5u) == Status::Ok);
     check("PUBLISH type", f.tcp.tx_len() > 2u && (f.tcp.tx()[0] & 0xF0u) == 0x30u);
+    uint8_t big_payload[768]{};
+    f.tcp.clear_tx();
+    check("publish size_t overflow rejected",
+          c.publish("a/b", big_payload, ~Size{0} - 2u) == Status::NoMemory);
+    check("publish over capacity rejected",
+          c.publish("a/b", big_payload, 760u) == Status::NoMemory);
 
     f.tcp.clear_tx();
     const uint8_t suback[] = {0x90, 0x03, 0x00, 0x01, 0x00};
