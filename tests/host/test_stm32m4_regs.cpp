@@ -112,6 +112,11 @@ static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Adc1).request
               "G4 ADC1 request 5");
 static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Spi1Rx).controller == 1u,
               "G4 uses DMA1");
+static_assert(offsetof(RNG_TypeDef, CR) == 0x00, "G4 RNG CR");
+static_assert(offsetof(RNG_TypeDef, SR) == 0x04, "G4 RNG SR");
+static_assert(offsetof(RNG_TypeDef, DR) == 0x08, "G4 RNG DR");
+static_assert(RCC_AHB2ENR_RNGEN == (1u << 26), "G4 RNGEN bit 26");
+static_assert(RNG_CR_RNGEN == (1u << 2), "RNG RNGEN bit 2");
 #else
 static_assert(offsetof(SCB_Type, VTOR) == 0x08, "SCB VTOR");
 static_assert(offsetof(RTC_TypeDef, TR) == 0x00, "RTC TR");
@@ -153,6 +158,10 @@ static_assert(offsetof(ADC_TypeDef, SMPR1) == 0x0C, "F4 ADC SMPR1");
 static_assert(offsetof(ADC_TypeDef, SQR1) == 0x2C, "F4 ADC SQR1");
 static_assert(offsetof(ADC_TypeDef, DR) == 0x4C, "F4 ADC DR");
 static_assert(ADC_SR_EOC == (1u << 1), "F4 ADC EOC bit 1");
+static_assert(offsetof(RNG_TypeDef, CR) == 0x00, "F4 RNG CR");
+static_assert(offsetof(RNG_TypeDef, SR) == 0x04, "F4 RNG SR");
+static_assert(offsetof(RNG_TypeDef, DR) == 0x08, "F4 RNG DR");
+static_assert(RCC_AHB2ENR_RNGEN == (1u << 6), "F4 RNGEN bit 6");
 #endif
 
 int main() {
@@ -165,7 +174,8 @@ int main() {
         reinterpret_cast<uintptr_t>(GPIOC) != 0x48000800UL ||
         reinterpret_cast<uintptr_t>(GPIOD) != 0x48000C00UL ||
         reinterpret_cast<uintptr_t>(GPIOE) != 0x48001000UL ||
-        reinterpret_cast<uintptr_t>(USART1) != 0x40013800UL) {
+        reinterpret_cast<uintptr_t>(USART1) != 0x40013800UL ||
+        reinterpret_cast<uintptr_t>(RNG) != 0x50060800UL) {
         (void)std::puts("FAIL: G4 base address");
         return 1;
     }
@@ -176,7 +186,8 @@ int main() {
         reinterpret_cast<uintptr_t>(SYSCFG) != 0x40013800UL ||
         reinterpret_cast<uintptr_t>(GPIOA) != 0x40020000UL ||
         reinterpret_cast<uintptr_t>(GPIOE) != 0x40021000UL ||
-        reinterpret_cast<uintptr_t>(USART1) != 0x40011000UL) {
+        reinterpret_cast<uintptr_t>(USART1) != 0x40011000UL ||
+        reinterpret_cast<uintptr_t>(RNG) != 0x50060800UL) {
         (void)std::puts("FAIL: F4 base address");
         return 1;
     }

@@ -37,10 +37,14 @@ extern "C" int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags
     }
     RCC->AHB2ENR |= RCC_AHB2ENR_RNGEN;
     RNG->CR |= RNG_CR_RNGEN;
+    // Залипшие флаги health-тестов (SEIS/CEIS) сбрасываются записью 0 в SR;
+    // без этого первое же ожидание DRDY ложно падает с insufficient entropy.
+    RNG->SR = 0u;
     for (size_t i = 0u; i < output_size;) {
         uint32_t guard = 0u;
         while ((RNG->SR & RNG_SR_DRDY) == 0u) {
             if (++guard > 100000u || (RNG->SR & (RNG_SR_SEIS | RNG_SR_CEIS)) != 0u) {
+                RNG->SR = 0u;
                 RNG->CR &= ~RNG_CR_RNGEN;
                 return PSA_ERROR_INSUFFICIENT_ENTROPY;
             }
