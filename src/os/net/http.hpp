@@ -183,6 +183,16 @@ private:
         while (*p != '\0') { if (*s++ != *p++) return false; }
         return true;
     }
+    static bool starts_with_ci(const char* s, const char* p) noexcept {
+        while (*p != '\0') {
+            char a = *s++;
+            char b = *p++;
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+            if (a != b) return false;
+        }
+        return true;
+    }
     static uint64_t parse_u64(const char* s) noexcept {
         uint64_t v = 0u;
         while (*s >= '0' && *s <= '9') { v = v * 10u + static_cast<uint64_t>(*s++ - '0'); }
@@ -206,16 +216,17 @@ private:
             st = read_line(line, sizeof(line), timeout_ms);
             if (st != Status::Ok) return st;
             if (line[0] == '\0') return Status::Ok;
-            if (starts_with(line, "Content-Length:")) {
+            if (starts_with_ci(line, "Content-Length:")) {
                 const char* q = line + 15;
-                while (*q == ' ') ++q;
+                while (*q == ' ' || *q == '\t') ++q;
                 resp.content_length = parse_u64(q);
-            } else if (starts_with(line, "Transfer-Encoding:") &&
-                       (starts_with(line + 18, " chunked") || starts_with(line + 18, "chunked"))) {
-                resp.chunked = true;
-            } else if (starts_with(line, "Content-Type:")) {
+            } else if (starts_with_ci(line, "Transfer-Encoding:")) {
+                const char* q = line + 18;
+                while (*q == ' ' || *q == '\t') ++q;
+                if (starts_with_ci(q, "chunked")) resp.chunked = true;
+            } else if (starts_with_ci(line, "Content-Type:")) {
                 const char* q = line + 13;
-                while (*q == ' ') ++q;
+                while (*q == ' ' || *q == '\t') ++q;
                 Size i = 0u;
                 while (*q != '\0' && i + 1u < sizeof(resp.content_type)) {
                     resp.content_type[i++] = *q++;
