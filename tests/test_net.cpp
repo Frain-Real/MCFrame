@@ -1611,6 +1611,43 @@ void test_http() {
     check("content type", std::strcmp(r.content_type, "text/plain") == 0);
     check("body", n == 5u && std::strcmp(body, "hello") == 0);
 
+    // 1xx — промежуточный ответ: его заголовки не должны влиять на финальный.
+    {
+        MockFactory f100;
+        const char interim_resp[] =
+            "HTTP/1.1 100 Continue\r\nContent-Length: 99\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        f100.tcp.push(interim_resp, sizeof(interim_resp) - 1u);
+        char ibody[16]{};
+        Size in = 0u;
+        std::pair<char*, Size*> ist{ibody, &in};
+        http::Response ir{};
+        check("1xx interim response skipped",
+              c.get(f100, "http://example.com/", ir, sink, &ist, 100u) == Status::Ok);
+        check("1xx final status", ir.status == 200);
+        check("1xx final body", in == 5u && std::strcmp(ibody, "hello") == 0);
+    }
+    {
+        MockFactory f204;
+        const char no_content[] =
+            "HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n";
+        f204.tcp.push(no_content, sizeof(no_content) - 1u);
+        http::Response nr{};
+        check("204 bodyless response",
+              c.get(f204, "http://example.com/", nr, nullptr, nullptr, 100u) == Status::Ok);
+        check("204 status", nr.status == 204);
+    }
+    {
+        MockFactory f304;
+        const char not_modified[] =
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n";
+        f304.tcp.push(not_modified, sizeof(not_modified) - 1u);
+        http::Response tr{};
+        check("304 bodyless response",
+              c.get(f304, "http://example.com/", tr, nullptr, nullptr, 100u) == Status::Ok);
+        check("304 status", tr.status == 304);
+    }
+
     check("HTTPS rejected", c.get(f, "https://example.com/", r) == Status::NotSupported);
 
     // CR/LF и управляющие символы в host/path не должны попадать в запрос.

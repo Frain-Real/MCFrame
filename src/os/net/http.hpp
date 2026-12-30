@@ -115,7 +115,8 @@ public:
         st = read_headers(resp);
         if (st != Status::Ok) { s->close(); sock_ = nullptr; return st; }
 
-        if (resp.chunked) st = read_chunked(sink, sink_ctx);
+        if (resp.status == 204 || resp.status == 304) st = Status::Ok;
+        else if (resp.chunked) st = read_chunked(sink, sink_ctx);
         else if (resp.has_content_length) st = read_exact_body(resp.content_length, sink, sink_ctx);
         else st = read_until_close(sink, sink_ctx);
 
@@ -247,52 +248,63 @@ private:
     Status read_headers(Response& resp) noexcept {
         static constexpr Size kMaxHeaders = 32u;
         static constexpr Size kMaxHeaderBytes = 4096u;
+        static constexpr uint8_t kMaxInterim = 8u;
         char line[192]{};
-        Status st = read_line(line, sizeof(line));
-        if (st != Status::Ok) return st;
-        if (!starts_with(line, "HTTP/")) return Status::Corruption;
-        const char* p = line;
-        while (*p != '\0' && *p != ' ') ++p;
-        while (*p == ' ') ++p;
-        resp.status = 0;
-        uint8_t digits = 0u;
-        while (*p >= '0' && *p <= '9' && digits < 3u) {
-            resp.status = resp.status * 10 + (*p++ - '0');
-            ++digits;
-        }
-        if (*p >= '0' && *p <= '9') return Status::Corruption;
-        if (resp.status < 100 || resp.status > 599) return Status::Corruption;
-
-        Size header_count = 0u;
-        Size header_bytes = 0u;
-        for (;;) {
-            st = read_line(line, sizeof(line));
+        for (uint8_t interim = 0u; ; ) {
+            Status st = read_line(line, sizeof(line));
             if (st != Status::Ok) return st;
-            if (line[0] == '\0') return Status::Ok;
-            if (++header_count > kMaxHeaders) return Status::NoMemory;
-            Size line_len = 0u;
-            while (line[line_len] != '\0') ++line_len;
-            header_bytes += line_len;
-            if (header_bytes > kMaxHeaderBytes) return Status::NoMemory;
-            if (starts_with_ci(line, "Content-Length:")) {
-                if (resp.has_content_length) return Status::Corruption;
-                const char* q = line + 15;
-                while (*q == ' ' || *q == '\t') ++q;
-                if (!parse_u64(q, resp.content_length)) return Status::Corruption;
-                resp.has_content_length = true;
-            } else if (starts_with_ci(line, "Transfer-Encoding:")) {
-                const char* q = line + 18;
-                while (*q == ' ' || *q == '\t') ++q;
-                if (starts_with_ci(q, "chunked")) resp.chunked = true;
-            } else if (starts_with_ci(line, "Content-Type:")) {
-                const char* q = line + 13;
-                while (*q == ' ' || *q == '\t') ++q;
-                Size i = 0u;
-                while (*q != '\0' && i + 1u < sizeof(resp.content_type)) {
-                    resp.content_type[i++] = *q++;
-                }
-                resp.content_type[i] = '\0';
+            if (!starts_with(line, "HTTP/")) return Status::Corruption;
+            resp = Response{};
+            const char* p = line;
+            while (*p != '\0' && *p != ' ') ++p;
+            while (*p == ' ') ++p;
+            resp.status = 0;
+            uint8_t digits = 0u;
+            while (*p >= '0' && *p <= '9' && digits < 3u) {
+                resp.status = resp.status * 10 + (*p++ - '0');
+                ++digits;
             }
+            if (*p >= '0' && *p <= '9') return Status::Corruption;
+            if (resp.status < 100 || resp.status > 599) return Status::Corruption;
+
+            Size header_count = 0u;
+            Size header_bytes = 0u;
+            for (;;) {
+                st = read_line(line, sizeof(line));
+                if (st != Status::Ok) return st;
+                if (line[0] == '\0') break;
+                if (++header_count > kMaxHeaders) return Status::NoMemory;
+                Size line_len = 0u;
+                while (line[line_len] != '\0') ++line_len;
+                header_bytes += line_len;
+                if (header_bytes > kMaxHeaderBytes) return Status::NoMemory;
+                if (starts_with_ci(line, "Content-Length:")) {
+                    if (resp.has_content_length) return Status::Corruption;
+                    const char* q = line + 15;
+                    while (*q == ' ' || *q == '\t') ++q;
+                    if (!parse_u64(q, resp.content_length)) return Status::Corruption;
+                    resp.has_content_length = true;
+                } else if (starts_with_ci(line, "Transfer-Encoding:")) {
+                    const char* q = line + 18;
+                    while (*q == ' ' || *q == '\t') ++q;
+                    if (starts_with_ci(q, "chunked")) resp.chunked = true;
+                } else if (starts_with_ci(line, "Content-Type:")) {
+                    const char* q = line + 13;
+                    while (*q == ' ' || *q == '\t') ++q;
+                    Size i = 0u;
+                    while (*q != '\0' && i + 1u < sizeof(resp.content_type)) {
+                        resp.content_type[i++] = *q++;
+                    }
+                    resp.content_type[i] = '\0';
+                }
+            }
+            if (resp.status >= 100 && resp.status < 200) {
+                // 1xx — промежуточный ответ; заголовки к нему не относятся к финальному.
+                if (interim >= kMaxInterim) return Status::Corruption;
+                ++interim;
+                continue;
+            }
+            return Status::Ok;
         }
     }
 
