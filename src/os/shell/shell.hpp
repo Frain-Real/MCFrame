@@ -32,6 +32,8 @@ public:
 private:
     char         line_[kLineMax] = {};
     Size         len_ = 0u;
+    bool         overflow_ = false;
+    bool         swallow_lf_ = false;
     Writer       write_ = nullptr;
     void*        write_ctx_ = nullptr;
 
@@ -53,7 +55,12 @@ public:
     /// (обычно — статический массив).
     bool add(const Command* commands, Size count) noexcept;
 
-    /// Подать один принятый символ. '\n' исполняет строку, '\b' стирает.
+    /// Подать один принятый символ.
+    ///
+    /// Строку завершает '\r' или '\n' (пара CRLF воспринимается как один
+    /// перевод строки). '\b' и DEL стирают последний символ. Если строка
+    /// длиннее kLineMax - 1, консоль сообщает о переполнении и отбрасывает
+    /// её целиком, а не исполняет усечённую команду.
     void feed(char c) noexcept;
 
     /// Исполнить готовую строку (без завершающего перевода).
