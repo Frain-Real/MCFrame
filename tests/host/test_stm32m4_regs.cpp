@@ -2,6 +2,7 @@
 // (без fake-заглушек). Один файл проверяет F4 и G4 по MCFRAME_SOC_STM32G4.
 #include "stm32m4_min.h"
 #include "stm32_periph_m4.hpp"
+#include "dma_map_m4.hpp"
 
 // Хелперы доступа к USART должны компилироваться для обеих карт.
 [[maybe_unused]] int usart_helpers_compile_check(USART_TypeDef* u) noexcept {
@@ -82,6 +83,35 @@ static_assert(ADC_CR_ADVREGEN == (1u << 28), "G4 ADVREGEN bit 28");
 static_assert(ADC_CR_ADSTART == (1u << 2), "G4 ADSTART bit 2");
 static_assert(ADC_CFGR_RES == (3u << 3), "G4 CFGR RES bits 3:2");
 static_assert(ADC_SQR1_SQ1 == (0x1Fu << 6), "G4 SQR1 SQ1 at bit 6");
+// G4 DMAMUX1 request numbers (RM0440).
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Spi1Rx).request == 10u,
+              "G4 SPI1_RX request 10");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Spi1Tx).request == 11u,
+              "G4 SPI1_TX request 11");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Spi2Rx).request == 12u,
+              "G4 SPI2_RX request 12");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Spi2Tx).request == 13u,
+              "G4 SPI2_TX request 13");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Usart1Rx).request == 24u,
+              "G4 USART1_RX request 24");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Usart1Tx).request == 25u,
+              "G4 USART1_TX request 25");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Usart2Rx).request == 26u,
+              "G4 USART2_RX request 26");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Usart2Tx).request == 27u,
+              "G4 USART2_TX request 27");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::I2c1Rx).request == 16u,
+              "G4 I2C1_RX request 16");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::I2c1Tx).request == 17u,
+              "G4 I2C1_TX request 17");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::I2c2Rx).request == 18u,
+              "G4 I2C2_RX request 18");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::I2c2Tx).request == 19u,
+              "G4 I2C2_TX request 19");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Adc1).request == 5u,
+              "G4 ADC1 request 5");
+static_assert(embed::stm32::dma::route(embed::stm32::dma::Request::Spi1Rx).controller == 1u,
+              "G4 uses DMA1");
 #else
 static_assert(offsetof(SCB_Type, VTOR) == 0x08, "SCB VTOR");
 static_assert(offsetof(RTC_TypeDef, TR) == 0x00, "RTC TR");

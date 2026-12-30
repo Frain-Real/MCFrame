@@ -49,20 +49,23 @@ struct Route {
 
 constexpr Route route(Request request) noexcept {
 #if defined(MCFRAME_SOC_STM32G4)
+    // RM0440, таблица запросов DMAMUX1 (STM32G4 HAL DMA_REQUEST_*):
+    // SPI1 10/11, SPI2 12/13, USART1 24/25, USART2 26/27,
+    // I2C1 16/17, I2C2 18/19, ADC1 5.
     switch (request) {
-        case Request::Spi1Rx:  return Route{1u, 0u, 0u, 11u};
-        case Request::Spi1Tx:  return Route{1u, 1u, 0u, 12u};
-        case Request::Spi2Rx:  return Route{1u, 2u, 0u, 13u};
-        case Request::Spi2Tx:  return Route{1u, 3u, 0u, 14u};
-        case Request::Usart1Rx:return Route{1u, 4u, 0u, 31u};
-        case Request::Usart1Tx:return Route{1u, 5u, 0u, 32u};
-        case Request::Usart2Rx:return Route{1u, 6u, 0u, 33u};
-        case Request::Usart2Tx:return Route{1u, 7u, 0u, 34u};
-        case Request::I2c1Rx:  return Route{1u, 0u, 0u, 17u};
-        case Request::I2c1Tx:  return Route{1u, 1u, 0u, 18u};
-        case Request::I2c2Rx:  return Route{1u, 2u, 0u, 19u};
-        case Request::I2c2Tx:  return Route{1u, 3u, 0u, 20u};
-        case Request::Adc1:    return Route{1u, 4u, 0u, 1u};
+        case Request::Spi1Rx:  return Route{1u, 0u, 0u, 10u};
+        case Request::Spi1Tx:  return Route{1u, 1u, 0u, 11u};
+        case Request::Spi2Rx:  return Route{1u, 2u, 0u, 12u};
+        case Request::Spi2Tx:  return Route{1u, 3u, 0u, 13u};
+        case Request::Usart1Rx:return Route{1u, 4u, 0u, 24u};
+        case Request::Usart1Tx:return Route{1u, 5u, 0u, 25u};
+        case Request::Usart2Rx:return Route{1u, 6u, 0u, 26u};
+        case Request::Usart2Tx:return Route{1u, 7u, 0u, 27u};
+        case Request::I2c1Rx:  return Route{1u, 0u, 0u, 16u};
+        case Request::I2c1Tx:  return Route{1u, 1u, 0u, 17u};
+        case Request::I2c2Rx:  return Route{1u, 2u, 0u, 18u};
+        case Request::I2c2Tx:  return Route{1u, 3u, 0u, 19u};
+        case Request::Adc1:    return Route{1u, 4u, 0u, 5u};
     }
 #else
     switch (request) {
