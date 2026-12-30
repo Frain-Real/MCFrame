@@ -618,6 +618,8 @@ void test_log_shell() {
 
     sh.execute("free");
     check("free: heap", contains(out.buf, "heap:"));
+    check("free: largest", contains(out.buf, "largest="));
+    check("free: fragmentation", contains(out.buf, "frag="));
     check("free: stack", contains(out.buf, "stack:"));
 
     sh.execute("stats");

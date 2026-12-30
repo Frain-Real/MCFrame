@@ -30,6 +30,47 @@ char state_char(task_state st) noexcept {
     }
 }
 
+Size text_length(const char* s) noexcept {
+    Size n = 0u;
+    while (s[n] != '\0') ++n;
+    return n;
+}
+
+void write_spaces(embed::shell::Console& c, Size count) noexcept {
+    while (count-- > 0u) c.write(" ");
+}
+
+void write_left(embed::shell::Console& c, const char* text, Size width) noexcept {
+    const Size len = text_length(text);
+    c.write(text);
+    if (len < width) write_spaces(c, width - len);
+}
+
+void write_right(embed::shell::Console& c, uint64_t value, Size width) noexcept {
+    char digits[20];
+    Size count = 0u;
+    do {
+        digits[count++] = static_cast<char>('0' + (value % 10u));
+        value /= 10u;
+    } while (value != 0u);
+    if (count < width) write_spaces(c, width - count);
+    while (count > 0u) {
+        const char one[2] = {digits[--count], '\0'};
+        c.write(one);
+    }
+}
+
+Size write_u32_text(uint32_t value, char* out) noexcept {
+    char digits[10];
+    Size count = 0u;
+    do {
+        digits[count++] = static_cast<char>('0' + (value % 10u));
+        value /= 10u;
+    } while (value != 0u);
+    for (Size i = 0u; i < count; ++i) out[i] = digits[count - 1u - i];
+    return count;
+}
+
 void cmd_help(embed::shell::Console& c, const char* /*args*/) noexcept {
     c.write("commands:\n");
     c.help();
@@ -86,22 +127,25 @@ void cmd_ps(embed::shell::Console& c, const char* /*args*/) noexcept {
             ? static_cast<uint32_t>((r.runtime * 100u) / total_ticks)
             : 0u;
 
-        c.write(r.name);
+        write_left(c, r.name, 10u);
         c.write(" ");
         char st[2] = { state_char(r.st), '\0' };
-        c.write(st);
+        write_left(c, st, 2u);
         c.write(" ");
-        c.write_u32(r.prio);
-        c.write("/");
-        c.write_u32(r.base);
+        char prio[24];
+        Size pn = write_u32_text(r.prio, prio);
+        prio[pn++] = '/';
+        pn += write_u32_text(r.base, prio + pn);
+        prio[pn] = '\0';
+        write_left(c, prio, 9u);
         c.write(" ");
-        c.write_u64(r.runtime);
+        write_right(c, r.runtime, 11u);
         c.write(" ");
-        c.write_u32(cpu);
+        write_right(c, cpu, 4u);
         c.write(" ");
-        c.write_u32(r.switches);
-        c.write(" ");
-        c.write_u32(r.stack_free);
+        write_right(c, r.switches, 2u);
+        c.write("  ");
+        write_right(c, r.stack_free, 10u);
         c.write("\n");
     }
 }
@@ -111,7 +155,18 @@ void cmd_free(embed::shell::Console& c, const char* /*args*/) noexcept {
     c.write("heap:  total=");
     c.write_u32(static_cast<uint32_t>(g_memory_manager.heap_total()));
     c.write(" free=");
-    c.write_u32(static_cast<uint32_t>(g_memory_manager.heap_free_bytes()));
+    const uint32_t free_bytes =
+        static_cast<uint32_t>(g_memory_manager.heap_free_bytes());
+    const uint32_t largest =
+        static_cast<uint32_t>(g_memory_manager.heap_largest_free());
+    c.write_u32(free_bytes);
+    c.write(" largest=");
+    c.write_u32(largest);
+    c.write(" frag=");
+    c.write_u32(free_bytes > largest
+        ? static_cast<uint32_t>(((free_bytes - largest) * 100u) / free_bytes)
+        : 0u);
+    c.write("%");
     c.write(" used=");
     c.write_u32(static_cast<uint32_t>(g_memory_manager.heap_used()));
     c.write("\nstack: total=");
