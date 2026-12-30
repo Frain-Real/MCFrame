@@ -18,6 +18,7 @@
 #include "os/core/task/sheduler.hpp"
 
 #include "platform_power_mock.hpp"   // модель энергосбережения mock-платформы
+#include "platform_critical_mock.hpp"
 
 #include <cstdio>
 
@@ -360,6 +361,10 @@ void test_deep_sleep_time_accounting() {
           m.last_request_ms, 3000ull);
     check_eq<unsigned long long>("вход в DeepSleep засчитан",
           stats().deep_sleep_entries - deep_before, 1ull);
+    check("вход в STOP выполнен под критической секцией",
+          m.deep_critical_depth > 0u);
+    check_eq<unsigned long long>("критическая секция отпущена после STOP",
+          mock::critical_depth(), 0u);
     check_eq<unsigned long long>("задача разбужена сном (не потеряна)",
           s.sleep_count(), 0ull);
     check("задача стала готовой", g_busy.is_ready());

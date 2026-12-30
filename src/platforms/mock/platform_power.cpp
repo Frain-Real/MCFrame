@@ -8,6 +8,7 @@
 // и вернуть ИЗМЕРЕННОЕ время сна, а не запрошенное.
 // ---------------------------------------------------------------------------
 #include "platform_power_mock.hpp"
+#include "platform_critical_mock.hpp"
 
 namespace embed::mock_platform {
 
@@ -60,6 +61,7 @@ uint32_t mock_power_deep_granularity_ms() OS_PLATFORM_FN {
 uint32_t mock_power_deep_sleep(uint32_t max_ms) OS_PLATFORM_FN {
     PowerModel& m = power_model();
     ++m.deep_calls;
+    m.deep_critical_depth = mock_platform::critical_depth();
     m.last_request_ms = max_ms;
     m.last_slept_ms   = 0u;
 

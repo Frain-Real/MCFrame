@@ -343,29 +343,36 @@ void Supervisor::on_idle() noexcept {
         return;
     }
 
-    const Plan plan = plan_idle();
+    Plan plan{};
+    uint32_t slept = 0u;
+    {
+        // План и программирование будильника — одна критическая секция:
+        // иначе ISR может вооружить более короткий таймер между ними.
+        // WFI снимает маску только после возврата; прерывание всё равно
+        // выводит ядро из STOP, даже если PRIMASK маскирует его обработку.
+        Lock lock;
+        plan = plan_idle();
+        if (plan.mode == Mode::DeepSleep) {
+            slept = (p.power->deep_sleep != nullptr)
+                  ? p.power->deep_sleep(plan.sleep_ms) : 0u;
+            if (slept == 0u) {
+                ++deep_failed_;
+                last_mode_ = Mode::Run;
+            }
+        }
+    }
 
     if (plan.mode == Mode::DeepSleep) {
-        // ВАЖНО: никаких блокировок вокруг вызова платформы. Lock маскирует
-        // прерывания, а из STOP ядро выводит именно прерывание.
-        const uint32_t slept = (p.power->deep_sleep != nullptr)
-                             ? p.power->deep_sleep(plan.sleep_ms) : 0u;
         if (slept > 0u) {
             account_deep_sleep(slept);
             return;
         }
-        {
-            Lock lock;
-            ++deep_failed_;
-            last_mode_ = Mode::Run;
-        }
-        // Лог — уже БЕЗ Lock: platform_log_line может ждать ITM/UART, а
-        // держать из-за этого маску прерываний нельзя.
+        // Лог — без Lock: platform_log_line может ждать ITM/UART.
         log::write_u32(log::Level::Warn, "PWR", "deep_sleep_failed",
                        plan.sleep_ms);
+    } else if (plan.mode == Mode::Run) {
+        return;
     }
-
-    if (plan.mode == Mode::Run) return;
 
     {
         Lock lock;

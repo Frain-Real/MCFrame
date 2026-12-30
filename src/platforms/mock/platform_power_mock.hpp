@@ -30,6 +30,7 @@ struct PowerModel {
 
     uint32_t idle_calls      = 0u;   // вызовов Ops::idle (Sleep/WFI)
     uint32_t deep_calls      = 0u;   // попыток входа в DeepSleep
+    uint32_t deep_critical_depth = 0u; // глубина критической секции при входе
     uint32_t last_request_ms = 0u;   // горизонт последней попытки
     uint32_t last_slept_ms   = 0u;   // результат последней попытки
     uint32_t profile_calls   = 0u;   // вызовов set_profile
@@ -37,7 +38,8 @@ struct PowerModel {
 
     // Сбросить наблюдение, сохранив настройку «железа».
     void resetCounters() noexcept {
-        idle_calls = deep_calls = last_request_ms = last_slept_ms = 0u;
+        idle_calls = deep_calls = deep_critical_depth = 0u;
+        last_request_ms = last_slept_ms = 0u;
         profile_calls = last_profile = 0u;
     }
 };
