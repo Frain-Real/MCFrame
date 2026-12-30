@@ -49,7 +49,8 @@ struct DeviceMapping {
     uint8_t    channel_count;
 };
 
-// Соответствие по RM0008, таблица 78 (DMA1).
+// Соответствие по RM0008, таблица 78 (DMA1). channels[] — глобальные id
+// каналов (0..6); аппаратный номер канала = id + 1 (см. global_id_to_hw).
 inline constexpr DeviceMapping mappings[] = {
     { DmaRequest::Adc1,     {0},    1 },
     { DmaRequest::Spi1Rx,   {1},    1 },
@@ -60,8 +61,8 @@ inline constexpr DeviceMapping mappings[] = {
     { DmaRequest::Usart1Rx, {4},    1 },
     { DmaRequest::Usart2Rx, {5},    1 },
     { DmaRequest::Usart2Tx, {6},    1 },
-    { DmaRequest::Usart3Tx, {2},    1 },
-    { DmaRequest::Usart3Rx, {1},    1 },
+    { DmaRequest::Usart3Tx, {1},    1 },
+    { DmaRequest::Usart3Rx, {2},    1 },
     { DmaRequest::I2c1Tx,   {5},    1 },
     { DmaRequest::I2c1Rx,   {6},    1 },
 };
