@@ -1,6 +1,7 @@
 // NVS: две копии банка, CRC, wear leveling, атомарность.
 #include "os/nvs/nvs.hpp"
 #include "os/nvs/nvs_cipher.hpp"
+#include "os/net/ca_store.hpp"
 #include "os/crypto/crc.hpp"
 #include "os/crypto/aes.hpp"
 #include "os/crypto/hmac.hpp"
@@ -993,6 +994,84 @@ int main() {
         check("good init: begin/end balanced", track.begins() == 2u && track.ends() == 1u);
         good.deinit();
         check("good deinit: end called", track.ends() == 2u);
+    }
+
+    // CA-бандл поверх штатной NVS: значение ограничено kMaxValueLen (512),
+    // поэтому большой bundle сохраняется кусками с CRC-заголовком.
+    {
+        static uint8_t ca_mem[2u * kBank]{};
+        ota::MemoryStorage ca_storage;
+        ca_storage.attach(ca_mem, sizeof(ca_mem), false);
+        nvs::Store ca_nvs;
+        check("CA NVS init", ca_nvs.init({&ca_storage, kBank}) == Status::Ok);
+        nvs::HalNvs hal;
+        hal.bind(&ca_nvs);
+
+        // Короткий DER по-прежнему пишется одним значением (старый формат).
+        const uint8_t one[] = {0x30, 0x03, 1, 2, 3};
+        net::CaStore small;
+        check("CA small add", small.add(1u, one, sizeof(one)) == Status::Ok);
+        check("CA small save", small.save(hal) == Status::Ok);
+        uint8_t raw[16]{};
+        Size raw_len = 0u;
+        check("CA small stays single value",
+              ca_nvs.get("tls_ca", raw, sizeof(raw), raw_len) == Status::Ok &&
+              raw_len == sizeof(one) && std::memcmp(raw, one, sizeof(one)) == 0);
+        net::CaStore small_loaded;
+        check("CA small load",
+              small_loaded.load(hal) == Status::Ok &&
+              small_loaded.bundle_len() == sizeof(one));
+
+        // Два сертификата по 1100 байт: bundle 2200 > kMaxValueLen.
+        uint8_t cert1[1100]{};
+        uint8_t cert2[1100]{};
+        cert1[0] = 0x30; cert1[1] = 0x82; cert1[2] = 0x04; cert1[3] = 0x48;
+        cert2[0] = 0x30; cert2[1] = 0x82; cert2[2] = 0x04; cert2[3] = 0x48;
+        for (Size i = 4u; i < sizeof(cert1); ++i) {
+            cert1[i] = static_cast<uint8_t>(i);
+            cert2[i] = static_cast<uint8_t>(i * 3u);
+        }
+        net::CaStore large;
+        check("CA large add 1", large.add(1u, cert1, sizeof(cert1)) == Status::Ok);
+        check("CA large add 2", large.add(2u, cert2, sizeof(cert2)) == Status::Ok);
+        check("CA large save over NVS value limit", large.save(hal) == Status::Ok);
+        uint8_t hdr[16]{};
+        Size hdr_len = 0u;
+        check("CA large primary is chunk header",
+              ca_nvs.get("tls_ca", hdr, sizeof(hdr), hdr_len) == Status::Ok &&
+              hdr_len == sizeof(hdr) && hdr[0] == 'C' && hdr[1] == 'A' &&
+              hdr[2] == 'B' && hdr[3] == '1');
+        net::CaStore large_loaded;
+        check("CA large load full bundle",
+              large_loaded.load(hal) == Status::Ok &&
+              large_loaded.count() == 2u &&
+              large_loaded.bundle_len() == sizeof(cert1) + sizeof(cert2) &&
+              std::memcmp(large_loaded.bundle(), cert1, sizeof(cert1)) == 0 &&
+              std::memcmp(large_loaded.bundle() + sizeof(cert1), cert2,
+                          sizeof(cert2)) == 0);
+        ca_nvs.deinit();
+
+        // После перезагрузки куски и заголовок читаются с носителя.
+        nvs::Store ca_nvs2;
+        check("CA NVS reopen", ca_nvs2.init({&ca_storage, kBank}) == Status::Ok);
+        hal.bind(&ca_nvs2);
+        net::CaStore reopened;
+        check("CA persists across reopen",
+              reopened.load(hal) == Status::Ok && reopened.count() == 2u &&
+              reopened.bundle_len() == sizeof(cert1) + sizeof(cert2));
+        uint8_t chunk[512]{};
+        Size chunk_len = 0u;
+        check("CA chunk present",
+              ca_nvs2.get("tls_ca_1", chunk, sizeof(chunk), chunk_len) == Status::Ok &&
+              chunk_len == 512u);
+        chunk[100] ^= 0xFFu;
+        check("CA chunk corrupt write",
+              ca_nvs2.set("tls_ca_1", chunk, chunk_len) == Status::Ok);
+        net::CaStore bad;
+        check("CA load rejects corrupted chunk",
+              bad.load(hal) == Status::Corruption && bad.count() == 0u &&
+              bad.bundle_len() == 0u);
+        ca_nvs2.deinit();
     }
 
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
