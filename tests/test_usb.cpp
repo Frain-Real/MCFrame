@@ -789,6 +789,25 @@ void test_g4_epn_r_toggle() {
     check("G4 SET_ADDRESS: DADDR = 0x89", usb::fake::g4_reg(0x4Cu) == 0x89u);
 }
 
+void test_f4_rx_fifo0() {
+    std::puts("F4 OTG RX FIFO0:");
+    struct Ctx { uint8_t ep; uint8_t data[64]; Size len; } ctx{};
+    auto cb = [](void* raw, uint8_t ep, const uint8_t* data, Size len) noexcept {
+        auto* st = static_cast<Ctx*>(raw);
+        st->ep = ep; st->len = len;
+        if (len != 0u && len <= sizeof(st->data)) std::memcpy(st->data, data, len);
+    };
+    usb::fake::otg_reset_fake();
+    embed::stm32f4g4::usb::OtgFsHal hal;
+    check("F4 FIFO0 init", hal.init(nullptr, cb, &ctx) == Status::Ok);
+    const uint8_t pkt[] = {'a', 'b', 'c', 'd', 'e'};
+    usb::fake::otg_push_rx(1u, 2u, pkt, sizeof(pkt));
+    hal.poll();
+    check("F4 EP1 OUT received via FIFO0",
+          ctx.ep == 1u && ctx.len == sizeof(pkt) &&
+          std::memcmp(ctx.data, pkt, sizeof(pkt)) == 0);
+}
+
 void test_f4_set_address() {
     std::puts("F4 OTG SET_ADDRESS:");
     usb::fake::otg_reset_fake();
@@ -861,6 +880,7 @@ int main() {
     test_rndis();
     test_usb_hal_fake_smoke();
     test_f4_rx_grxstsp();
+    test_f4_rx_fifo0();
     test_f4_set_address();
     test_g4_epn_r_toggle();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,

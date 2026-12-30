@@ -92,11 +92,13 @@ void write_fifo(uint32_t ep, const uint8_t* data, Size len) noexcept {
     }
 }
 
-Size read_fifo(uint32_t ep, uint8_t* data, Size len) noexcept {
+// Приёмный FIFO у OTG FS общий для всех OUT endpoint и читается только
+// через FIFO0; TX FIFO у каждого IN endpoint свой (FIFO(ep)).
+Size read_fifo(uint8_t* data, Size len) noexcept {
     const Size words = (len + 3u) / 4u;
     Size done = 0u;
     for (Size i = 0u; i < words; ++i) {
-        const uint32_t v = OTG_FIFO(ep);
+        const uint32_t v = OTG_FIFO(0u);
         for (Size b = 0u; b < 4u && done < len; ++b) {
             data[done++] = static_cast<uint8_t>(v >> (8u * b));
         }
@@ -207,7 +209,7 @@ void OtgFsHal::handle_rx() noexcept {
     if (ep == 0u && pktsts == 6u && len >= 8u) {   // SETUP
         embed::usb::Setup s{};
         uint8_t b[8]{};
-        (void)read_fifo(0u, b, sizeof(b));
+        (void)read_fifo(b, sizeof(b));
         s.type = b[0];
         s.request = b[1];
         s.value = static_cast<uint16_t>(b[2] | (b[3] << 8));
@@ -242,7 +244,7 @@ void OtgFsHal::handle_rx() noexcept {
         if (expect_out_) {
             const Size room = sizeof(ctrl_out_) - ctrl_out_len_;
             const Size n = (len > room) ? room : len;
-            ctrl_out_len_ += read_fifo(0u, ctrl_out_ + ctrl_out_len_, n);
+            ctrl_out_len_ += read_fifo(ctrl_out_ + ctrl_out_len_, n);
             if (ctrl_out_len_ >= pending_setup_.length || len < kEp0Packet) {
                 expect_out_ = false;
                 ctrl_pos_ = 0u;
@@ -253,7 +255,7 @@ void OtgFsHal::handle_rx() noexcept {
         } else {
             // Status OUT после IN data stage (ZLP) — просто поглотить.
             uint8_t tmp[8]{};
-            (void)read_fifo(0u, tmp, len < sizeof(tmp) ? len : sizeof(tmp));
+            (void)read_fifo(tmp, len < sizeof(tmp) ? len : sizeof(tmp));
         }
         return;
     }
@@ -261,7 +263,7 @@ void OtgFsHal::handle_rx() noexcept {
     if (ep != 0u && pktsts == 2u) {
         uint8_t tmp[64]{};
         const Size n = (len > sizeof(tmp)) ? sizeof(tmp) : len;
-        const Size got = read_fifo(ep, tmp, n);
+        const Size got = read_fifo(tmp, n);
         if (out_cb_ != nullptr) out_cb_(ctx_, ep, tmp, got);
     }
 }
