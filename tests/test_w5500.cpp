@@ -32,6 +32,9 @@ public:
     Status transfer(const void* tx, void* rx, Size n, Timeout) noexcept override {
         if (tx == nullptr || n < 3u) return Status::InvalidArg;
         if (tick_time) config::OsTimer::TickIsr();
+        if (fail_countdown_ > 0u && --fail_countdown_ == 0u) {
+            return Status::HardwareError;
+        }
         const auto* t = static_cast<const uint8_t*>(tx);
         auto* r = static_cast<uint8_t*>(rx);
         const uint8_t ctrl = t[0];
@@ -81,7 +84,7 @@ public:
             if (addr == 0x0001u) {  // Sn_CR
                 if (v == 0x01u) sr_[s] = 0x13u;      // OPEN -> INIT
                 else if (v == 0x02u) sr_[s] = 0x14u; // LISTEN
-                else if (v == 0x04u) sr_[s] = 0x17u; // CONNECT -> ESTABLISHED
+                else if (v == 0x04u) sr_[s] = connect_state_; // CONNECT
                 else if (v == 0x10u) sr_[s] = 0x00u; // CLOSE
                 else if (v == 0x20u) {
                     ++sends_;
@@ -99,6 +102,9 @@ public:
     }
 
     void set_state(uint8_t s, uint8_t v) noexcept { if (s < 8u) sr_[s] = v; }
+    void set_connect_state(uint8_t v) noexcept { connect_state_ = v; }
+    void fail_next() noexcept { fail_countdown_ = 1u; }
+    void fail_after(uint32_t transfers) noexcept { fail_countdown_ = transfers; }
     void set_tx_free(uint16_t n) noexcept {
         for (uint8_t s = 0u; s < 8u; ++s) tx_free_[s] = n;
     }
@@ -128,6 +134,8 @@ private:
     bool delayed_active_[8]{};
     uint16_t tx_free_[8]{};
     uint16_t tx_free_after_send_[8]{};
+    uint32_t fail_countdown_ = 0u;
+    uint8_t connect_state_ = 0x17u;
     uint32_t sends_ = 0u;
     uint32_t tx_bytes_ = 0u;
 };
@@ -223,6 +231,85 @@ int main() {
     if (partial != nullptr) partial->close();
     spi.set_tx_free(2048u);
     spi.set_tx_free_after_send(2048u);
+
+    // Контракт сокета: ошибки транспорта закрывают сокет, а sent/received
+    // содержат только фактически переданные транспортом байты.
+    net::Socket* c = nullptr;
+    check("contract create", net.create(net::Protocol::Tcp, c) == Status::Ok && c != nullptr);
+    check("contract connect", c != nullptr && c->connect(ep2, 100u) == Status::Ok);
+    spi.fail_next();
+    got = 99u;
+    const Status rerr = (c != nullptr)
+        ? c->recv(b, sizeof(b), got, 20u) : Status::Unavailable;
+    check("recv transport error reported", rerr == Status::HardwareError);
+    check("recv transport error zeroes received", got == 0u);
+    check("recv transport error closes socket", c != nullptr && !c->open());
+    if (c != nullptr) c->close();
+
+    c = nullptr;
+    check("send error create", net.create(net::Protocol::Tcp, c) == Status::Ok && c != nullptr);
+    check("send error connect", c != nullptr && c->connect(ep2, 100u) == Status::Ok);
+    spi.set_tx_free(64u);
+    spi.set_tx_free_after_send(0u);
+    spi.fail_after(9u);           // 8 обменов на первый фрагмент, затем ошибка
+    Size part = 5u;
+    const Status serr = (c != nullptr)
+        ? c->send(chunk, sizeof(chunk), part) : Status::Unavailable;
+    check("send error reported", serr == Status::HardwareError);
+    check("send error keeps accepted bytes", part == 64u);
+    check("send error closes socket", c != nullptr && !c->open());
+    if (c != nullptr) c->close();
+    spi.set_tx_free(2048u);
+    spi.set_tx_free_after_send(2048u);
+
+    c = nullptr;
+    check("busy create", net.create(net::Protocol::Tcp, c) == Status::Ok && c != nullptr);
+    check("busy connect", c != nullptr && c->connect(ep2, 100u) == Status::Ok);
+    spi.set_tx_free(0u);
+    spi.set_tx_free_after_send(0u);
+    Size busy_sent = 7u;
+    const Status busy = (c != nullptr)
+        ? c->send(chunk, 8u, busy_sent) : Status::Unavailable;
+    check("send with full buffer is Busy", busy == Status::Busy && busy_sent == 0u);
+    check("Busy keeps socket open", c != nullptr && c->open());
+    if (c != nullptr) c->close();
+    spi.set_tx_free(2048u);
+    spi.set_tx_free_after_send(2048u);
+
+    c = nullptr;
+    check("timeout create", net.create(net::Protocol::Tcp, c) == Status::Ok && c != nullptr);
+    spi.set_connect_state(0x13u);
+    const Status cto = (c != nullptr)
+        ? c->connect(ep2, 5u) : Status::Unavailable;
+    check("connect timeout reported", cto == Status::Timeout);
+    check("connect timeout closes socket", c != nullptr && !c->open());
+    spi.set_connect_state(0x17u);
+    if (c != nullptr) c->close();
+
+    c = nullptr;
+    check("unsupported create", net.create(net::Protocol::Tcp, c) == Status::Ok && c != nullptr);
+    check("unsupported connect", c != nullptr && c->connect(ep2, 100u) == Status::Ok);
+    Size unsent = 42u;
+    const Status ust = (c != nullptr)
+        ? c->send_to(ep2, chunk, 4u, unsent) : Status::Unavailable;
+    check("TCP send_to is NotSupported", ust == Status::NotSupported && unsent == 0u);
+    Size unrecv = 42u;
+    net::Endpoint from{};
+    const Status urst = (c != nullptr)
+        ? c->recv_from(from, b, sizeof(b), unrecv, 1u) : Status::Unavailable;
+    check("TCP recv_from is NotSupported", urst == Status::NotSupported && unrecv == 0u);
+    if (c != nullptr) c->close();
+
+    c = nullptr;
+    check("peer close create", net.create(net::Protocol::Tcp, c) == Status::Ok && c != nullptr);
+    check("peer close connect", c != nullptr && c->connect(ep2, 100u) == Status::Ok);
+    spi.set_state(0u, 0x00u);
+    got = 77u;
+    const Status peer = (c != nullptr)
+        ? c->recv(b, sizeof(b), got, 50u) : Status::Unavailable;
+    check("peer close returns Unavailable", peer == Status::Unavailable && got == 0u);
+    check("peer close closes socket", c != nullptr && !c->open());
+    if (c != nullptr) c->close();
 
 
     // DNS parser: A-record с compression pointer.

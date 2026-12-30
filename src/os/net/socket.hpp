@@ -15,6 +15,7 @@
 #pragma once
 
 #include "../common.hpp"
+#include "../config/time_config.hpp"
 
 namespace embed::net {
 
@@ -31,8 +32,56 @@ struct Endpoint {
 
 enum class Protocol : uint8_t { Tcp = 0u, Udp = 1u };
 
+/// Единый дедлайн ожидающих операций сокета. Пока таймер ОС запущен,
+/// считаются миллисекунды; без таймера — запас опросов (по одному на
+/// миллисекунду таймаута), чтобы драйвер не мог зависнуть.
+class SocketDeadline {
+public:
+    explicit SocketDeadline(uint32_t timeout_ms) noexcept
+        : timeout_ms_(timeout_ms),
+          timed_(config::OsTimer::TimeAvailable()),
+          start_(timed_ ? config::OsTimer::NowMs() : 0u),
+          guard_(timeout_ms == 0u ? 1u : timeout_ms) {}
+
+    /// timeout_ms == 0 — один неблокирующий опрос.
+    bool expired() noexcept {
+        if (timeout_ms_ == 0u) return true;
+        if (timed_) {
+            return config::OsTimer::NowMs() - start_ >= timeout_ms_;
+        }
+        if (guard_ > 0u) --guard_;
+        return guard_ == 0u;
+    }
+
+private:
+    uint32_t timeout_ms_;
+    bool timed_;
+    uint64_t start_;
+    uint32_t guard_;
+};
+
 /// Один открытый сокет. Для TCP используются connect/send/recv; для UDP —
 /// send_to/recv_from. Неподдержанная операция возвращает NotSupported.
+///
+/// Единый контракт (эталон — W5500):
+/// - sent/received обнуляются на входе и на любом выходе содержат число
+///   байт, реально принятых/переданных транспортом до возврата.
+/// - Таймаут: connect/recv/recv_from ждут не дольше timeout_ms и возвращают
+///   Timeout только по истечении срока; timeout_ms == 0 — один неблокирующий
+///   опрос. Таймаут recv/recv_from не закрывает сокет и не теряет данные:
+///   вызов можно повторить. Пустой буфер при timeout_ms > 0 не повод для
+///   немедленного Timeout.
+/// - Частичная запись: send возвращает Ok и sent <= len. При sent > 0
+///   вызывающий дописывает остаток. Ok с sent == 0 допустим только для
+///   len == 0. Нет прогресса при len > 0 — Busy (буфер занят) или Timeout;
+///   сокет при этом остаётся открытым. При ошибке после частичной записи
+///   sent сохраняет уже переданные байты.
+/// - Ошибки и закрытие: фатальная ошибка транспорта или закрытие соединения
+///   переводят сокет в closed (open() == false, слот пула освобождается).
+///   recv при закрытии соединения возвращает Unavailable с received == 0.
+///   Неудачный connect (Timeout/ошибка) и внутренний таймаут подтверждения
+///   SEND закрывают сокет: состояние соединения после них неизвестно.
+///   Таймаут ожидания данных и Busy сокет не закрывают.
 class Socket {
 public:
     virtual ~Socket() = default;
