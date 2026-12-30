@@ -122,6 +122,18 @@ jobs:
           cmake -S . -B .build/smp-ok -DMCU_TARGET=mock \
             -DCMAKE_BUILD_TYPE=Debug -DMCFRAME_MAX_CORES=1
 
+      - name: Header rejects MCFRAME_MAX_CORES > 1 without CMake
+        run: |
+          printf '#include "os/config/os_config.hpp"\nint main() { return 0; }\n' > .build/smp_tu.cpp
+          set +e
+          g++ -std=c++17 -I src -DMCFRAME_MAX_CORES=2 -fsyntax-only .build/smp_tu.cpp \
+            > .build/smp_tu.log 2>&1
+          rc=$?
+          set -e
+          cat .build/smp_tu.log
+          test "$rc" -ne 0
+          grep -q "MCFRAME_MAX_CORES > 1 запрещён" .build/smp_tu.log
+
   target-plan:
     name: target-matrix
     runs-on: ubuntu-24.04
