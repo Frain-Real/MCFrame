@@ -589,7 +589,9 @@ embed::rust::run();        // если Rust-приложение слинков�
 ./build.sh <mock|stm32|stm32f4|stm32g4|esp32c3> <Debug|Release> [доп. аргументы CMake]
 ```
 
-Артефакты — в `.build/<target>/`; аргументы после типа/конфигурации передаются в CMake. `DEBUG`/`RELEASE`: `mbedtls` для F4/G4 включается автоматически при наличии сабмодуля и Python-зависимостей; `MCFRAME_MBEDTLS=OFF/ON` — принудительно. `ctest --test-dir .build/mock --output-on-failure` — host-тесты (34 набора; число растёт).
+Артефакты — в `.build/<target>/`; аргументы после типа/конфигурации передаются в CMake. `DEBUG`/`RELEASE`: `mbedtls` для F4/G4 включается автоматически при наличии сабмодуля и Python-зависимостей; `MCFRAME_MBEDTLS=OFF/ON` — принудительно. `ctest --test-dir .build/mock --output-on-failure` — host-тесты (35 наборов; число растёт).
+
+Фазы целей (`tools/target_plan.py`): `mock`/`stm32` — завершены (F1: flat/slot), `stm32f4`/`stm32g4` — Phase 3 (self-test phase2/phase3 + загрузчик), `esp32c3` — Phase 7 (host-stub, прошивка через ESP-IDF). Установка SDK: `cmake --install .build/mock --prefix /path/to/prefix`, затем во внешнем проекте `find_package(MCFrame CONFIG REQUIRED)` и `target_link_libraries(app PRIVATE MCFrame::MCFrame)`; пакет содержит заголовки платформы/плат (`platforms/`), littlefs (`os/fs/lfs.{c,h}`), платы (`boards/`) и `MCFrameConfig.cmake`.
 
 Основные CMake-опции:
 
@@ -607,6 +609,7 @@ embed::rust::run();        // если Rust-приложение слинков�
 | `MCFRAME_SANITIZE` | OFF | ASan/UBSan для mock-тестов |
 | `MCFRAME_FUZZ` | OFF | сборка libFuzzer-целей (Clang) |
 | `MCFRAME_COVERAGE` | OFF | инструментация покрытия; порог 60% |
+| `BUILD_TESTING` | ON | при OFF тестовые цели не создаются и не регистрируются |
 | `MCFRAME_MBEDTLS` | авто (F4/G4 при сабмодуле) | TLS mbedTLS; `MCFRAME_MBEDTLS_INCLUDE_DIR`, `MCFRAME_MBEDTLS_LIBRARIES` — внешние каталоги/библиотеки |
 | `MCFRAME_APP_SHELL` | OFF | shell по UART1 в `example` (только образ `flat`) |
 | `MCFRAME_RUST_APP` | OFF | Rust-приложение |
@@ -625,10 +628,10 @@ embed::rust::run();        // если Rust-приложение слинков�
 
 ## <a id="tests"></a>Тесты, CI и fuzz
 
-- Host: `./build.sh mock Debug && ctest --test-dir .build/mock --output-on-failure` — 34 набора (ядро, IPC, память, таймеры, NVS, OTA/метаданные, boot, power, watchdog, net/W5500, RNDIS, MQTT/HTTP/DNS/SNTP, TLS, USB, littlefs, shell, RTC, Rust bridge, тесты платформы). Для новых изменений число растёт; ориентируйтесь на `ctest --test-dir .build/mock -N`.
+- Host: `./build.sh mock Debug && ctest --test-dir .build/mock --output-on-failure` — 35 наборов (ядро, IPC, память, таймеры, NVS, OTA/метаданные, boot, power, watchdog, net/W5500, RNDIS, MQTT/HTTP/DNS/SNTP, TLS, USB, littlefs, shell, RTC, Rust bridge, тесты платформы). Для новых изменений число растёт; ориентируйтесь на `ctest --test-dir .build/mock -N`.
 - Fuzz (`MCFRAME_FUZZ=ON`, Clang/libFuzzer): цели `fuzz_http_url`, `fuzz_ota_payload` и расширяемый набор (OTA-декодер, DHCP/DNS/HTTP/MQTT/RNDIS/SNTP и др.); в CI каждая цель гоняется `-runs=2000` на корпусе. Сборка в `.build/fuzz/tests/fuzz/`.
-- Coverage: `./tools/coverage.sh .build/coverage` (gcovr), минимум 60% в CI; coverage собирается без санитайзеров. Sanitizers: `-DMCFRAME_SANITIZE=ON` (mock, по умолчанию OFF; CI включает ASan/UBSan в Debug-сборках). 32-bit: `-DMCFRAME_32BIT=ON` (mock, multilib).
-- CI (`.github/workflows/`): mock Debug/Release; mock-32bit; матрица опций (`MCFRAME_MAX_CORES`, `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, `MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR`); `target_plan.py --check`; stm32 F4/G4 phase2/phase3; sanitizers; сборка C3 в ESP-IDF 6.0.2 и проверки проекта; mcflash-тесты; stm32-cross (flat/shell/slot, бюджеты 20K/52K/128K); Rust host+ARM; mbedTLS host/компиляция; fuzz-smoke; coverage.
+- Coverage: `./tools/coverage.sh .build/coverage` (gcovr), минимум 60% в CI; coverage собирается без санитайзеров. Sanitizers: `-DMCFRAME_SANITIZE=ON` (mock, по умолчанию OFF; CI явно включает ASan/UBSan в `mock` Debug и отдельной задаче `sanitizers`). 32-bit: `-DMCFRAME_32BIT=ON` (mock, multilib).
+- CI (`.github/workflows/`): mock Debug/Release; mock-32bit; матрица опций (`MCFRAME_MAX_CORES` с проверкой значения, `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, `MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR`, лимиты задач/приоритетов/NVS); `target_plan.py --check`; проверка `sdkconfig.defaults`; `BUILD_TESTING=OFF`; установка SDK с внешним потребителем; stm32 F4/G4 phase2/phase3; signed boot F1/G4; sanitizers; сборка C3 в ESP-IDF 6.0.2 и проверки проекта; mcflash-тесты; stm32-cross (flat/shell/slot, бюджеты 20K/52K/128K); Rust host+ARM; mbedTLS host/компиляция; fuzz-smoke; coverage.
 
 ## <a id="hil"></a>HIL
 
