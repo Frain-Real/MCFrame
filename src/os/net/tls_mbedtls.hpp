@@ -28,6 +28,29 @@ public:
     MbedTlsSession() noexcept = default;
     ~MbedTlsSession() noexcept override { close(); }
 
+    /// Код ошибки mbedTLS → Status. Открыт для тестов адаптера и диагностики:
+    /// обрыв пира — Unavailable (а не Aborted), провал проверки сертификата —
+    /// PermissionDenied (а не NotSupported).
+    static Status map_error(int rc) noexcept {
+        if (rc == MBEDTLS_ERR_SSL_TIMEOUT) return Status::Timeout;
+        if (rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return Status::Unavailable;
+        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            return Status::Busy;
+        }
+        if (rc == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED ||
+            rc == MBEDTLS_ERR_SSL_BAD_CERTIFICATE
+#ifdef MBEDTLS_ERR_SSL_CA_CHAIN_REQUIRED
+            || rc == MBEDTLS_ERR_SSL_CA_CHAIN_REQUIRED
+#endif
+#ifdef MBEDTLS_ERR_SSL_CERTIFICATE_VERIFICATION_WITHOUT_HOSTNAME
+            || rc == MBEDTLS_ERR_SSL_CERTIFICATE_VERIFICATION_WITHOUT_HOSTNAME
+#endif
+        ) {
+            return Status::PermissionDenied;
+        }
+        return Status::Aborted;
+    }
+
     Status start(Socket& raw, const Endpoint&, const char* host,
                  const TlsConfig& cfg, uint32_t timeout_ms) noexcept override {
         close();
@@ -94,6 +117,11 @@ public:
         mbedtls_ssl_set_bio(&ssl_, this, &MbedTlsSession::send_cb,
                             &MbedTlsSession::recv_cb, nullptr);
 
+        // Без таймера (timeout_ms == 0 или ОС-таймер недоступен) WANT_READ/WANT_WRITE
+        // не должны крутить handshake бесконечно: 0 — один неблокирующий опрос,
+        // иначе ограничиваем число повторов значением таймаута.
+        const bool zero_timeout = (timeout_ms == 0u);
+        uint32_t guard = zero_timeout ? 1u : timeout_ms;
         for (;;) {
             if (timed) {
                 const uint64_t now = config::OsTimer::NowMs();
@@ -103,7 +131,15 @@ public:
             }
             rc = mbedtls_ssl_handshake(&ssl_);
             if (rc == 0) break;
-            if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                if (!timed) {
+                    if (zero_timeout || guard == 0u) {
+                        return fail(MBEDTLS_ERR_SSL_TIMEOUT);
+                    }
+                    --guard;
+                }
+                continue;
+            }
             return fail(rc);
         }
         if (timed && config::OsTimer::NowMs() >= deadline) {
@@ -119,7 +155,7 @@ public:
         if (!active_) return Status::Unavailable;
         const int rc = mbedtls_ssl_write(&ssl_,
             static_cast<const unsigned char*>(data), len);
-        if (rc < 0) return map(rc);
+        if (rc < 0) return map_error(rc);
         sent = static_cast<Size>(rc);
         return Status::Ok;
     }
@@ -132,7 +168,7 @@ public:
         timeout_ms_ = timeout_ms;
         const int rc = mbedtls_ssl_read(&ssl_, static_cast<unsigned char*>(data), cap);
         if (rc == 0) return Status::Unavailable;
-        if (rc < 0) return map(rc);
+        if (rc < 0) return map_error(rc);
         got = static_cast<Size>(rc);
         return Status::Ok;
     }
@@ -176,15 +212,7 @@ private:
 
     Status fail(int rc) noexcept {
         close();
-        return (rc == MBEDTLS_ERR_SSL_TIMEOUT) ? Status::Timeout : Status::NotSupported;
-    }
-
-    static Status map(int rc) noexcept {
-        if (rc == MBEDTLS_ERR_SSL_TIMEOUT) return Status::Timeout;
-        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            return Status::Busy;
-        }
-        return Status::Aborted;
+        return map_error(rc);
     }
 
     Socket* raw_ = nullptr;
