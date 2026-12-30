@@ -32,11 +32,12 @@ void check(const char* what, bool ok) {
 
 class ScriptSocket final : public net::Socket {
 public:
-    void reset() noexcept { rx_len_ = tx_len_ = 0u; open_ = false; }
+    void reset() noexcept { rx_len_ = tx_len_ = 0u; rx_pos_ = 0u; open_ = false; eof_ = false; }
     void push(const void* p, Size n) noexcept {
         const auto* b = static_cast<const uint8_t*>(p);
         for (Size i = 0u; i < n && rx_len_ < sizeof(rx_); ++i) rx_[rx_len_++] = b[i];
     }
+    void mark_eof() noexcept { eof_ = true; }
     Status connect(const net::Endpoint& ep, uint32_t) noexcept override {
         ep_ = ep;
         open_ = true;
@@ -51,7 +52,7 @@ public:
     Status recv(void* p, Size cap, Size& got, uint32_t) noexcept override {
         got = 0u;
         if (!open_) return Status::Unavailable;
-        if (rx_pos_ >= rx_len_) return Status::Timeout;
+        if (rx_pos_ >= rx_len_) return eof_ ? Status::Unavailable : Status::Timeout;
         Size n = 0u;
         auto* out = static_cast<uint8_t*>(p);
         while (n < cap && rx_pos_ < rx_len_) out[n++] = rx_[rx_pos_++];
@@ -92,6 +93,7 @@ private:
     net::Endpoint ep_{};
     uint16_t port_ = 0u;
     bool open_ = false;
+    bool eof_ = false;
 };
 
 class MockFactory final : public net::Factory {
@@ -512,6 +514,43 @@ void test_http() {
     check("chunk extension accepted",
           c.get(f7, "http://example.com/", r7, sink, &st7, 100u) == Status::Ok);
     check("chunk extension body", n7 == 5u && std::strcmp(body7, "hello") == 0);
+
+    // Тело до закрытия соединения: EOF — штатное завершение, а таймаут
+    // ожидания остатка — ошибка даже без sink.
+    MockFactory f8;
+    const char close_delimited[] = "HTTP/1.1 200 OK\r\n\r\nhello";
+    f8.tcp.push(close_delimited, sizeof(close_delimited) - 1u);
+    f8.tcp.mark_eof();
+    char body8[16]{};
+    Size n8 = 0u;
+    std::pair<char*, Size*> st8{body8, &n8};
+    http::Response r8{};
+    check("close-delimited clean EOF",
+          c.get(f8, "http://example.com/", r8, sink, &st8, 100u) == Status::Ok);
+    check("close-delimited body", n8 == 5u && std::strcmp(body8, "hello") == 0);
+
+    MockFactory f9;
+    const char incomplete[] = "HTTP/1.1 200 OK\r\n\r\nhello";
+    f9.tcp.push(incomplete, sizeof(incomplete) - 1u);
+    http::Response r9{};
+    check("truncated close-delimited body rejected",
+          c.get(f9, "http://example.com/", r9) == Status::Timeout);
+
+    MockFactory f10;
+    const char short_length[] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel";
+    f10.tcp.push(short_length, sizeof(short_length) - 1u);
+    f10.tcp.mark_eof();
+    http::Response r10{};
+    check("early EOF in content-length body rejected",
+          c.get(f10, "http://example.com/", r10) != Status::Ok);
+
+    MockFactory f11;
+    const char empty_len[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    f11.tcp.push(empty_len, sizeof(empty_len) - 1u);
+    http::Response r11{};
+    check("zero content-length is complete body",
+          c.get(f11, "http://example.com/", r11, nullptr, nullptr, 100u) == Status::Ok);
 }
 
 void test_sntp() {
