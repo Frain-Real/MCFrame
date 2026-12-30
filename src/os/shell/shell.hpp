@@ -21,6 +21,23 @@ using Writer = void (*)(void* ctx, const char* text) noexcept;
 /// Флаги команды.
 constexpr uint8_t kCommandDangerous = 0x01u;
 
+/// Явное подтверждение опасного действия отдельным словом `--yes`.
+inline bool has_confirmation_flag(const char* args) noexcept {
+    if (args == nullptr) return false;
+    const char* p = args;
+    for (;;) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == '\0') return false;
+        const char* start = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') ++p;
+        if (static_cast<Size>(p - start) == 5u && start[0] == '-' &&
+            start[1] == '-' && start[2] == 'y' && start[3] == 'e' &&
+            start[4] == 's') {
+            return true;
+        }
+    }
+}
+
 struct Command {
     const char* name;
     const char* help;
