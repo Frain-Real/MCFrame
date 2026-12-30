@@ -45,7 +45,7 @@ TLS для F4/G4 включается автоматически при нали
 ```bash
 # Host-тесты
 ./build.sh mock Debug
-ctest --test-dir .build/mock --output-on-failure     # 38 наборов; число растёт
+ctest --test-dir .build/mock --output-on-failure     # список наборов: ctest --test-dir .build/mock -N
 
 # Host-тесты с ASan/UBSan (по умолчанию санитайзеры выключены)
 ./build.sh mock Debug -DMCFRAME_SANITIZE=ON
@@ -108,13 +108,14 @@ for t in .build/fuzz/tests/fuzz/fuzz_*; do "$t" -runs=2000; done
 ## Статус и известные ограничения
 
 - F1 flat: внутренняя NVS 2 КБ, метаданные OTA 2 КБ; на F1 slot внутренней NVS нет.
-- F1 slot: загрузчик 20 КБ, слоты 52 КБ, метаданные 2 КБ + резерв 2 КБ; резерв включён, отчёт об аварии и отладочные логи по умолчанию выключены. Библиотека и загрузчик для F1 slot собираются с `-Oz`, поэтому всё помещается. В режиме signed загрузчик F1 проверяет маркер `kRecFlagSignOk` и hash, подпись проверяет OTA-приёмник приложения.
+- F1 slot: загрузчик 20 КБ, слоты 52 КБ, метаданные 2 КБ + резерв 2 КБ; резерв включён, отчёт об аварии на STM32 по умолчанию выключен (`MCFRAME_FAULT_REPORT=OFF`), для F1 slot журнал логов по умолчанию 1 запись и уровень Error. Библиотека, загрузчик и минимальное приложение (`MCFRAME_APP_MINIMAL=ON` для slot) собираются с `-Oz`; при `MCFRAME_LTO=AUTO` LTO включается и в Debug для F1/G4 — иначе загрузчик не влезает в 20 КБ. В режиме signed загрузчик F1 проверяет маркер `kRecFlagSignOk` и hash, подпись проверяет OTA-приёмник приложения.
 - F4 slot: загрузчик 32 КБ (проверяет подпись ECDSA), слот A 320 КБ, слот B 384 КБ, метаданные 16 КБ + резерв 16 КБ, NVS 32 КБ сразу за загрузчиком. Политика `signed` требует `-DMCFRAME_OTA_PUBLIC_KEY`; по умолчанию проверяется CRC32.
 - G4: загрузчик 20 КБ (с `MCFRAME_LTO=AUTO` в Debug тоже включается LTO, иначе образ не помещается), слоты 48 КБ, метаданные 4 КБ + резерв 4 КБ, внутренняя NVS 4 КБ; mbedTLS целиком в слот не помещается.
-- F4/G4: PLL и делители после STOP восстанавливаются, RTC wakeup настроен, фактическое время сна учитывается, VTOR сохраняется при смене профиля; HIL на железе не прогонялся.
-- C3: Wi-Fi CLI `wifi`, `wifi <ssid>`, `wifi scan`; пароль не принимается в командной строке и вводится с маскированием. Без `CONFIG_NVS_ENCRYPTION` пароль в NVS не сохраняется (только RAM); с включённым шифрованием — сохраняется. TLS только 1.2, IPv6 выключен. BLE-провижининг по умолчанию требует Mitm-pairing со случайным passkey и открывается только на время окна `ble prov [1..600]`; произвольный GATT-сервер не поддерживается.
-- RNDIS-фабрика — минимальный TCP на 1–2 сокета (без SACK и очереди ретрансмиссий); для полного стека есть `rndis_lwip`.
-- W5500, USB на G4, RNDIS, BLE GATT, SD/littlefs и радио C3 требуют проверки на железе (HIL); результаты HIL пока не зафиксированы.
+- F4/G4: PLL и делители после STOP восстанавливаются, RTC wakeup настроен, фактическое время сна учитывается, VTOR сохраняется при смене профиля; HIL на железе не прогонялся. На F1 RTC (LSE/LSI) настраивается и работает и без `MCFRAME_STM32_DEEP_SLEEP`; флаг включает только STOP-режим.
+- C3: Wi-Fi CLI `wifi`, `wifi <ssid>`, `wifi scan`; пароль не принимается в командной строке и вводится с маскированием. В `sdkconfig.defaults` включено `CONFIG_NVS_ENCRYPTION=y` (XTS-AES, ключ из HMAC eFuse block 2), поэтому пароль сохраняется в NVS; без шифрования NVS он остаётся только в RAM. TLS только 1.2, IPv6 выключен. BLE-провижининг использует NimBLE Security Manager (`CONFIG_BT_NIMBLE_SECURITY_ENABLE=y`, `SM_LEGACY=y`, `SM_SC=y`, debug-ключи запрещены): приложение требует Mitm-pairing с passkey, который выводится в serial-консоль (`BleEvent::Passkey`, клиент вводит его у себя); запись SSID/Password до шифрованного/аутентифицированного pairing отклоняется. Окно провижининга `ble prov [1..600]`; bonding в приложении C3 не запрашивается (`BleConfig::bonding=false`); произвольный GATT-сервер не поддерживается. Pairing/bonding и радио на железе не проверялись.
+- C3 OTA: `ota <https-url>` работает в отдельной задаче (стек 8192 байт, приоритет 3), shell остаётся отзывчивым и печатает прогресс/ошибки через `ota_poll()`. Загрузка только по HTTPS с проверкой сертификата по ISRG Root X1; подпись образа не проверяется (`SECURE_SIGNED_APPS`/`SECURE_BOOT` выключены), проверяются hash/checksum. Новый образ стартует `PENDING_VERIFY` и подтверждается после 60 с health-check (shell heartbeat, Wi-Fi/BLE, heap ≥ 8192); при сбое или перезагрузке до подтверждения — откат на предыдущий слот. Anti-rollback по номеру версии выключен.
+- RNDIS-фабрика — минимальный TCP на 1–2 сокета (без SACK и очереди ретрансмиссий). `rndis_lwip.hpp` — экспериментальная интеграция с lwIP, в сборку не входит; `MCFRAME_RNDIS_LWIP_DHCP` включается вручную через compile definition; заголовок активен только при наличии lwIP (`__has_include`), тестами не покрыт.
+- W5500, USB на G4, RNDIS, BLE, SD/littlefs и радио C3 требуют проверки на железе (HIL); результаты HIL пока не зафиксированы — см. [HIL-чеклист](#hil-чеклист).
 - NVS-значение по умолчанию ограничено 512 байтами; CA-бандл может не поместиться в один ключ.
 - littlefs не потокобезопасен; FAT не поддерживается.
 - Rust FFI проверяет поколения хэндлов (повторно использовать закрытый слот нельзя), обёртки не копируются и не передаются между потоками; `no_std`, без аллокатора и libc.
@@ -123,23 +124,23 @@ for t in .build/fuzz/tests/fuzz/fuzz_*; do "$t" -runs=2000; done
 
 - NVS v3: шифрованные банки и чтение/миграция старых зашифрованных банков v2.
 - OTA: политика подписи загрузки (ECDSA-P256, `MCFRAME_BOOT_SECURITY=signed`), anti-rollback по `fw_version`, резервная копия метаданных.
-- Shell: редактор строки до 128 байт (UTF-8, история, tab с аргументами, Ctrl+C), `--yes` для опасных команд (`reboot`, `ota activate/rollback`), restricted-режим, TCP shell с токеном, обязательным bind и фильтром peer, обработка CR/LF; `free` показывает largest/frag, `ps` выровнен.
-- ESP32-C3: интерактивный Wi-Fi (`wifi`, `wifi <ssid>`, `wifi scan`), маскированный ввод пароля, сохранение пароля только при включённом NVS-шифровании; BLE-провижининг с Mitm-паролем и временным окном.
+- Shell: редактор строки до 128 байт (UTF-8, история, tab с аргументами, Ctrl+C), `--yes` для опасных команд (`reboot`, `ota activate/rollback`), restricted-режим, TCP shell с токеном, обязательным bind и фильтром peer, обработка CR/LF; `free` показывает largest/frag, `ps` выровнен; задача shell в примере использует стек 768 слов (3 КБ); `version` печатает `MCFrame <ver> image=<flat|slot> built <date>`.
+- ESP32-C3: интерактивный Wi-Fi (`wifi`, `wifi <ssid>`, `wifi scan`), маскированный ввод пароля; NVS-шифрование включено в sdkconfig.defaults; BLE-провижининг с NimBLE Security Manager, Mitm-pairing (passkey в serial-консоли), отклонением записи до pairing и временным окном; HTTPS-OTA с health-check 60 с и откатом при неудаче.
 - Сеть: единый контракт Socket (таймауты, частичная запись, закрытие), W5500 listen/accept/peer, DHCP renew, RNDIS корректно обрабатывает FIN после данных, TLS считает connect и handshake по общему дедлайну, HTTP читает ответ до EOF.
 - Питание: RTC wakeup на F4/G4 и восстановление PLL/делителей после STOP; F1 STOP в критической секции; прескалер RTC по LSE/LSI.
 - Время: отложенные callback'и таймеров через work queue со счётчиком потерь, атомарное чтение тика.
-- Сборка/CI: 32-bit host, матрица опций, `BUILD_TESTING=OFF`, установка SDK, signed boot F1/G4, fuzz-smoke, coverage с порогом 60%.
+- Сборка/CI: 32-bit host, матрица опций, запрет SMP (`MCFRAME_MAX_CORES > 1` отвергается configure и `static_assert`), `BUILD_TESTING=OFF`, установка SDK с потребителями `MCFrame::MCFrame` и `MCFrame::Tls`, Debug-сборки F1/F4/G4, signed boot F1/G4, fuzz-smoke, coverage с порогом 60%.
 
 ## CI
 
 Воркфлоу в `.github/workflows/` проверяет:
 
-- host-тесты `mock` Debug (с ASan/UBSan) и Release;
-- 32-bit сборку (`MCFRAME_32BIT=ON`), отдельную задачу sanitizers и `mock`-сборку без санитайзеров по умолчанию;
-- матрицу опций: `MCFRAME_MAX_CORES` (включая проверку фактического числа ядер), `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, глобальный аллокатор, лимиты задач/приоритетов/NVS;
+- host-тесты `mock` Debug (с ASan/UBSan) и Release; отдельной задачи `sanitizers` нет — она дублировала `mock` Debug;
+- 32-bit сборку (`MCFRAME_32BIT=ON`, ASan/UBSan);
+- матрицу опций (с `MCFRAME_SANITIZE=OFF`): `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, глобальный аллокатор, лимиты задач/приоритетов/NVS; отдельную задачу `smp-rejected`, где `MCFRAME_MAX_CORES=2` отвергается при конфигурации CMake и при прямой компиляции `os_config.hpp` (static_assert);
 - `python3 tools/target_plan.py --check` и проверку `firmware/esp32c3/sdkconfig.defaults` на дубликаты/итоговые значения;
-- конфигурацию с `BUILD_TESTING=OFF` (тестовые цели не создаются) и установку SDK с внешним потребителем `find_package(MCFrame CONFIG)`;
-- кросс-сборку F1 (flat/shell/slot) и F4/G4 (phase2/phase3), а также signed boot для F1 и G4;
+- конфигурацию с `BUILD_TESTING=OFF` (тестовые цели не создаются) и установку SDK с внешним потребителем `find_package(MCFrame CONFIG)`; для TLS — отдельную задачу `install-tls`, которая собирает и устанавливает mbedTLS вместе с MCFrame и линкует сторонний consumer с `MCFrame::Tls`;
+- кросс-сборку F1 (flat/shell/slot, включая Debug slot с бюджетами 20/52 КБ) и F4/G4 (phase2/phase3, включая Debug; для G4 проверяется LTO в Debug), а также signed boot для F1 и G4;
 - сборку прошивки C3 через ESP-IDF 6.0.2, проверки проекта и тесты `mcflash`;
 - Rust (host-линковка и ARM staticlib);
 - mbedTLS-тесты;
@@ -147,13 +148,17 @@ for t in .build/fuzz/tests/fuzz/fuzz_*; do "$t" -runs=2000; done
 
 ## HIL-чеклист
 
-- [ ] W5500: линк, DHCP, DNS, TCP/HTTP, переподключение после потери кабеля, IRQ.
-- [ ] F4/G4 USB: дескрипторы, CDC (echo/shell), DFU (DNLOAD/MANIFEST/UPLOAD), MSC (READ/WRITE/CSW, hotplug), composite CDC+DFU; G4 PMA/BCDR.
-- [ ] C3 TLS: CA, HTTPS GET/MQTT, отклонение неверного CA/host, переподключение после потери Wi-Fi.
-- [ ] RNDIS: DHCP, ARP/ICMP, control-запросы, TCP через `RndisFactory` (включая FIN после данных), HTTP.
-- [ ] BLE: подключение, discovery, read/write, CCCD/notify; пейринг и GATT-сервер.
-- [ ] SD/littlefs: `Card::init`, mount/format, чтение/запись/erase, поведение при потере питания, общий SPI с W5500.
-- [ ] C3: `wifi` (маскированный пароль), `wifi scan`, сохранение пароля при NVS-шифровании, HTTPS-OTA.
+Аппаратные прогоны в репозитории не зафиксированы: все пункты ниже — `[ ]`. Отмечайте `[x]` только после фактической проверки на стенде.
+
+- [ ] **C3 Wi-Fi**: `wifi scan` возвращает сети; `wifi <ssid>` запрашивает пароль с маскированием (пароль в аргументах команды отклоняется); `status` показывает `creds=set`; после перезагрузки с `CONFIG_NVS_ENCRYPTION=y` подключение восстанавливается; при ручном отключении шифрования NVS пароль остаётся только в RAM (`PasswordNotPersisted`).
+- [ ] **C3 OTA**: `ota https://...` с валидным сертификатом (ISRG Root X1); shell отвечает во время загрузки, печатаются прогресс/ошибки; после перезагрузки образ стартует `PENDING_VERIFY` и подтверждается после 60 с health-check; обрыв питания до подтверждения возвращает предыдущий образ; неверный URL/сертификат/сеть дают ошибку без потери текущего образа. Подпись образа и anti-rollback намеренно не проверяются.
+- [ ] **C3 BLE**: `ble prov 120` открывает окно; подключение и Mitm-pairing с passkey из serial-консоли (клиент вводит passkey у себя); запись SSID/Password до pairing отклоняется; после pairing провижининг сохраняет Wi-Fi и закрывает окно; без окна реклама выключена и запись отклоняется; bonding в штатном приложении не запрашивается, повторный провижининг — новое pairing; произвольный GATT-сервер не поддерживается.
+- [ ] **C3 TLS**: CA, HTTPS GET/MQTT, отказ при неверном CA/host, переподключение после потери Wi-Fi.
+- [ ] **W5500**: линк (`link_up`/`wait_link`), DHCP (`use_dhcp`), DNS, TCP-сервер (`listen`/`accept`/`rearm`/`peer`), HTTP-клиент, обрыв/возврат кабеля, `irq_pending`.
+- [ ] **F4/G4 USB**: дескрипторы, SET_ADDRESS/CONFIG/INTERFACE, CDC (echo/shell, line coding), DFU (DNLOAD/MANIFEST/GETSTATUS/UPLOAD), MSC (READ/WRITE/CSW, hotplug), composite CDC+DFU; G4 PMA/BCDR.
+- [ ] **RNDIS**: DHCP/ARP/ICMP на хосте, control-запросы (INITIALIZE/QUERY/SET/RESET/filter), TCP через `RndisFactory` (включая FIN после данных), HTTP; `rndis_lwip` экспериментальный, в сборку не входит и HIL не покрывается.
+- [ ] **SD/littlefs**: `Card::init`, mount/format, чтение/запись/erase, потеря питания, общий SPI1 с W5500 (lock/CS).
+- [ ] **F1/F4/G4 RTC и STOP**: на F1 RTC хранит время без `MCFRAME_STM32_DEEP_SLEEP`; STOP с флагом просыпается по RTC wakeup; после STOP на F4/G4 восстанавливаются PLL/делители и учитывается фактическое время сна.
 
 ## Лицензия
 

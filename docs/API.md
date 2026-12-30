@@ -35,7 +35,9 @@ l.unlock_early();   // досрочно
 
 ## <a id="kernel"></a>Ядро, задачи, планировщик
 
-Заголовки: `src/os/core/task/task.hpp`, `src/os/core/task/sheduler.hpp` (имя файла именно с опечаткой), фасад `src/os/kernel/kernel_api.hpp`. Ёмкости: `config::kMaxCores` (`MCFRAME_MAX_CORES`, 1..16), `config::kMaxPriority` (`MCFRAME_MAX_PRIORITIES`, по умолчанию 8), `task::kMaxTasks = 32`. Учёт менеджера памяти ограничен `MCFRAME_MAX_TASKS` (по умолчанию 8; не больше `kMaxTasks`).
+Заголовки: `src/os/core/task/task.hpp`, `src/os/core/task/sheduler.hpp` (имя файла именно с опечаткой), фасад `src/os/kernel/kernel_api.hpp`. Ёмкости: `config::kMaxCores` (`MCFRAME_MAX_CORES`, только 1 — SMP не поддерживается), `config::kMaxPriority` (`MCFRAME_MAX_PRIORITIES`, по умолчанию 8), `task::kMaxTasks = 32`. Учёт менеджера памяти ограничен `MCFRAME_MAX_TASKS` (по умолчанию 8; не больше `kMaxTasks`).
+
+**SMP не поддерживается.** `MCFRAME_MAX_CORES` допускает только 1: CMake завершает конфигурацию ошибкой при другом значении, а `src/os/config/os_config.hpp` дополнительно проверяет это `static_assert` (для прямой компиляции с `-DMCFRAME_MAX_CORES=2`). Параметры `core`/`core_id` (включая `kAnyCore`), `core_count()`, `CurrentCore` и IPI-хуки платформы (`platform::Ops`) остаются в публичном API для будущего SMP, но одноядерная сборка использует только ядро 0.
 
 Задача:
 
@@ -45,7 +47,7 @@ Status st = t.init(entry, ctx, "name", stack_words, priority,
                    embed::task_type::static_task, embed::kAnyCore);
 ```
 
-- `entry` — `void (*)(void*)`, `ctx` — аргумент; `stack_words` — размер стека в 32-битных словах; `priority` по умолчанию 0, значения `>= kMaxPriority` прижимаются к `kMaxPriority - 1`; **меньшее число — выше приоритет** (idle-задача создаётся с `kMaxPriority - 1`). `task_type` — `static_task`/`dynamic_task`; `core` — `kAnyCore` или номер ядра.
+- `entry` — `void (*)(void*)`, `ctx` — аргумент; `stack_words` — размер стека в 32-битных словах; `priority` по умолчанию 0, значения `>= kMaxPriority` прижимаются к `kMaxPriority - 1`; **меньшее число — выше приоритет** (idle-задача создаётся с `kMaxPriority - 1`). `task_type` — `static_task`/`dynamic_task`; `core` — `kAnyCore` или номер ядра (в текущей одноядерной сборке используется только ядро 0).
 - Повторный `init()` активной задачи возвращает `Busy`. Задача обязана жить дольше записи в планировщике.
 - Задача встаёт в готовые только после `scheduler::instance().add_task(&t, stack, stack_words, core_id)`; эта функция возвращает `false`, если нет места/неверные аргументы. Стек можно взять из `memory_manager::stack_alloc()` или статический массив; планировщик владеет записью задачи, но не стеком.
 
@@ -55,14 +57,14 @@ Status st = t.init(entry, ctx, "name", stack_words, priority,
 |---|---|
 | `init()` | создать idle-задачу; требует инициализированного менеджера памяти (`Status`) |
 | `start()` | запустить планировщик, не возвращается |
-| `add_task(t, stack, stack_words, core_id = kAnyCore)` | поставить задачу (`bool`) |
+| `add_task(t, stack, stack_words, core_id = kAnyCore)` | поставить задачу (`bool`); `core_id` допустим для API будущего SMP, сейчас выполняется только на core 0 |
 | `remove_task(t)` | снять задачу; текущая задача получает управление обратно (`Status`) |
 | `yield()` | добровольно отдать процессор |
 | `sleep()` / `sleep_for(uint32_t ticks)` / `sleep_for_ms(uint32_t ms)` / `sleep_until_ms(uint64_t)` | сон на тик(и)/до дедлайна; `sleep()` — до явного пробуждения |
 | `wakeup(t, core_id)` | разбудить задачу |
 | `set_priority(t, p)` / `set_effective_priority(t, p)` | сменить приоритет |
 | `block_on(obj, ticks)` / `unblock_one(obj)` / `block_on_locked(...)` | примитивы для примитивов синхронизации; прикладному коду обычно не нужны |
-| `started()`, `core_count()`, `tick_ms()`, `static_bytes()` | состояние/диагностика |
+| `started()`, `core_count()`, `tick_ms()`, `static_bytes()` | состояние/диагностика (`core_count()` сейчас всегда 1) |
 
 `task` предоставляет состояния `task_state` (`idle`, `ready`, `running`, `sleeping`, `blocked`, `done`), `start()`/`suspend()`/`resume()`, `sleep_for(ticks)`, `wake_from_sleep()`, `block_on(obj, ticks)`, `is_*()`; `wait_queue` — очередь ожидания для пользовательских примитивов.
 
@@ -227,12 +229,13 @@ Status st = embed::g_memory_manager.init(heap_bytes, stack_pool_words,
 MCFRAME_LOG_INFO("net", "link up");
 MCFRAME_LOG_ERROR("ota", "bad crc");
 embed::log::Entry e;
-while (embed::log::pop(e)) { /* shell/консоль */ }
+Size n = embed::log::peek(&e, 1);   // прочитать старейшую запись, не удаляя
+bool removed = embed::log::pop(e);   // забрать старейшую запись
 ```
 
 - `Level`: `Error`, `Warn`, `Info`, `Debug` (макросы `MCFRAME_LOG_ERROR/WARN/INFO/DEBUG(tag, msg)`).
 - `write(Level, const char* tag, const char* text)`, `write_u32(Level, tag, label, value)`, `from_isr(...)` — безопасная запись из прерывания; `set_level(Level)`, `level()`, `level_name(Level)`.
-- Кольцевой буфер фиксированного размера (`MCFRAME_LOG_ENTRIES`, по умолчанию 8 записей; `Entry` содержит уровень, тег и текст); `pop(Entry&)` забирает запись для вывода (`shell`-команда `log`), `clear()` очищает. `MCFRAME_LOG_LEVEL` (0..3, по умолчанию 3 = Debug) — порог сборки/рантайма. Строки форматируются заранее/в буфер — `printf`-стиля нет; формат и длина текста ограничены размером записи.
+- Кольцевой буфер фиксированного размера (`MCFRAME_LOG_ENTRIES`, по умолчанию 8 записей; для STM32 slot — 1; `Entry` содержит уровень, тег и текст). `peek(Entry*, Size)` копирует до `Size` старейших записей (от старых к новым) **без удаления** — так читает shell-команда `log`; `pop(Entry&)` забирает старейшую запись с удалением; `pending()` возвращает число записей; `clear()` очищает. `MCFRAME_LOG_LEVEL` (0..3, по умолчанию 3 = Debug; для STM32 slot — 0 = Error) — порог сборки/рантайма. Строки форматируются заранее/в буфер — `printf`-стиля нет; формат и длина текста ограничены размером записи.
 
 ## <a id="nvs"></a>NVS
 
@@ -331,7 +334,7 @@ auto lease = p.keep_awake();     // RAII: не давать уйти в STOP, п
 - `Config`: `profile` (`platform::PowerProfile`, статический выбор частоты; применяется в `init()` до старта тика); `allow_deep_sleep` (по умолчанию **false** — платформа обязана иметь вооружённый источник пробуждения, иначе устройство уснёт навсегда); `window_ms` (1000 — окно измерения нагрузки); `deep_sleep_min_ms` (8 — минимальный горизонт простоя, при котором STOP окупается); `deep_sleep_max_ms` (0 — без ограничения, иначе верхняя граница сна для самопроверки/сторожа).
 - `keep_awake()` возвращает `Lease`; `Lease::held()`, `release()` (повторный release безопасен); держите lease на время активной работы (сеть, USB, обновление). `set_wake_hint_ms(ms)` — подсказка приложению/платформе, когда разбудить; `add_sleep_limit(const SleepLimit&, void* ctx)` — до `kMaxSleepLimits = 2` источников ограничений (таймеры, сторожи; callback сообщает предел горизонта).
 - `Stats`: `windows`, `window_ms`, `busy_ms`, `idle_ms`, `load_percent`, `peak_load_percent`, `avg_load_percent`, `sleep_entries`, `deep_sleep_entries`, `deep_sleep_ms`, `refused_short`, `refused_keep_awake`, `refused_no_source`, `deep_sleep_failed`. `project_load_percent(load_percent, from_hz, to_hz)` оценивает нагрузку при смене частоты (нагрузка обратно пропорциональна частоте; >100% означает, что частота не выдержит).
-- Глубокий сон разрешён, только если: горизонт >= `deep_sleep_min_ms` (+ гранулярность пробуждения), никто не держит `keep_awake`, платформа гарантирует источник пробуждения; иначе растут счётчики `refused_*`. После STOP `power` корректирует время ОС (SysTick в STOP не считает), платформа восстанавливает PLL/делители (F4/G4) и тактирование от LSE/LSI (F1). RTC wakeup на F4/G4 настраивает платформа (WUCKSEL/EXTI/NVIC, подъём по будильнику); на F1 вход в STOP выполняется в критической секции — не добавляйте в этот путь блокирующих вызовов. `MCFRAME_STM32_DEEP_SLEEP` включает платформенный глубокий сон на STM32.
+- Глубокий сон разрешён, только если: горизонт >= `deep_sleep_min_ms` (+ гранулярность пробуждения), никто не держит `keep_awake`, платформа гарантирует источник пробуждения; иначе растут счётчики `refused_*`. После STOP `power` корректирует время ОС (SysTick в STOP не считает), платформа восстанавливает PLL/делители (F4/G4) и тактирование от LSE/LSI (F1). RTC wakeup на F4/G4 настраивает платформа (WUCKSEL/EXTI/NVIC, подъём по будильнику); на F1 вход в STOP выполняется в критической секции — не добавляйте в этот путь блокирующих вызовов. На F1 RTC (LSE/LSI) настраивается и работает и без глубокого сна; `MCFRAME_STM32_DEEP_SLEEP` (только F1, по умолчанию OFF) включает STOP-режим.
 
 ### Watchdog
 
@@ -385,7 +388,7 @@ board::ble();         // IBle&
 
 ## <a id="net"></a>Сеть
 
-Заголовки: `src/os/net/socket.hpp` (контракт и `Factory`/`Listener`), `w5500.hpp`, `rndis_factory.hpp`, `rndis_lwip.hpp`, `mqtt.hpp`, `http.hpp`, `sntp.hpp`, `dns.hpp`, `dhcp.hpp`, `tls.hpp`, `tls_mbedtls.hpp`, `ca_store.hpp`. Общее пространство имён `embed::net`.
+Заголовки: `src/os/net/socket.hpp` (контракт и `Factory`/`Listener`), `w5500.hpp`, `rndis_factory.hpp`, `rndis_lwip.hpp` (экспериментальный, в сборку не входит), `mqtt.hpp`, `http.hpp`, `sntp.hpp`, `dns.hpp`, `dhcp.hpp`, `tls.hpp`, `tls_mbedtls.hpp`, `ca_store.hpp`. Общее пространство имён `embed::net`.
 
 ### Контракт Socket
 
@@ -453,9 +456,9 @@ factory.create(Protocol::Tcp, s);
 
 ### RNDIS
 
-`src/os/net/rndis_factory.hpp`: `RndisNetConfig`, `RndisFactory`, `RndisSocket` (наследник `Socket`, состояние TCP `Closed/SynSent/Established/FinWait/ClosedByPeer`), `RndisFactory` принимает `Pump` (`Status(*)(void*)`) для прокачки USB-пакетов. `init()`, `dhcp(timeout_ms)`, `poll()`, `create(Protocol, Socket*&)`, `resolve(host, Endpoint&)`, `dhcp`; поддерживает ARP, IPv4, DHCP server/lease (для хоста), UDP и минимальный TCP. `rndis_lwip.hpp` — альтернатива с lwIP для полноценного стека.
+`src/os/net/rndis_factory.hpp`: `RndisNetConfig`, `RndisFactory`, `RndisSocket` (наследник `Socket`, состояние TCP `Closed/SynSent/Established/FinWait/ClosedByPeer`), `RndisFactory` принимает `Pump` (`Status(*)(void*)`) для прокачки USB-пакетов. `init()`, `dhcp(timeout_ms)`, `poll()`, `create(Protocol, Socket*&)`, `resolve(host, Endpoint&)`, `dhcp`; поддерживает ARP, IPv4, DHCP server/lease (для хоста), UDP и минимальный TCP. `rndis_lwip.hpp` — альтернатива с lwIP для полноценного стека (экспериментально, в сборку не входит, `MCFRAME_RNDIS_LWIP_DHCP` включается вручную).
 
-- RNDIS-фабрика — минимальный TCP для 1–2 сокетов: нет SACK, очереди ретрансмиссий и полноценного окна; FIN после данных обрабатывается корректно (данные не теряются), но приложение обязано уметь повторять `recv` и обрабатывать `Unavailable`/`Timeout` по контракту. `pump` должен периодически вызываться (Loopback/USB receive); `poll()` разбирает входящие кадры. IPv4-only. Для HTTPS/больших потоков предпочтительнее lwIP-вариант. HIL не зафиксирован.
+- RNDIS-фабрика — минимальный TCP для 1–2 сокетов: нет SACK, очереди ретрансмиссий и полноценного окна; FIN после данных обрабатывается корректно (данные не теряются), но приложение обязано уметь повторять `recv` и обрабатывать `Unavailable`/`Timeout` по контракту. `pump` должен периодически вызываться (Loopback/USB receive); `poll()` разбирает входящие кадры. IPv4-only. `rndis_lwip` — экспериментальный и в сборку не входит; для HTTPS/больших потоков используйте платформенный стек (например, lwIP на C3). HIL не зафиксирован.
 
 ### MQTT
 
@@ -468,21 +471,21 @@ factory.create(Protocol::Tcp, s);
 
 `embed::net::http` (`src/os/net/http.hpp`): `Url`, `parse_url(const char* url, Url&)`, `Request { method, url, headers, body, body_len }`, `Response { status, content_length, content_type, chunked, has_content_length }`, `BodySink = bool (*)(void* ctx, const uint8_t* data, Size len)`, `Client<N>`.
 
-- `Client<512>::request(Factory&, const Request&, Response&, BodySink, void* ctx, uint32_t timeout_ms)`; `get(factory, url, resp, sink, ctx, timeout_ms)`, `post(factory, url, body, len, resp, sink, ctx, timeout_ms)`; `enable_tls(bool on = true)`. Тело отдаётся потоково через `BodySink` (Content-Length, chunked, чтение до EOF); заголовки разбираются в `Response`; HTTPS требуется TLS-фабрика (`TlsFactoryT`) и `enable_tls(true)`, без них `NotSupported`. Редиректы не выполняются; запрос/ответ ограничены статическим буфером N; заголовки — как переданы (включая Host/Connection). `parse_url` — http/https, host, port, path.
+- `Client<512>::request(Factory&, const Request&, Response&, BodySink, void* ctx, uint32_t timeout_ms)`; `get(factory, url, resp, sink, ctx, timeout_ms)`, `post(factory, url, body, len, resp, sink, ctx, timeout_ms)`; `enable_tls(bool on = true)`. Тело отдаётся потоково через `BodySink` (Content-Length, chunked, чтение до EOF); заголовки разбираются в `Response`; промежуточные ответы 1xx пропускаются (до 8 подряд), затем читается финальный ответ; HTTPS требуется TLS-фабрика (`TlsFactoryT`) и `enable_tls(true)`, без них `NotSupported`. Редиректы не выполняются; запрос/ответ ограничены статическим буфером N; заголовки — как переданы (включая Host/Connection). `parse_url` — http/https, host, port, path.
 
 ### SNTP и DNS
 
 - SNTP (`embed::net::sntp`, `sntp.hpp`): `query(Factory&, server, timeout_ms, Result&)` — получить время без изменения системных часов; `sync(Factory&, server, timeout_ms, Result&, const TimeWindow& window = TimeWindow{})` — проверить попадание в окно (по умолчанию 2020..2100), обновить `OsTimer` (`SyncTime`) и сохранить в RTC (`rtc::WallClock::persist()`). `TimeWindow` — допустимый диапазон epoch; при выходе — `InvalidArg`/ошибка. UDP/порт 123; требуется `Factory`.
-- DNS (`DnsClient`, `dns.hpp`): `resolve(Socket&, const uint8_t dns[4], const char* host, Endpoint&, timeout_ms)` — A-запись через указанный UDP-сокет и сервер; ручной `build_query`/`parse_answer` доступен для тестов. Фабрика (`W5500FactoryT`, lwIP-фабрика) обычно делает это сама через `Factory::resolve`. Ограничения: A/AAAA? (A, IPv4), без DNSSEC; кэша нет; таймауты/повторы — за вызывающим.
+- DNS (`DnsClient`, `dns.hpp`): `resolve(Socket&, const uint8_t dns[4], const char* host, Endpoint&, timeout_ms)` — A-запись через указанный UDP-сокет и сервер; ручной `build_query`/`parse_answer` доступен для тестов. Фабрика (`W5500FactoryT`, lwIP-фабрика) обычно делает это сама через `Factory::resolve`. Поддерживается CNAME-цепочка (до 8 переходов; петля/переполнение — ошибка). Ограничения: только A (IPv4), без DNSSEC; кэша нет; таймауты/повторы — за вызывающим.
 
 ### TLS
 
-`net::TlsFactoryT<N>` (`tls.hpp`) — прозрачный `Factory`, оборачивающий базовую фабрику и TLS-провайдер; выдаёт `TlsSocket`, который ведёт себя как `Socket` (частичная запись/таймауты из общего контракта). `TlsConfig` (CA-сертификат/`ca_len`, проверка `verify`) задаётся через `set_config`; `TlsSession` — сессия `send`/`recv`/`close`; `TlsProvider` — интерфейс провайдера.
+`net::TlsFactoryT<N>` (`tls.hpp`) — прозрачный `Factory`, оборачивающий базовую фабрику и TLS-провайдер; выдаёт `TlsSocket`, который ведёт себя как `Socket` (частичная запись/таймауты из общего контракта). `TlsConfig` (CA-сертификат/`ca_len`, проверка `verify`, `alpn`) задаётся через `set_config`; `TlsSession` — сессия `send`/`recv`/`close`; `TlsProvider` — интерфейс провайдера (`start(raw, remote, host, cfg, timeout_ms)`). Фабрика запоминает `host` из `resolve(host, ep)` для эндпоинта и передаёт его провайдеру; при `verify == true` проверяются цепочка CA и hostname, повторное подключение к тому же эндпоинту сохраняет привязку host.
 
-- STM32: `MbedTlsProvider<N>` (`tls_mbedtls.hpp`), при `MCFRAME_MBEDTLS=ON`; сабмодуль mbedTLS, Python-зависимости из `requirements-mbedtls.txt`; F4 — TLS помещается в слот 320 КБ, G4 — нет (48 КБ). `MCFrame::Tls` — интерфейсная цель CMake. TLS-клиент; серверный режим и mTLS-ключи не предоставляются.
+- STM32: `MbedTlsProvider<N>` (`tls_mbedtls.hpp`), при `MCFRAME_MBEDTLS=ON`; сабмодуль mbedTLS, Python-зависимости из `requirements-mbedtls.txt`; F4 — TLS помещается в слот 320 КБ, G4 — нет (48 КБ). `MCFrame::Tls` — интерфейсная цель CMake; при `MCFRAME_MBEDTLS=ON` она экспортируется в установленном пакете, а `MCFrameConfig.cmake` делает `find_dependency(MbedTLS CONFIG)` и находит mbedTLS в том же префиксе (`../MbedTLS`). TLS-клиент; серверный режим и mTLS-ключи не предоставляются.
 - C3: `board::tls()` (`net::TlsFactoryT<4>`) использует штатный TLS ESP-IDF (TLS 1.2, IPv6 выключен; TLS 1.3 отключён в конфигурации).
 - `CaStore` (`ca_store.hpp`): `add`, `remove`, `clear`, `config`, `save`, `load` — хранение корневых сертификатов; провижининг возможен через NVS/BLE/USB/OTA. Помните лимит значения NVS (`MCFRAME_NVS_VALUE_MAX`, 512 байт) — большой CA-бандл в один ключ не влезает; храните его в другом месте/нескольких записях.
-- Соединение: `connect` и TLS handshake укладываются в общий дедлайн `timeout_ms` (не удваивают его); при ошибке handshake сокет закрывается, возвращается ошибка провидера. Проверка CA/host — при `verify == true`; без проверки (false) соединение не защищено от MITM. HIL для STM32 TLS не зафиксирован; C3 HIL — в чеклисте.
+- Соединение: `connect` и TLS handshake укладываются в общий дедлайн `timeout_ms` (не удваивают его); при ошибке handshake сокет закрывается, возвращается ошибка провайдера. Проверка CA и hostname — при `verify == true`; без проверки (false) соединение не защищено от MITM. HIL для STM32 TLS не зафиксирован; C3 HIL — в чеклисте.
 
 ### ESP32-C3 lwIP
 
@@ -496,7 +499,7 @@ factory.create(Protocol::Tcp, s);
 - CDC ACM: интерфейс iface 0 + iface 1, EP 0x81 (notify), 0x01 (OUT), 0x82 (IN); `cdc::AcmTransport` (max payload 252 байта) — транспорт для протокола OTA/консоли, `cdc::AcmConsole` — консоль/shell поверх CDC. Line coding, SET/GET_LINE_CODING и обычный поток данных.
 - DFU: iface 0, EP0 only; `dfu`-устройство и `dfu::StorageTarget(storage, slot_offset, slot_capacity)` — приём образа в слот; состояния DFU (IDLE/DNLOAD/DNLOAD-SYNC/MANIFEST/UPLOAD/ERROR), команды DNLOAD (с переходом в DNLOAD-SYNC после приёма данных), GETSTATUS, MANIFEST, UPLOAD. Загрузчик и прошивка используют один `ota::Storage`.
 - MSC: `msc`-функция (CBW/CSW, READ(10)/WRITE(10)); `handle_cbw(cbw, len, hal, out_data, out_len)` — основная точка обработки; транспорт блочного устройства для хоста. Показ/извлечение, sense-коды и hotplug — за платформой.
-- RNDIS: `rndis.hpp` — USB-функция, обменивающаяся Ethernet-кадрами с `net::RndisFactory`/`rndis_lwip`; RNDIS control (INITIALIZE/QUERY/SET/RESET/keep-alive) и data-каналы.
+- RNDIS: `rndis.hpp` — USB-функция, обменивающаяся Ethernet-кадрами с `net::RndisFactory` (или экспериментальным `rndis_lwip`, не входящим в сборку); RNDIS control (INITIALIZE/QUERY/SET/RESET/keep-alive) и data-каналы.
 - Платформы: STM32F4 OTG FS — полл-адаптер (PA11/PA12 AF10, EP0 64 байта с разбиением long setup, буферизация OUT); STM32G4 USB FS — PMA-адаптер, использует `board::usb()`; G4 PMA/BCDR и composite требуют HIL. G4 USB и RNDIS на железе не проверены.
 - Владение: `Device`/`Port` и буферы EP — статические, живут всё время; `Port` не может одновременно обслуживать два хоста; `cdc::AcmTransport` и OTA-транспорт должны быть остановлены при отключении/сбросе USB (сброс хоста закрывает каналы). USB host-режим не поддерживается. `tests/test_usb.cpp` использует `MockHal` для протокольных тестов.
 
@@ -550,9 +553,9 @@ con.execute("ps");                // выполнить строку
 ```
 
 - `Console`: `init(Writer, void* ctx)`, `add(const Command*, Size count)`, `feed(char c)` (побайтовый ввод), `execute(const char* line)`, `write(const char*)`, `write_hex(const void*, Size)`, `prompt()`, `help()`, `command_count()`, `bind_writer(Writer, void*)`, `writer()`, `writer_ctx()`, `set_echo(bool)`, `echo()`, `set_restricted(bool)`, `restricted()`, `copy_commands(const Console&)` (для TCP-сессии; `bool`), `reset_input()`, `clear_history()`. `Writer = void (*)(void* ctx, const char* text) noexcept`. Максимальная строка `kLineMax = 128`, история `kHistoryMax = 8`, до `kMaxTables = 6` таблиц команд; таблица сверх лимита отклоняется с сообщением. `status_text(Status)` — человекочитаемая строка статуса.
-- `Command { const char* name; const char* help; void (*run)(Console&, const char* args); uint8_t flags; }`; флаг `kCommandDangerous = 0x01`. `has_confirmation_flag(const char* args)` проверяет отдельное слово `--yes`.
+- `Command { const char* name; const char* help; void (*run)(Console&, const char* args); uint8_t flags = 0; const char* args_hint = nullptr; }`; флаг `kCommandDangerous = 0x01`; `args_hint` — допустимые слова-аргументы через пробел для Tab-дополнения. `has_confirmation_flag(const char* args)` проверяет отдельное слово `--yes`.
 - Редактор строки: UTF-8-редактирование, история (стрелки вверх/вниз), tab-дополнение имён команд и аргументов по `args_hint`, Backspace, Ctrl+A/E/U/W, Ctrl+C (отмена ввода), обработка CR и LF с нормализацией вывода в CRLF, восстановление после переполнения строки. В `restricted`-режиме команды с `kCommandDangerous` не исполняются; вне restricted опасная команда без `--yes` отклоняется с подсказкой; `help` помечает `[requires --yes]`.
-- Встроенные команды: `help`, `ps` (выровненные колонки: состояние/приоритет/CPU/стек), `free` (heap: total/free/largest/frag + пул стеков), `stats` (планировщик/питание), `log` (кольцо логов, чтение не разрушает его), `version`, `reboot` (опасная). Диагностика (`shell_diag.hpp`): `power` (состояние, нагрузка, источник RTC, причина пробуждения), `net` (линк/DHCP/DNS/маршрут — через провайдер приложения). `shell_ota.hpp`: `ota [status] | ota activate <0|1> --yes | ota rollback --yes`. `shell_watchdog.hpp`: `wd` (участники, последний fault). `shell::add_ota_commands`/`add_watchdog_commands`/`add_diagnostics_commands` подключают таблицы; приложение может добавлять свои.
+- Встроенные команды: `help`, `ps` (выровненные колонки: состояние/приоритет/CPU/стек), `free` (heap: total/free/largest/frag + пул стеков), `stats` (планировщик/питание), `log` (кольцо логов, читает `peek` и не разрушает его), `version` (`MCFrame <ver> image=<flat|slot> built <date>`; без compile definitions — `dev`/`unknown`), `reboot` (опасная). Диагностика (`shell_diag.hpp`): `power` (состояние, нагрузка, источник RTC, причина пробуждения), `net` (линк/DHCP/DNS/маршрут — через провайдер приложения). `shell_ota.hpp`: `ota [status] | ota activate <0|1> --yes | ota rollback --yes`. `shell_watchdog.hpp`: `wd` (участники, последний fault). `shell::add_ota_commands`/`add_watchdog_commands`/`add_diagnostics_commands` подключают таблицы; приложение может добавлять свои. В примере задача shell имеет стек 768 слов (3 КБ) — минимальный рекомендуемый размер.
 - Опасные действия всегда требуют явного `--yes` (в т.ч. `ota activate`/`rollback`), restriction — отдельный уровень для недоверенного канала (TCP). `Console` не потокобезопасен — один владелец (задача shell или TCP-сессия). Буферы фиксированные; аргументы после имени команды передаются строкой, разбор — на команде.
 
 ## <a id="c3"></a>Платы и ESP32-C3
@@ -565,12 +568,12 @@ Wi-Fi shell:
 
 - `wifi` — показать состояние/подключение; `wifi <ssid>` — подключиться (пароль запрашивается отдельно и вводится с маскированием, не отображается и не попадает в аргументы команды); `wifi scan` — асинхронное сканирование с выводом SSID/RSSI/канала.
 - Ограничения: SSID до 32 байт, пароль до 64; проверка допустимых символов; ошибки — `SsidEmpty/SsidTooLong/SsidBadChar/PasswordEmpty/PasswordTooShort/PasswordTooLong/PasswordBadChar/PasswordBadHex`.
-- Хранение: `wifi_credentials_c3.hpp` — `check_ssid`, `check_password`, `check_credentials`, `credential_error`, `WifiCredentials{ssid[33], password[65]}`, `current_credentials()`, `load_credentials()`, `SaveResult::{Ok, Invalid, HardwareError, PasswordNotPersisted}`, `save_credentials()`, `nvs_encryption_enabled()`. Без `CONFIG_NVS_ENCRYPTION` пароль **не сохраняется** в NVS (только RAM, `PasswordNotPersisted`), после перезагрузки Wi-Fi нужно настроить заново; при включённом NVS-шифровании пароль сохраняется в зашифрованном NVS. Это осознанное ограничение платформы — не отключайте шифрование NVS ради удобства.
+- Хранение: `wifi_credentials_c3.hpp` — `check_ssid`, `check_password`, `check_credentials`, `credential_error`, `WifiCredentials{ssid[33], password[65]}`, `current_credentials()`, `load_credentials()`, `SaveResult::{Ok, Invalid, HardwareError, PasswordNotPersisted}`, `save_credentials()`, `nvs_encryption_enabled()`. В `firmware/esp32c3/sdkconfig.defaults` включено `CONFIG_NVS_ENCRYPTION=y` (XTS-AES, ключ из HMAC eFuse block 2), поэтому пароль по умолчанию сохраняется в зашифрованном NVS. Если шифрование отключить, пароль **не сохраняется** в NVS (только RAM, `PasswordNotPersisted`), и после перезагрузки Wi-Fi нужно настроить заново. Это осознанное ограничение платформы — не отключайте шифрование NVS ради удобства.
 - `board::wifi()` (`INetwork`) — STA/AP/scan; `NetEvent` сообщает о подключении/отключении. `board::sockets()` — lwIP-фабрика (4 сокета), `board::tls()` — TLS 1.2, IPv6 выключен. Wi-Fi/BLE и радио C3 требуют HIL.
 
-BLE: `board::ble()` (`IBle`): `init(BleConfig)`, `advertise`, `subscribe`, `scan_start/scan_stop`, `connect`/`disconnect`, GATT-клиент (discover/read/write/notify), `caps()`. Безопасность задаётся `BleConfig::security` (`None`/`JustWorks`/`Mitm`), `bonding`, `passkey` (0 — случайный на пару, выводится `BleEvent::Passkey`) и `auto_advertise`; в приложении C3 по умолчанию `Mitm`. BLE-провижининг: служба с UUID `6d636672-...`, записи SSID/Password/Command и чтение Status+notify (реализация — `firmware/esp32c3/components/mcframe/`); реклама и запись открываются только на время окна `ble prov [1..600]`, при закрытии реклама останавливается, а записи отклоняются. Произвольный GATT-сервер не поддерживается; BLE-провижининг и pairing требуют проверки на железе. BLE-стек — NimBLE (ESP-IDF).
+BLE: `board::ble()` (`IBle`): `init(BleConfig)`, `advertise`, `subscribe`, `scan_start/scan_stop`, `connect`/`disconnect`, GATT-клиент (discover/read/write/notify), `caps()`. Безопасность задаётся `BleConfig::security` (`None`/`JustWorks`/`Mitm`), `bonding`, `passkey` (0 — случайный на пару, выводится `BleEvent::Passkey`) и `auto_advertise`; в приложении C3 по умолчанию `Mitm`. BLE-стек — NimBLE (ESP-IDF), Security Manager включён (`CONFIG_BT_NIMBLE_SECURITY_ENABLE=y`, `SM_LEGACY=y`, `SM_SC=y`, `SM_SC_DEBUG_KEYS=n`): в Mitm-режиме passkey выводится в serial-консоль (`BleEvent::Passkey`), клиент вводит его у себя; до шифрованного/аутентифицированного pairing запись SSID/Password отклоняется (флаги write ENC|AUTHEN). `BleConfig::bonding` поддерживается драйвером, но в приложении C3 bonding выключен. BLE-провижининг: служба с UUID `6d636672-...`, записи SSID/Password/Command и чтение Status+notify (реализация — `firmware/esp32c3/components/mcframe/`); реклама и запись открываются только на время окна `ble prov [1..600]`, при закрытии реклама останавливается, а записи отклоняются. Произвольный GATT-сервер не поддерживается; BLE-провижининг и pairing требуют проверки на железе.
 
-Shell C3: `wifi`, `wifi scan`, `status`, `ble scan|adv|stop|prov [1..600]`, `ota <https-url>`, `heap`, `tasks`, `reset`, `power`, `help`, `reboot` (через общий shell). HTTPS-OTA встроена (ISRG Root X1); прошивка ~0xEEA90 < 1.25 МБ. WiFi/BLE/OTA на железе не проверялись — см. HIL.
+Shell C3: `wifi`, `wifi scan`, `status` (показывает `creds=set|missing`, состояние Wi-Fi/BLE и окно провижининга), `ble scan|adv|stop|prov [1..600]` (без аргументов — состояние и подсказка `ble prov 120`), `ota <https-url>` (без URL — справка с примером), `heap`, `tasks`, `reset`, `power`, `help`, `reboot` (через общий shell). HTTPS-OTA встроена (ISRG Root X1) и выполняется в отдельной задаче (стек 8192 байт, приоритет 3); shell остаётся отзывчивым, прогресс/ошибки печатаются через `ota_poll()`. Подпись образа не проверяется (`SECURE_SIGNED_APPS`/`SECURE_BOOT` выключены); новый образ стартует `PENDING_VERIFY` и подтверждается после 60 с health-check (shell heartbeat, Wi-Fi/BLE, heap ≥ 8192), при сбое или перезагрузке до подтверждения — откат. Anti-rollback по версии выключен. Прошивка занимает менее 1.25 МБ (бюджет проверяется сборкой). Wi-Fi/BLE/OTA на железе не проверялись — см. HIL.
 
 ## <a id="rust"></a>Rust FFI
 
@@ -582,7 +585,7 @@ embed::rust::run();        // если Rust-приложение слинков�
 ```
 
 - `run()` — точка входа Rust (вызывает `mcframe_rust_main`); `available()` — слинковано ли Rust-приложение. Rust-сторона: `no_std`, без `alloc`/`libc`, `#[no_mangle]` C ABI; сборка статической библиотеки `libmcframe_app.a` и линковка через `-DMCFRAME_RUST_APP=ON` (toolchain — `nightly-2026-07-22` + `rust-src`; цели F1 `thumbv7m-none-eabi`, F4/G4 `thumbv7em-none-eabihf`).
-- C ABI: `mc_log`, `mc_sleep_ms`, `mc_yield`, `mc_uptime_ms`, `mc_epoch_seconds`; ресурсы и операции: `mc_gpio_register/configure/set/get`, `mc_spi_register/transfer`, `mc_i2c_register/write/read`, `mc_nvs_register/read/write/erase`, `mc_net_register/socket/resolve/connect/send/recv/close`, `mc_usb_register/write/read`. C++ регистрирует объекты через `..._register`, Rust получает числовые хэндлы; время жизни хэндлов не проверяется — вызывающий обязан не разрушать объект раньше Rust-кода. `ffi::Socket` (RAII `Drop` закрывает сокет), `ffi::Nvs` (ключ передаётся с NUL; NVS-значения ограничены `MCFRAME_NVS_VALUE_MAX`).
+- C ABI: `mc_log`, `mc_sleep_ms`, `mc_yield`, `mc_uptime_ms`, `mc_epoch_seconds`; ресурсы и операции: `mc_gpio_register/configure/set/get`, `mc_spi_register/transfer`, `mc_i2c_register/write/read`, `mc_nvs_register/read/write/erase`, `mc_net_register/socket/resolve/connect/send/recv/close`, `mc_usb_register/write/read`. C++ регистрирует объекты через `..._register`, Rust получает числовые хэндлы вида `(generation << 4) | slot`; при повторной регистрации слота generation увеличивается, поэтому устаревший хэндл после закрытия/повторного использования отклоняется (операция возвращает `-1`/ошибку). Объект всё равно должен оставаться живым, пока используется хэндл. Ёмкости реестров: gpio 8, spi 4, i2c 4, nvs 4, net 2, sock 8, usb 2. `ffi::Socket` (RAII `Drop` закрывает сокет), `ffi::Nvs` (ключ передаётся с NUL; NVS-значения ограничены `MCFRAME_NVS_VALUE_MAX`).
 - Ошибочные коды FFI — те же `Status`; `available() == false` без `MCFRAME_RUST_APP`. Сборка: `CARGO_HOME=../../.cargo-home cargo build --release --locked -Z build-std=core --target <triple>` из `rust/mcframe_app`; host smoke — `tests/test_rust_bridge.cpp` (линковка с C++-заглушками). Rust не поддерживает C3.
 
 ## <a id="build"></a>Сборка, CMake и макросы
@@ -593,9 +596,9 @@ embed::rust::run();        // если Rust-приложение слинков�
 ./build.sh <mock|stm32|stm32f4|stm32g4|esp32c3> <Debug|Release> [доп. аргументы CMake]
 ```
 
-Артефакты — в `.build/<target>/`; аргументы после типа/конфигурации передаются в CMake. `DEBUG`/`RELEASE`: `mbedtls` для F4/G4 включается автоматически при наличии сабмодуля и Python-зависимостей; `MCFRAME_MBEDTLS=OFF/ON` — принудительно. `ctest --test-dir .build/mock --output-on-failure` — host-тесты (38 наборов; число растёт).
+Артефакты — в `.build/<target>/`; аргументы после типа/конфигурации передаются в CMake. `DEBUG`/`RELEASE`: `mbedtls` для F4/G4 включается автоматически при наличии сабмодуля и Python-зависимостей; `MCFRAME_MBEDTLS=OFF/ON` — принудительно. `ctest --test-dir .build/mock --output-on-failure` — host-тесты (перечень: `ctest --test-dir .build/mock -N`; число растёт).
 
-Фазы целей (`tools/target_plan.py`): `mock`/`stm32` — завершены (F1: flat/slot), `stm32f4`/`stm32g4` — Phase 3 (self-test phase2/phase3 + загрузчик), `esp32c3` — Phase 7 (host-stub, прошивка через ESP-IDF). Установка SDK: `cmake --install .build/mock --prefix /path/to/prefix`, затем во внешнем проекте `find_package(MCFrame CONFIG REQUIRED)` и `target_link_libraries(app PRIVATE MCFrame::MCFrame)`; пакет содержит заголовки платформы/плат (`platforms/`), littlefs (`os/fs/lfs.{c,h}`), платы (`boards/`) и `MCFrameConfig.cmake`.
+Фазы целей (`tools/target_plan.py`): `mock`/`stm32` — завершены (F1: flat/slot), `stm32f4`/`stm32g4` — Phase 3 (self-test phase2/phase3 + загрузчик), `esp32c3` — Phase 7 (host-stub, прошивка через ESP-IDF). Установка SDK: `cmake --install .build/mock --prefix /path/to/prefix`, затем во внешнем проекте `find_package(MCFrame CONFIG REQUIRED)` и `target_link_libraries(app PRIVATE MCFrame::MCFrame)`; пакет содержит заголовки платформы/плат (`platforms/`), littlefs (`os/fs/lfs.{c,h}`), платы (`boards/`) и `MCFrameConfig.cmake`. При `MCFRAME_MBEDTLS=ON` в пакет устанавливаются `MCFrame::Tls` и mbedTLS; `MCFrameConfig.cmake` делает `find_dependency(MbedTLS CONFIG)` и находит его в том же префиксе (`../MbedTLS`), а потребитель линкует `MCFrame::Tls`, подключает `os/net/tls_mbedtls.hpp` и создаёт `MbedTlsProvider<N>`.
 
 Основные CMake-опции:
 
@@ -605,7 +608,7 @@ embed::rust::run();        // если Rust-приложение слинков�
 | `CMAKE_BUILD_TYPE` | `Debug`, `Release` | оптимизация |
 | `MCFRAME_IMAGE` | `flat` (по умолчанию) / `slot` | схема образа example_fw |
 | `MCFRAME_BOOT_SECURITY` | `crc` / `sha` / `signed` | политика целостности загрузки; раскрывается в `MCFRAME_BOOT_VERIFY_HASH`/`MCFRAME_BOOT_REQUIRE_SIGNATURE` |
-| `MCFRAME_MAX_CORES` | 1 (1..16) | ячеек ядер |
+| `MCFRAME_MAX_CORES` | 1 | ячеек ядер; SMP не поддерживается, любое значение кроме 1 — ошибка configure/static_assert |
 | `MCFRAME_MAX_PRIORITIES` | 8 (2..32) | уровней приоритета |
 | `MCFRAME_MAX_TASKS` | 8 (1..32) | число отслеживаемых менеджером памяти задач (≤ `task::kMaxTasks = 32`) |
 | `MCFRAME_META_BACKUP` | `AUTO` / `ON` / `OFF` | резервная копия метаданных OTA |
@@ -616,26 +619,30 @@ embed::rust::run();        // если Rust-приложение слинков�
 | `BUILD_TESTING` | ON | при OFF тестовые цели не создаются и не регистрируются |
 | `MCFRAME_MBEDTLS` | авто (F4/G4 при сабмодуле) | TLS mbedTLS; `MCFRAME_MBEDTLS_INCLUDE_DIR`, `MCFRAME_MBEDTLS_LIBRARIES` — внешние каталоги/библиотеки |
 | `MCFRAME_APP_SHELL` | OFF | shell по UART1 в `example` (только образ `flat`) |
+| `MCFRAME_APP_MINIMAL` | авто (slot → ON, flat → OFF) | минимальный `example` без демонстраций; явное ON/OFF уважается, при ON приложению добавляется `-Oz` (только `example`) |
 | `MCFRAME_RUST_APP` | OFF | Rust-приложение |
-| `MCFRAME_LTO` | AUTO | LTO (уменьшает образ; AUTO включает LTO и в Debug для STM32G4, чтобы загрузчик влез в 20 КБ) |
+| `MCFRAME_LTO` | AUTO | LTO (уменьшает образ; AUTO включает LTO для Release/RelWithDebInfo/MinSizeRel и для F1/G4 в любом режиме, включая Debug — иначе загрузчик F1/G4 не влезает; F4 в Debug — OFF) |
 | `MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR` | OFF | глобальные `new`/`delete` → статическая куча (не с ASan) |
-| `MCFRAME_STM32_DEEP_SLEEP` | — | глубокий сон STM32 (STOP) |
-| `MCFRAME_FAULT_REPORT` | ON | отчёт об аварии/reset-причине |
+| `MCFRAME_STM32_DEEP_SLEEP` | OFF (только F1) | STOP-режим F1; RTC (LSE/LSI) настраивается и работает без него |
+| `MCFRAME_FAULT_REPORT` | OFF на STM32, ON на остальных | отчёт об аварии/reset-причине (OFF экономит Flash) |
+| `MCFRAME_FAULT_VERBOSE` | OFF | полный дамп регистров в отчёте об аварии (`MCFRAME_FAULT_VERBOSE=1` в `fault.cpp`) |
 | `MCFRAME_RNDIS_RX_DEPTH` / `TX_DEPTH` | 4 / 4 | глубины очередей RNDIS |
 | `MCFRAME_RNDIS_FACTORY_SOCKETS` | 4 | сокеты RNDIS-фабрики |
 | `MCFRAME_TIME_SLICE_TICKS` | 0 | квант round-robin (0 — без) |
-| `MCFRAME_LOG_ENTRIES` / `LOG_LEVEL` | 8 / 3 | кольцо логов / порог (0 Error..3 Debug) |
-| `MCFRAME_NVS_FLASH_SIZE` | по цели | размер области NVS |
+| `MCFRAME_LOG_ENTRIES` / `LOG_LEVEL` | 8 / 3 (STM32 slot — 1 / 0) | кольцо логов / порог (0 Error..3 Debug) |
+| `MCFRAME_NVS_FLASH_SIZE` | по цели (F4 32K, G4 4K, F1 flat 2K) | размер области NVS; из него выводятся compile-макросы `MCFRAME_NVS_OFFSET`/`MCFRAME_NVS_SIZE` |
 | `MCFRAME_NVS_VALUE_MAX` / `MCFRAME_NVS_MAX_KEYS` | 512 (1..4096) / 64 (1..1024) | лимиты значения/ключей NVS |
 
-Макросы конфигурации (в заголовках, могут переопределяться toolchain'ом): `MCFRAME_TIMER_COUNT`, `MCFRAME_ALARM_COUNT`, `MCFRAME_HOOK_COUNT`; `MCFRAME_BOOT_VERIFY_HASH`, `MCFRAME_BOOT_REQUIRE_SIGNATURE`. Ёмкости `MCFRAME_MAX_CORES`, `MCFRAME_MAX_PRIORITIES`, `MCFRAME_MAX_TASKS`, `MCFRAME_NVS_VALUE_MAX`, `MCFRAME_NVS_MAX_KEYS` задаются одноимёнными CMake-опциями (значения по умолчанию совпадают с `#ifndef` в заголовках). `MCFrame::MCFrame` — основная интерфейсная цель, `MCFrame::Tls` — TLS-зависимости; для линковки Rust вручную нужны `-Wl,--undefined=mc_log,mc_sleep_ms,mc_uptime_ms` (см. `rust/mcframe_app` и `src/os/rust/rust_bridge.hpp`). Проверка матрицы целей — `python3 tools/target_plan.py --check`; размеры — `tools/check_size.sh`; покрытие — `tools/coverage.sh`; прошивка C3 — `tools/mcflash.py` (+ тесты `tools/test_mcflash.py`).
+`rndis_lwip.hpp` — экспериментальная альтернатива с lwIP, в сборку не подключена; макрос `MCFRAME_RNDIS_LWIP_DHCP` задаётся вручную (CMake-опции для него нет). Рабочая RNDIS-фабрика — `RndisFactory`.
+
+Макросы конфигурации (в заголовках, могут переопределяться toolchain'ом): `MCFRAME_TIMER_COUNT`, `MCFRAME_ALARM_COUNT`, `MCFRAME_HOOK_COUNT`; `MCFRAME_BOOT_VERIFY_HASH`, `MCFRAME_BOOT_REQUIRE_SIGNATURE`; `MCFRAME_FAULT_VERBOSE` (из одноимённой CMake-опции, по умолчанию 0), `MCFRAME_NVS_OFFSET`/`MCFRAME_NVS_SIZE` (выводятся из `MCFRAME_NVS_FLASH_SIZE` и раскладки), `MCFRAME_APP_MINIMAL` (example, 0/1). Ёмкости `MCFRAME_MAX_CORES`, `MCFRAME_MAX_PRIORITIES`, `MCFRAME_MAX_TASKS`, `MCFRAME_NVS_VALUE_MAX`, `MCFRAME_NVS_MAX_KEYS` задаются одноимёнными CMake-опциями (значения по умолчанию совпадают с `#ifndef` в заголовках). `MCFrame::MCFrame` — основная интерфейсная цель, `MCFrame::Tls` — TLS-зависимости (экспортируется при `MCFRAME_MBEDTLS=ON`); для линковки Rust вручную нужны `-Wl,--undefined=mc_log,mc_sleep_ms,mc_uptime_ms` (см. `rust/mcframe_app` и `src/os/rust/rust_bridge.hpp`). Проверка матрицы целей — `python3 tools/target_plan.py --check`; размеры — `tools/check_size.sh`; покрытие — `tools/coverage.sh`; прошивка C3 — `tools/mcflash.py` (+ тесты `tools/test_mcflash.py`).
 
 ## <a id="tests"></a>Тесты, CI и fuzz
 
-- Host: `./build.sh mock Debug && ctest --test-dir .build/mock --output-on-failure` — 38 наборов (ядро, IPC, память, таймеры, NVS, OTA/метаданные, boot, power, watchdog, net/W5500, RNDIS, MQTT/HTTP/DNS/SNTP, TLS, USB, littlefs, shell, RTC, Rust bridge, тесты платформы). Для новых изменений число растёт; ориентируйтесь на `ctest --test-dir .build/mock -N`.
+- Host: `./build.sh mock Debug && ctest --test-dir .build/mock --output-on-failure` — наборы: ядро, IPC, память, таймеры, NVS, OTA/метаданные, boot, power, watchdog, net/W5500, RNDIS, MQTT/HTTP/DNS/SNTP, TLS, USB, littlefs, shell, RTC, Rust bridge, тесты платформы. Для новых изменений число растёт; ориентируйтесь на `ctest --test-dir .build/mock -N`.
 - Fuzz (`MCFRAME_FUZZ=ON`, Clang/libFuzzer): цели `fuzz_http_url`, `fuzz_ota_payload` и расширяемый набор (OTA-декодер, DHCP/DNS/HTTP/MQTT/RNDIS/SNTP и др.); в CI каждая цель гоняется `-runs=2000` на корпусе. Сборка в `.build/fuzz/tests/fuzz/`.
-- Coverage: `./tools/coverage.sh .build/coverage` (gcovr), минимум 60% в CI; coverage собирается без санитайзеров. Sanitizers: `-DMCFRAME_SANITIZE=ON` (mock, по умолчанию OFF; CI явно включает ASan/UBSan в `mock` Debug и отдельной задаче `sanitizers`). 32-bit: `-DMCFRAME_32BIT=ON` (mock, multilib).
-- CI (`.github/workflows/`): mock Debug/Release; mock-32bit; матрица опций (`MCFRAME_MAX_CORES` с проверкой значения, `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, `MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR`, лимиты задач/приоритетов/NVS); `target_plan.py --check`; проверка `sdkconfig.defaults`; `BUILD_TESTING=OFF`; установка SDK с внешним потребителем; stm32 F4/G4 phase2/phase3; signed boot F1/G4; sanitizers; сборка C3 в ESP-IDF 6.0.2 и проверки проекта; mcflash-тесты; stm32-cross (flat/shell/slot, бюджеты 20K/52K/128K); Rust host+ARM; mbedTLS host/компиляция; fuzz-smoke; coverage.
+- Coverage: `./tools/coverage.sh .build/coverage` (gcovr), минимум 60% в CI; coverage собирается без санитайзеров. Sanitizers: `-DMCFRAME_SANITIZE=ON` (mock, по умолчанию OFF; CI включает ASan/UBSan в `mock` Debug и `mock-32bit`; отдельной задачи `sanitizers` нет). 32-bit: `-DMCFRAME_32BIT=ON` (mock, multilib).
+- CI (`.github/workflows/ci.yml`): `mock` Debug (ASan/UBSan)/Release; `mock-32bit`; матрица опций (`MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, `MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR`, лимиты задач/приоритетов/NVS); `smp-rejected` (configure с `MCFRAME_MAX_CORES=2` и прямая компиляция `os_config.hpp` должны падать); `target_plan.py --check`; проверка `sdkconfig.defaults`; `BUILD_TESTING=OFF`; установка SDK с внешними потребителями `MCFrame::MCFrame` и `MCFrame::Tls`; `stm32` F1 flat/shell/slot + Debug slot с бюджетами 20K/52K; `stm32-phase2` F4/G4 phase2/phase3 (включая Debug и проверку LTO G4); signed boot F1/G4; сборка C3 в ESP-IDF 6.0.2 и проверки проекта; mcflash-тесты; Rust host+ARM; mbedTLS host/компиляция; fuzz-smoke; coverage.
 
 ## <a id="hil"></a>HIL
 
@@ -644,7 +651,8 @@ embed::rust::run();        // если Rust-приложение слинков�
 - W5500: линк (`link_up`/`wait_link`), DHCP (`use_dhcp`), DNS/IP, TCP-сервер (listen/accept/`rearm`, `peer`), HTTP-клиент, обрыв/возврат кабеля, `irq_pending`.
 - F4/G4 USB: дескрипторы, SET_ADDRESS/CONFIG/INTERFACE, CDC (echo/shell, line coding), DFU (DNLOAD/MANIFEST/GETSTATUS/UPLOAD), MSC (READ/WRITE/CSW, hotplug), composite CDC+DFU; G4 PMA/BCDR.
 - C3 TLS: CA, HTTPS GET/MQTT, отказ при неверном CA/host, переподключение после потери Wi-Fi.
-- RNDIS: DHCP/ARP/ICMP на хосте, control-запросы (INITIALIZE/QUERY/SET/RESET/filter), TCP через `RndisFactory` (включая FIN после данных), HTTP.
-- BLE: подключение, discovery, read/write, CCCD/notify, провижининг; пейринг/bonding и произвольный GATT-сервер — не реализованы (проверять только штатный провижининг).
+- RNDIS: DHCP/ARP/ICMP на хосте, control-запросы (INITIALIZE/QUERY/SET/RESET/filter), TCP через `RndisFactory` (включая FIN после данных), HTTP; `rndis_lwip` экспериментальный, в сборку не входит и HIL не покрывается.
+- BLE: подключение, discovery, read/write, CCCD/notify, штатный провижининг; pairing (Mitm, passkey в serial-консоли) для провижининга реализован, bonding настраивается драйвером, но в приложении C3 выключен; произвольный GATT-сервер не поддерживается.
 - SD/littlefs: `Card::init`, mount/format, чтение/запись/erase, потеря питания, общий SPI1 с W5500 (lock/CS).
-- C3: `wifi` (маскированный пароль), `wifi scan`, сохранение пароля при `CONFIG_NVS_ENCRYPTION`, HTTPS-OTA, BLE-провижининг.
+- C3: `wifi` (маскированный пароль), `wifi scan`, сохранение пароля при `CONFIG_NVS_ENCRYPTION` (в sdkconfig.defaults включено), HTTPS-OTA (проверка сертификата, health-check 60 с, откат), BLE-провижининг с Mitm-pairing.
+- F1/F4/G4 RTC и STOP: на F1 RTC работает без `MCFRAME_STM32_DEEP_SLEEP`, STOP с флагом просыпается по RTC wakeup, F4/G4 восстанавливают PLL/делители и время после STOP.
