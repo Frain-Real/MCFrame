@@ -22,6 +22,18 @@
 #define MCFRAME_TEST_HOOKS 0
 #endif
 
+/// Минимальный размер стека задачи в словах: стартовый фрейм пишется ниже
+/// вершины, поэтому слишком маленький стек затирал бы память до его начала.
+/// ARMv7-M: 16 слов базового фрейма (8 исключение + 8 R4-R11), 50 слов с FPU
+/// (16 + 18 S0-S15/FPSCR + 16 S16-S31). Mock трактует фрейм как 4 слова.
+#ifndef MCFRAME_MIN_STACK_WORDS
+  #if defined(MCFRAME_ARCH_FPU) && (MCFRAME_ARCH_FPU != 0)
+    #define MCFRAME_MIN_STACK_WORDS 50u
+  #else
+    #define MCFRAME_MIN_STACK_WORDS 16u
+  #endif
+#endif
+
 namespace embed::config {
 
     inline constexpr unsigned kMaxCores = MCFRAME_MAX_CORES;
@@ -29,6 +41,8 @@ namespace embed::config {
     inline constexpr unsigned kMaxPriority = MCFRAME_MAX_PRIORITIES;
 
     inline constexpr uint32_t kTimeSliceTicks = MCFRAME_TIME_SLICE_TICKS;
+
+    inline constexpr uint32_t kMinStackWords = MCFRAME_MIN_STACK_WORDS;
 
     static_assert(kMaxCores >= 1u, "MCFRAME_MAX_CORES должен быть >= 1");
     static_assert(kMaxCores <= 16u, "MCFRAME_MAX_CORES разумно ограничить 16");

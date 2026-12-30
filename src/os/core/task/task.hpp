@@ -88,7 +88,9 @@ namespace embed {
                     uint32_t stack_words, uint32_t priority = 0,
                     task_type type = task_type::static_task,
                     uint32_t core = kAnyCore) noexcept {
-            if (entry == nullptr || stack_words == 0u) return Status::InvalidArg;
+            if (entry == nullptr || stack_words < config::kMinStackWords) {
+                return Status::InvalidArg;
+            }
             if (state_ != task_state::idle && state_ != task_state::done) {
                 return Status::Busy;
             }

@@ -72,7 +72,7 @@ Status scheduler::create_idle_task() noexcept {
 
 bool scheduler::add_task(TaskHandler t, uint32_t* stack, Size stack_words,
                          uint32_t core_id) noexcept {
-    if (!t || !stack || stack_words == 0u) return false;
+    if (!t || !stack || stack_words < config::kMinStackWords) return false;
 
     Lock lock;
     if (!initialized_)            return false;

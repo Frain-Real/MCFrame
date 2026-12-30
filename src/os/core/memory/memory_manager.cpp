@@ -307,7 +307,7 @@ uint32_t* embed::memory_manager::task_stack_init(TaskHandler t, uint32_t* stack,
 #if MCFRAME_TEST_HOOKS
     if (heap_hook_ != nullptr) heap_hook_(heap_hook_ctx_);
 #endif
-    if (!t || !stack || words == 0u) return nullptr;
+    if (!t || !stack || words < config::kMinStackWords) return nullptr;
 
     // Запись учёта: 1) по задаче; 2) по базе стека (регион stack_alloc());
     // 3) первая полностью свободная (статический массив).

@@ -526,6 +526,32 @@ void test_stack_pool() {
 }
 
 // Сон -> тик -> пробуждение: прежде задача могла уйти в sleep_list и не вернуться.
+void test_min_stack_words() {
+    (void)std::puts("minimum stack words:");
+
+    using embed::Status;
+    using embed::task;
+
+    auto body = [](void*) noexcept {};
+    static task small;
+    small.reset();
+    check("init со stack_words=8 -> InvalidArg",
+          small.init(body, nullptr, "small", 8u, 0u) == Status::InvalidArg);
+    check("init со stack_words=kMinStackWords-1 -> InvalidArg",
+          small.init(body, nullptr, "small", embed::config::kMinStackWords - 1u, 0u)
+              == Status::InvalidArg);
+    check("init с минимальным стеком -> Ok",
+          small.init(body, nullptr, "min", embed::config::kMinStackWords, 0u)
+              == Status::Ok);
+
+    // add_task тоже проверяет размер стека до task_stack_init().
+    static uint32_t stack[32];
+    check("add_task со stack_words=8 отклонён",
+          !embed::scheduler::instance().add_task(&small, stack, 8u));
+    check("task_stack_init со stack_words=8 -> nullptr",
+          embed::g_memory_manager.task_stack_init(&small, stack, 8u) == nullptr);
+}
+
 void test_sleep_wake() {
     (void)std::puts("sleep / wake:");
     using embed::Status;
@@ -1020,6 +1046,7 @@ int main() {
     test_heap_coalesce();
     test_scheduler();
     test_stack_pool();
+    test_min_stack_words();
     test_sleep_wake();
     test_wake_before_block();
     test_remove_current_and_exit();
