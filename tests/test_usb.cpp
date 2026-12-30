@@ -351,6 +351,33 @@ void test_dfu() {
     check("CLRSTATUS resets download",
           dev.setup(mk(0x21, 4)) == Status::Ok && dfu.size() == 0u &&
           dfu.state() == usb::dfu::Dfu::State::DfuIdle);
+
+    // UPLOAD по wValue (номер блока по 64 Б), лимит и сброс курсора в DfuIdle.
+    uint8_t image100[100]{};
+    for (Size i = 0u; i < sizeof(image100); ++i) image100[i] = static_cast<uint8_t>(i + 1u);
+    check("DFU DNLOAD block 0", dev.setup(mk(0x21, 1, 0, 0, 64), image100, 64u) == Status::Ok &&
+          dfu.size() == 64u);
+    check("DFU GETSTATUS block 0", dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DnloadIdle);
+    check("DFU DNLOAD block 1",
+          dev.setup(mk(0x21, 1, 1, 0, 36), image100 + 64, 36u) == Status::Ok &&
+          dfu.size() == 100u);
+    check("DFU GETSTATUS block 1", dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DnloadIdle);
+    check("DFU UPLOAD block 0 wValue=0",
+          dev.setup(mk(0xA1, 2, 0, 0, 64)) == Status::Ok && hal.ep0_len == 64u &&
+          std::memcmp(hal.ep0, image100, 64) == 0);
+    check("DFU UPLOAD block 1 wValue=1",
+          dev.setup(mk(0xA1, 2, 1, 0, 64)) == Status::Ok && hal.ep0_len == 36u &&
+          std::memcmp(hal.ep0, image100 + 64, 36) == 0);
+    check("DFU UPLOAD block past end rejected",
+          dev.setup(mk(0xA1, 2, 2, 0, 64)) == Status::NotFound);
+    check("DFU GETSTATUS after UPLOAD back to DfuIdle",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DfuIdle);
+    check("DFU UPLOAD from DfuIdle resets cursor and keeps limit",
+          dev.setup(mk(0xA1, 2, 0, 0, 64)) == Status::Ok && hal.ep0_len == 64u &&
+          std::memcmp(hal.ep0, image100, 64) == 0);
 }
 
 void test_interface_requests() {
@@ -521,6 +548,19 @@ void test_dfu_storage() {
     check("DFU new DNLOAD after manifest starts clean",
           dev.setup(mk(0x21, 1, 0, 0, 4), image, 4u) == Status::Ok &&
           dfu.size() == 4u && mem[0] == 1u && mem[3] == 4u);
+    check("DFU storage GETSTATUS then UPLOAD block 0",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DnloadIdle &&
+          dev.setup(mk(0xA1, 2, 0, 0, 4)) == Status::Ok &&
+          hal.ep0_len == 4u && hal.ep0[0] == 1u && hal.ep0[3] == 4u);
+    check("DFU storage GETSTATUS after UPLOAD returns to DfuIdle",
+          dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok &&
+          dfu.state() == usb::dfu::Dfu::State::DfuIdle);
+    check("DFU storage UPLOAD from DfuIdle reads from start",
+          dev.setup(mk(0xA1, 2, 0, 0, 4)) == Status::Ok &&
+          hal.ep0_len == 4u && hal.ep0[0] == 1u && hal.ep0[3] == 4u);
+    check("DFU storage UPLOAD block 1 out of range",
+          dev.setup(mk(0xA1, 2, 1, 0, 4)) == Status::NotFound);
 }
 
 void test_cdc_transport() {

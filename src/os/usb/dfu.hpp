@@ -44,22 +44,28 @@ public:
                     state_ != State::UploadIdle) {
                     return Status::InvalidArg;
                 }
-                if (upload_pos_ >= size_) return Status::NotFound;
-                Size n = size_ - upload_pos_;
+                // DFU 1.1: wValue — номер блока; размер блока фиксирован
+                // размером буфера загрузки (wLength может быть меньше).
+                if (s.value > 0xFFFFu) return Status::InvalidArg;
+                const Size block = sizeof(upload_buf_);
+                const Size base = static_cast<Size>(s.value) * block;
+                if (base >= size_) return Status::NotFound;
+                Size n = size_ - base;
                 if (n > s.length) n = s.length;
-                if (n > sizeof(upload_buf_)) n = sizeof(upload_buf_);
+                if (n > block) n = block;
+                if (n == 0u) return Status::InvalidArg;
                 if (target_ != nullptr) {
-                    if (target_->read(upload_pos_, upload_buf_, n) != Status::Ok) {
+                    if (target_->read(static_cast<uint32_t>(base), upload_buf_, n) != Status::Ok) {
                         state_ = State::Error;
                         status_code_ = 1u;
                         return Status::HardwareError;
                     }
                     in = upload_buf_;
                 } else {
-                    in = data_ + upload_pos_;
+                    in = data_ + base;
                 }
                 in_len = n;
-                upload_pos_ += n;
+                upload_pos_ = base + n;
                 state_ = State::UploadIdle;
                 return Status::Ok;
             }
@@ -67,6 +73,8 @@ public:
                 // DFU 1.1: GETSTATUS завершает SYNC-состояния.
                 if (state_ == State::DnloadSync) {
                     state_ = State::DnloadIdle;
+                    upload_pos_ = 0u;
+                    size_ = offset_;
                 } else if (state_ == State::ManifestSync) {
                     state_ = State::Manifest;
                     const Status st = finish_manifest();
@@ -78,6 +86,10 @@ public:
                     }
                 } else if (state_ == State::UploadIdle) {
                     state_ = State::DfuIdle;
+                    // В DfuIdle UPLOAD снова читает с начала; лимит — принятые
+                    // данные (offset_), а не оставшийся курсор.
+                    upload_pos_ = 0u;
+                    size_ = offset_;
                 }
                 status_[0] = status_code_;
                 status_[1] = 0u; status_[2] = 0u; status_[3] = 0u;
@@ -182,6 +194,7 @@ private:
         }
         offset_ += out_len;
         size_ = offset_;
+        upload_pos_ = 0u;
         state_ = State::DnloadSync;
         status_code_ = 0u;
         return Status::Ok;
