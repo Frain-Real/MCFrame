@@ -480,6 +480,38 @@ void test_http() {
     check("case-insensitive chunked",
           c.get(f4, "http://example.com/", r4, sink, &st4, 100u) == Status::Ok);
     check("case-insensitive chunked body", n4 == 5u && std::strcmp(body4, "hello") == 0);
+
+    // Размер chunk-сегмента разбирается с проверкой переполнения, а мусор
+    // после hex-цифр (кроме chunk-ext) отвергается.
+    MockFactory f5;
+    const char chunk_overflow[] =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "FFFFFFFFFFFFFFFFF\r\n";
+    f5.tcp.push(chunk_overflow, sizeof(chunk_overflow) - 1u);
+    http::Response r5{};
+    check("chunk size overflow rejected",
+          c.get(f5, "http://example.com/", r5) == Status::Corruption);
+
+    MockFactory f6;
+    const char chunk_junk[] =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5z\r\nhello\r\n";
+    f6.tcp.push(chunk_junk, sizeof(chunk_junk) - 1u);
+    http::Response r6{};
+    check("chunk size trailing junk rejected",
+          c.get(f6, "http://example.com/", r6) == Status::Corruption);
+
+    MockFactory f7;
+    const char chunk_ext[] =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "5;ext=1\r\nhello\r\n0\r\n\r\n";
+    f7.tcp.push(chunk_ext, sizeof(chunk_ext) - 1u);
+    char body7[16]{};
+    Size n7 = 0u;
+    std::pair<char*, Size*> st7{body7, &n7};
+    http::Response r7{};
+    check("chunk extension accepted",
+          c.get(f7, "http://example.com/", r7, sink, &st7, 100u) == Status::Ok);
+    check("chunk extension body", n7 == 5u && std::strcmp(body7, "hello") == 0);
 }
 
 void test_sntp() {
