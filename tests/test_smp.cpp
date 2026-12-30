@@ -130,12 +130,51 @@ void test_remove_task_other_core() {
                                  s.task_count(), 1u);
 }
 
+void test_remote_wakeup_preempts() {
+    (void)std::puts("wakeup on another core:");
+
+    using embed::Status;
+    using embed::scheduler;
+    using embed::task;
+
+    // Продолжаем сессию previous test: ядро 0 на idle, ядро 1 на fallback.
+    scheduler& s = scheduler::instance();
+    static task high;
+    static uint32_t high_stack[96];
+    check("high init",
+          high.init(&body, nullptr, "high", 96u, 1u, embed::task_type::static_task, 1u) == Status::Ok);
+    check("add high на ядро 1", s.add_task(&high, high_stack, 96u, 1u));
+
+    embed::mock_platform::set_current_core(1u);
+    s.context_switch();
+    check("ядро 1: high стала текущей", s.current_task() == &high);
+    check("sleep high", s.sleep_for(4u) == Status::Ok);
+    check("high спит", high.is_sleeping());
+    s.context_switch();
+    check("ядро 1: high спит, работает fallback", s.current_task() != nullptr);
+
+    embed::mock_platform::set_current_core(0u);
+    embed::mock_platform::reset_ipi_counters();
+    const embed::Size switches_before = s.switch_requests();
+    check("wakeup high с ядра 0", s.wakeup(&high, 1u) == Status::Ok);
+    check_eq<unsigned long long>("IPI целевому ядру 1",
+                                 embed::mock_platform::ipi_count(1u), 1u);
+    check_eq<unsigned long long>("ядро 0 не слало локальный запрос",
+                                 s.switch_requests(), switches_before);
+    check("high снова готова", high.is_ready());
+
+    // Уборка: high снята с очереди ядра 1, fallback остаётся текущей.
+    check("remove high", s.remove_task(&high) == Status::Ok);
+    check_eq<unsigned long long>("осталась одна задача", s.task_count(), 1u);
+}
+
 }
 
 int main() {
     (void)std::puts("=== MCFrame SMP tests ===");
     test_ipi_contract();
     test_remove_task_other_core();
+    test_remote_wakeup_preempts();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {

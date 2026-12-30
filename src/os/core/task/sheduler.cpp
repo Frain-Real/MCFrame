@@ -509,7 +509,7 @@ Status scheduler::set_priority_locked(TaskHandler t, uint32_t priority,
             return Status::Fault;
         }
         requeued = true;
-        if (i == P().current_core()) check_preempt(cores_[i]);
+        check_preempt(cores_[i]);
         break;
     }
 
@@ -671,14 +671,20 @@ Size scheduler::task_snapshot(TaskHandler* out, Size max) noexcept {
 
 void scheduler::check_preempt(core_state& core) noexcept {
     // current обнулён remove_task() с другого ядра — нужен немедленный запрос (IPI).
-    if (core.current == nullptr) {
-        request_context_switch();
-        return;
+    bool needed = (core.current == nullptr);
+    if (!needed && core.current->is_running()) {
+        TaskHandler next = pick_next(core);
+        needed = (next != nullptr && next->priority() < core.current->priority());
     }
-    if (!core.current->is_running()) return;
-    TaskHandler next = pick_next(core);
-    if (next && next->priority() < core.current->priority()) {
+    if (!needed) return;
+
+    // trigger_context_switch() действует только на ТЕКУЩЕЕ ядро. Для чужого
+    // ядра планировщик обязан послать ему IPI, иначе пробуждение/повышение
+    // приоритета не приведёт к вытеснению на целевом ядре.
+    if (core.core_id == P().current_core()) {
         request_context_switch();
+    } else if (P().send_ipi != nullptr) {
+        (void)P().send_ipi(core.core_id);
     }
 }
 
