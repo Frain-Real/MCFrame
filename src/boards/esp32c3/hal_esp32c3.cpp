@@ -168,6 +168,8 @@ Status Uart::write(const void* data, Size len, Size& written, Timeout) noexcept 
 }
 
 Status Spi::configure(const hal::SpiConfig& cfg) noexcept {
+    if (cfg.hz == 0u || cfg.mode > 3u) return Status::InvalidArg;
+
     spi_bus_config_t bus{};
     bus.mosi_io_num = mosi_;
     bus.miso_io_num = miso_;
@@ -178,12 +180,23 @@ Status Spi::configure(const hal::SpiConfig& cfg) noexcept {
     const esp_err_t st = spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
     if (st != ESP_OK && st != ESP_ERR_INVALID_STATE) return Status::HardwareError;
 
+    // Переконфигурация должна применять новые clock/mode/flags, а не
+    // оставлять устройство с параметрами первого configure().
+    if (dev_ != nullptr) {
+        (void)spi_bus_remove_device(dev_);
+        dev_ = nullptr;
+    }
+
     spi_device_interface_config_t dev{};
     dev.clock_speed_hz = static_cast<int>(cfg.hz);
     dev.mode = cfg.mode;
     dev.spics_io_num = -1;
     dev.queue_size = 1;
-    if (dev_ == nullptr && spi_bus_add_device(SPI2_HOST, &dev, &dev_) != ESP_OK) {
+    if (!cfg.msb_first) {
+        dev.flags = SPI_DEVICE_TXBIT_LSBFIRST | SPI_DEVICE_RXBIT_LSBFIRST;
+    }
+    if (spi_bus_add_device(SPI2_HOST, &dev, &dev_) != ESP_OK) {
+        dev_ = nullptr;
         return Status::HardwareError;
     }
     return Status::Ok;
