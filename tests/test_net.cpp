@@ -511,9 +511,15 @@ public:
     }
     Status resolve(const char* host, net::Endpoint& out) noexcept override {
         if (host == nullptr || host[0] == '\0') return Status::InvalidArg;
-        out.addr[0] = 127; out.addr[1] = 0; out.addr[2] = 0; out.addr[3] = 1;
+        if (fail_host != nullptr && std::strcmp(host, fail_host) == 0) {
+            return Status::NotFound;
+        }
+        out.addr[0] = 127; out.addr[1] = 0; out.addr[2] = 0;
+        out.addr[3] = (distinct_hosts && std::strcmp(host, "b.example") == 0) ? 2u : 1u;
         return Status::Ok;
     }
+    const char* fail_host = nullptr;
+    bool distinct_hosts = false;
     ScriptSocket sockets[kMax];
 };
 
@@ -625,6 +631,71 @@ void test_tls_slots_and_hosts() {
         a->close();
         if (ctx.b != nullptr) ctx.b->close();
         check("sessions released", !provider.any_used());
+    }
+    // Обратный порядок resolve: привязка идёт по Endpoint, а не по номеру слота.
+    {
+        TlsBaseFactory base;
+        base.distinct_hosts = true;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep_a{};
+        Endpoint ep_b{};
+        ep_a.port = 443u;
+        ep_b.port = 443u;
+        Socket* a = nullptr;
+        Socket* b = nullptr;
+        check("reverse create A", tls.create(Protocol::Tcp, a) == Status::Ok && a != nullptr);
+        check("reverse create B", tls.create(Protocol::Tcp, b) == Status::Ok &&
+              b != nullptr && b != a);
+        check("resolve B first", tls.resolve("b.example", ep_b) == Status::Ok &&
+              ep_b.addr[3] == 2u);
+        check("resolve A second", tls.resolve("a.example", ep_a) == Status::Ok &&
+              ep_a.addr[3] == 1u);
+        check("connect A reverse", a != nullptr && a->connect(ep_a, 100u) == Status::Ok);
+        check("connect B reverse", b != nullptr && b->connect(ep_b, 100u) == Status::Ok);
+        check("reverse hostname A", std::strcmp(provider.sessions[0].host_name, "a.example") == 0);
+        check("reverse hostname B", std::strcmp(provider.sessions[1].host_name, "b.example") == 0);
+        a->close();
+        b->close();
+    }
+    // Неудачный resolve не должен оставлять «висящий» hostname ни в слоте,
+    // ни в очереди для следующего create.
+    {
+        TlsBaseFactory base;
+        base.fail_host = "bad.example";
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* a = nullptr;
+        Socket* check_slot = nullptr;
+        check("failed-resolve create A", tls.create(Protocol::Tcp, a) == Status::Ok &&
+              a != nullptr);
+        check("failed resolve", tls.resolve("bad.example", ep) == Status::NotFound);
+        check("connect after failed resolve", a != nullptr &&
+              a->connect(ep, 100u) == Status::Ok);
+        check("failed resolve not bound", !provider.sessions[0].host_seen &&
+              provider.sessions[0].host_name[0] == '\0');
+        a->close();
+
+        // Оба слота заняты, resolve падает, затем слот освобождается и
+        // создаётся новый сокет — старый host не должен «переползти».
+        check("failed-pending create A", tls.create(Protocol::Tcp, a) == Status::Ok);
+        check("failed-pending create B", tls.create(Protocol::Tcp, check_slot) == Status::Ok &&
+              check_slot != nullptr);
+        check("failed pending resolve", tls.resolve("bad.example", ep) == Status::NotFound);
+        a->close();
+        Socket* c = nullptr;
+        check("failed-pending create C", tls.create(Protocol::Tcp, c) == Status::Ok &&
+              c != nullptr);
+        Endpoint remote{};
+        remote.port = 443u;
+        check("connect C after failed pending", c != nullptr &&
+              c->connect(remote, 100u) == Status::Ok);
+        check("failed pending not bound", !provider.sessions[0].host_seen &&
+              provider.sessions[0].host_name[0] == '\0');
+        c->close();
+        check_slot->close();
     }
 }
 
