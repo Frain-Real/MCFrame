@@ -327,6 +327,20 @@ int main() {
     rst = t != nullptr ? t->recv(rbuf, 3u, rgot, 50u) : Status::Unavailable;
     check("tcp delivers after gap", rst == Status::Ok && rgot == 3u &&
           rbuf[0] == 'O' && rbuf[1] == 'K' && rbuf[2] == '!');
+
+    const uint8_t tail[3] = {'B', 'Y', 'E'};
+    peer.send_tcp(0x19u, peer.host_seq, tail, sizeof(tail));
+    peer.host_seq += static_cast<uint32_t>(sizeof(tail)) + 1u;    // данные и FIN
+    tf = last_tcp(hal);
+    check("tcp fin data acked", tf.ok && tf.checksum_ok && tf.flags == 0x10u &&
+          tf.ack == peer.host_seq && tf.window == 8189u);
+    rgot = 0u;
+    rst = t != nullptr ? t->recv(rbuf, 3u, rgot, 50u) : Status::Unavailable;
+    check("tcp fin data delivered", rst == Status::Ok && rgot == 3u &&
+          rbuf[0] == 'B' && rbuf[1] == 'Y' && rbuf[2] == 'E');
+    rgot = 0u;
+    rst = t != nullptr ? t->recv(rbuf, 1u, rgot, 50u) : Status::Unavailable;
+    check("tcp closed after fin", rst == Status::Unavailable && rgot == 0u);
     if (t != nullptr) t->close();
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
