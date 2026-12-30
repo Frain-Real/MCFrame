@@ -3,9 +3,9 @@
 #
 #   ./build.sh                 # mock (ПК), конфигурация Debug
 #   ./build.sh stm32           # прошивка STM32F103
-#   ./build.sh stm32f4         # Phase 0 stub (прошивка — Phase 2)
-#   ./build.sh stm32g4         # Phase 0 stub
-#   ./build.sh esp32c3         # Phase 0 stub (нужен ESP-IDF toolchain)
+#   ./build.sh stm32f4         # STM32F407, Phase 3 (self-test phase2/phase3)
+#   ./build.sh stm32g4         # STM32G431, Phase 3 (self-test phase2/phase3)
+#   ./build.sh esp32c3         # ESP32-C3, Phase 7 stub (нужен ESP-IDF toolchain)
 #   ./build.sh mock Release    # mock, конфигурация Release
 #   ./build.sh mock Debug -DMCFRAME_SANITIZE=ON   # host-тесты с ASan/UBSan
 #
@@ -29,11 +29,16 @@
 # Явно: -DMCFRAME_LTO=ON|OFF|AUTO
 set -euo pipefail
 
+# Корень репозитория — по пути к скрипту, а не по текущему каталогу:
+# ./build.sh должен работать и при вызове из другого места.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd -- "${SCRIPT_DIR}"
+
 TARGET="${1:-mock}"
 BUILD_TYPE="${2:-Debug}"
 EXTRA_CMAKE_ARGS=("${@:3}")
 BUILD_DIR=".build/${TARGET}"
-TOOLCHAIN="$(pwd)/cmake/toolchain-${TARGET}.cmake"
+TOOLCHAIN="${SCRIPT_DIR}/cmake/toolchain-${TARGET}.cmake"
 
 if [[ ! -f "${TOOLCHAIN}" ]]; then
     echo "Неизвестная платформа: ${TARGET}" >&2
@@ -50,25 +55,29 @@ for arg in ${EXTRA_CMAKE_ARGS[@]+"${EXTRA_CMAKE_ARGS[@]}"}; do
 done
 
 if [[ "${TARGET}" == "esp32c3" ]]; then
-    # Phase 0: при отсутствии RISC-V toolchain CMake возьмёт host-компилятор
-    # только для регистрации stub-цели. Реальная прошивка — Phase 4.
+    # C3 в матрице — Phase 7. При отсутствии RISC-V toolchain CMake возьмёт
+    # host-компилятор только для регистрации stub-цели; реальная прошивка —
+    # ESP-IDF-проект firmware/esp32c3.
     command -v riscv32-esp-elf-gcc >/dev/null 2>&1 || {
-        echo "Phase 0: riscv32-esp-elf-gcc не найден — C3 stub на host-компиляторе." >&2; }
+        echo "Phase 7: riscv32-esp-elf-gcc не найден — C3 stub на host-компиляторе." >&2; }
 elif [[ "${TARGET}" != "mock" ]]; then
     command -v arm-none-eabi-gcc >/dev/null 2>&1 || {
         echo "Не найден arm-none-eabi-gcc" >&2
         echo "Ubuntu/Debian: sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib" >&2
         exit 1; }
 
-    # LTO нужен только для реальных ARM-прошивок; Phase 0 stub F4/G4 не
-    # линкуется, поэтому gcc-ar для них пока не требуется.
-    if [[ "${TARGET}" == "stm32" &&
-          "${BUILD_TYPE}" != "Debug" && "${LTO_DISABLED}" -eq 0 ]]; then
-        command -v arm-none-eabi-gcc-ar >/dev/null 2>&1 || {
-            echo "Не найден arm-none-eabi-gcc-ar — он нужен для LTO." >&2
-            echo "Соберите Debug или добавьте аргумент -DMCFRAME_LTO=OFF." >&2
-            exit 1; }
-    fi
+    # LTO собирает ARM-цели (stm32, stm32f4, stm32g4) не в Debug; для этого
+    # нужен gcc-ar.
+    case "${TARGET}" in
+        stm32|stm32f4|stm32g4)
+            if [[ "${BUILD_TYPE}" != "Debug" && "${LTO_DISABLED}" -eq 0 ]]; then
+                command -v arm-none-eabi-gcc-ar >/dev/null 2>&1 || {
+                    echo "Не найден arm-none-eabi-gcc-ar — он нужен для LTO." >&2
+                    echo "Соберите Debug или добавьте аргумент -DMCFRAME_LTO=OFF." >&2
+                    exit 1; }
+            fi
+            ;;
+    esac
 fi
 
 # Первый запуск: коротко объясняем, что нужно и что появится.
@@ -92,13 +101,14 @@ if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
             echo "  Образ со слотами и OTA: ./build.sh stm32 Release -DMCFRAME_IMAGE=slot"
             ;;
         stm32f4|stm32g4)
-            echo "  Нужны: arm-none-eabi-gcc; для прошивки — st-flash/OpenOCD."
+            echo "  STM32F4/G4 — Phase 3; нужны: arm-none-eabi-gcc;"
+            echo "  для Release/LTO — arm-none-eabi-gcc-ar; для прошивки — st-flash/OpenOCD."
             echo "  Соберутся self-test ${BUILD_DIR}/firmware/phase2/phase2_fw.elf,"
             echo "             ${BUILD_DIR}/firmware/phase3/phase3_fw.elf и загрузчик."
             ;;
         esp32c3)
-            echo "  Phase 0 stub: достаточно cmake и компилятора C++;"
-            echo "          для реальной сборки — ESP-IDF (firmware/esp32c3)."
+            echo "  Phase 7 stub: достаточно cmake и компилятора C++;"
+            echo "          реальная прошивка — ESP-IDF (firmware/esp32c3)."
             echo "  Проверка матрицы: python3 tools/target_plan.py --target esp32c3"
             ;;
     esac
@@ -164,9 +174,9 @@ elif [[ "${TARGET}" == "stm32f4" || "${TARGET}" == "stm32g4" ]]; then
     echo "  Phase 2 self-test: ${BUILD_DIR}/firmware/phase2/phase2_fw.elf"
     echo "  Phase 3 self-test: ${BUILD_DIR}/firmware/phase3/phase3_fw.elf"
     echo "  загрузчик:         ${BUILD_DIR}/bootloader_fw.bin/.hex"
-    echo "Ядро/SysTick/FPU и периферия; прошивка — Phase 2/3."
+    echo "Ядро/SysTick/FPU и периферия; цель — Phase 3."
 else
-    echo "Phase 0 stub: ${TARGET} зарегистрирован."
-    echo "Прошивка/драйверы появятся в Phase 4 (C3)."
+    echo "Phase 7 stub: ${TARGET} зарегистрирован."
+    echo "Прошивка/драйверы — ESP-IDF-проект firmware/esp32c3 (Phase 7)."
     echo "Проверка матрицы: python3 tools/target_plan.py --target ${TARGET}"
 fi

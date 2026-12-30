@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""tools/target_plan.py — Phase 0 target matrix.
+"""tools/target_plan.py — матрица целей и их текущих фаз.
 
 Проверяет, что комбинация target/arch/soc/board/kernel допустима и что
 toolchain-файл существует. Не собирает прошивку и не требует кросс-компилятора:
-для F407/G431/C3 на Phase 0 это plan-проверка.
+для F407/G431/C3 это plan-проверка, а фазы берутся из TARGETS ниже.
 
     python3 tools/target_plan.py
     python3 tools/target_plan.py --target stm32f4
@@ -75,7 +75,7 @@ def print_table() -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="MCFrame Phase 0 target matrix")
+    ap = argparse.ArgumentParser(description="MCFrame target matrix")
     ap.add_argument("--target", help="проверить одну цель")
     ap.add_argument("--check", action="store_true", help="проверить все цели")
     ap.add_argument("--json", action="store_true", help="вывести JSON")
@@ -85,7 +85,7 @@ def main() -> int:
         print(json.dumps(TARGETS, ensure_ascii=False, indent=2))
         return 0
 
-    names = [args.target] if args.target else list(TARGETS)
+    names = [args.target] if args.target else (list(TARGETS) if args.check else [])
     failed = False
     for name in names:
         errors = check_target(name)

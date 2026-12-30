@@ -34,7 +34,7 @@ TLS для F4/G4 включается `MCFRAME_MBEDTLS=ON` (нужны сабм�
 ## Требования
 
 - Linux, CMake ≥ 3.20, Ninja или Make, git, gcc/g++ или clang.
-- Подмодули: `git submodule update --init --recursive` (mbedTLS, littlefs).
+- Подмодуль: `git submodule update --init --recursive` (mbedTLS; littlefs уже в репозитории).
 - Для TLS на F4/G4 — Python-зависимости из `requirements-mbedtls.txt` (удобно в venv).
 - ESP32-C3 — ESP-IDF 6.0.2 (в CI: образ `espressif/idf:v6.0.2`).
 - Rust — `nightly-2026-07-22` и `rust-src` (зафиксировано в `rust-toolchain.toml`).
