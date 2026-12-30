@@ -34,8 +34,12 @@ inline bool only_yes_remains(const char* p) noexcept {
 
 inline void write_status(Console& c, ota::Service& svc) noexcept {
     const ota::Stats st = svc.stats();
+    const ota::Config& cfg = svc.config();
     c.write("state=");
+    c.write(ota::proto::state_text(svc.state()));
+    c.write(" [code ");
     c.write_u32(static_cast<uint32_t>(svc.state()));
+    c.write("]");
     c.write(" session=");
     c.write(svc.session_active() ? "yes" : "no");
     c.write(" slot=");
@@ -44,7 +48,56 @@ inline void write_status(Console& c, ota::Service& svc) noexcept {
     c.write_u32(svc.next_offset());
     c.write("\n");
 
-    c.write("frames=");
+    c.write("ota: boot_slot=");
+    if (cfg.active_slot == ota::kSlotNone) {
+        c.write("unknown");
+    } else {
+        c.write_u32(cfg.active_slot);
+    }
+    c.write(" running_fw_version=");
+    c.write_u32(cfg.fw_version);
+    c.write(" signature=");
+    if (cfg.require_signature) {
+        c.write("required");
+    } else if (cfg.verify_signature != nullptr) {
+        c.write("enabled");
+    } else {
+        c.write("disabled");
+    }
+    c.write("\n");
+
+    for (uint8_t slot = 0u; slot < 2u; ++slot) {
+        ota::SlotRecord rec{};
+        const Status rs = svc.slot_record(slot, rec);
+        c.write("ota: slot ");
+        c.write_u32(slot);
+        c.write(": ");
+        if (rs == Status::NotFound) {
+            c.write("no record\n");
+        } else if (rs != Status::Ok) {
+            c.write("unavailable: ");
+            c.write(status_text(rs));
+            c.write(" [code ");
+            c.write_u32(static_cast<uint32_t>(rs));
+            c.write("]\n");
+        } else {
+            c.write("state=");
+            c.write(ota::proto::state_text(static_cast<ota::proto::State>(rec.state)));
+            c.write(" fw=");
+            c.write_u32(rec.fw_version);
+            c.write(" size=");
+            c.write_u32(rec.image_size);
+            c.write(" verified=");
+            c.write(rec.verified() ? "yes" : "no");
+            c.write(" signed=");
+            c.write((rec.flags & ota::kRecFlagSignOk) != 0u ? "yes" : "no");
+            c.write(" boot_attempts=");
+            c.write_u32(rec.boot_attempts);
+            c.write("\n");
+        }
+    }
+
+    c.write("ota: stats frames=");
     c.write_u32(st.frames);
     c.write(" bad=");
     c.write_u32(st.bad_frames);
@@ -54,8 +107,14 @@ inline void write_status(Console& c, ota::Service& svc) noexcept {
     c.write_u32(st.verify_ok);
     c.write(" verify_fail=");
     c.write_u32(st.verify_fail);
+    c.write(" signature_ok=");
+    c.write_u32(st.signature_ok);
+    c.write(" signature_fail=");
+    c.write_u32(st.signature_fail);
     c.write(" activations=");
     c.write_u32(st.activations);
+    c.write(" rollbacks=");
+    c.write_u32(st.rollbacks);
     c.write("\n");
 }
 
@@ -65,9 +124,17 @@ inline void cmd_ota(Console& c, const char* args) noexcept {
     auto& svc = ota::Service::instance();
     const char* p = ota_shell_detail::skip_spaces(args != nullptr ? args : "");
 
+    if (ota_shell_detail::word_is(p, "status", 6u)) {
+        p = ota_shell_detail::skip_spaces(p + 6u);
+        if (*p != '\0') {
+            c.write("usage: ota status\n");
+            return;
+        }
+    }
+
     if (*p == '\0') {
         if (!svc.initialized()) {
-            c.write("ota: not initialized\n");
+            c.write("ota: not initialized (call ota::Service::init first)\n");
             return;
         }
         ota_shell_detail::write_status(c, svc);
@@ -111,7 +178,10 @@ inline void cmd_ota(Console& c, const char* args) noexcept {
             c.write("ota: slot has no image record\n");
         } else {
             c.write("ota: activate failed: ");
+            c.write(status_text(st));
+            c.write(" [code ");
             c.write_u32(static_cast<uint32_t>(st));
+            c.write("]");
             c.write("\n");
         }
         return;
@@ -137,18 +207,21 @@ inline void cmd_ota(Console& c, const char* args) noexcept {
             c.write("ota: no rollback candidate\n");
         } else {
             c.write("ota: rollback failed: ");
+            c.write(status_text(st));
+            c.write(" [code ");
             c.write_u32(static_cast<uint32_t>(st));
+            c.write("]");
             c.write("\n");
         }
         return;
     }
 
-    c.write("usage: ota | ota activate <0|1> --yes | ota rollback --yes\n");
+    c.write("usage: ota [status] | ota activate <0|1> --yes | ota rollback --yes\n");
 }
 
 inline void add_ota_commands(Console& c) noexcept {
     static const Command cmds[] = {
-        {"ota", "OTA state; ota activate <slot> --yes | rollback --yes", &cmd_ota},
+        {"ota", "OTA status; ota status | activate <slot> --yes | rollback --yes", &cmd_ota},
     };
     (void)c.add(cmds, 1u);
 }

@@ -11,6 +11,7 @@
 #include "os/core/work/work_queue.hpp"
 #include "os/log/log.hpp"
 #include "os/shell/shell.hpp"
+#include "os/shell/shell_diag.hpp"
 #include "os/shell/shell_ota.hpp"
 #include "os/time/deferred_timer.hpp"
 #include "os/shell/shell_watchdog.hpp"
@@ -759,6 +760,123 @@ void test_shell_line_editor() {
     check("echo on: состояние", sh.echo());
 }
 
+struct DiagCtx {
+    bool available = true;
+    bool has_error = false;
+    embed::Status error = embed::Status::Ok;
+    const char* detail = nullptr;
+};
+
+bool fake_net_status(void* ctx, embed::shell::NetStatus& out) noexcept {
+    auto* c = static_cast<DiagCtx*>(ctx);
+    if (!c->available) {
+        out.detail = c->detail;
+        out.last_error = c->error;
+        out.has_last_error = true;
+        return false;
+    }
+    out.link = "up";
+    out.iface = "eth0";
+    out.dhcp = "bound";
+    out.address = "192.0.2.10";
+    out.gateway = "192.0.2.1";
+    out.dns = "192.0.2.53";
+    out.detail = c->detail;
+    out.last_error = c->error;
+    out.has_last_error = c->has_error;
+    return true;
+}
+
+const char* fake_rtc_source(void*) noexcept { return "LSE"; }
+const char* fake_wake_reason(void*) noexcept { return "RTC alarm"; }
+
+void test_diagnostics_commands() {
+    (void)std::puts("diagnostics commands:");
+
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+    embed::shell::add_diagnostics_commands(sh);
+    check("diagnostics: команды добавлены", sh.command_count() >= 8u);
+
+    sh.execute("power");
+    check("power: состояние", contains(out.buf, "power: initialized="));
+    check("power: RTC", contains(out.buf, "power: rtc backend="));
+    check("power: wake reason", contains(out.buf, "power: last wake reason="));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("net status");
+    check("net: без провайдера честно недоступен",
+          contains(out.buf, "no status provider configured"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("net nope");
+    check("net: неверная подкоманда", contains(out.buf, "usage: net status"));
+
+    embed::rtc::SoftBackend soft;
+    embed::rtc::WallClock::instance().attach(&soft);
+
+    DiagCtx ctx;
+    embed::shell::Diagnostics diag{};
+    diag.ctx = &ctx;
+    diag.net_status = &fake_net_status;
+    diag.rtc_source = &fake_rtc_source;
+    diag.wake_reason = &fake_wake_reason;
+    embed::shell::set_diagnostics_provider(diag);
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("power");
+    check("power: backend RTC", contains(out.buf, "backend=soft"));
+    check("power: источник RTC от провайдера", contains(out.buf, "source=LSE"));
+    check("power: wake reason от провайдера",
+          contains(out.buf, "last wake reason=RTC alarm"));
+
+    ctx.has_error = true;
+    ctx.error = embed::Status::Timeout;
+    ctx.detail = "DHCP offer not received";
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("net status");
+    check("net: link", contains(out.buf, "link=up"));
+    check("net: DHCP", contains(out.buf, "dhcp=bound"));
+    check("net: адрес", contains(out.buf, "address=192.0.2.10"));
+    check("net: маршрут", contains(out.buf, "gateway=192.0.2.1"));
+    check("net: DNS", contains(out.buf, "dns=192.0.2.53"));
+    check("net: таймаут человекочитаемо",
+          contains(out.buf, "timeout (no response from device)"));
+    check("net: код статуса", contains(out.buf, "[code 4]"));
+    check("net: detail", contains(out.buf, "DHCP offer not received"));
+
+    ctx.available = false;
+    ctx.error = embed::Status::Timeout;
+    ctx.detail = "link down";
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("net status");
+    check("net: unavailable", contains(out.buf, "net: status unavailable"));
+    check("net: причина недоступности", contains(out.buf, "link down"));
+    check("net: last error при отказе",
+          contains(out.buf, "last error: timeout (no response from device)"));
+
+    ctx.available = true;
+    ctx.has_error = false;
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("net");
+    check("net без аргумента = net status", contains(out.buf, "link=up"));
+    check("net: без ошибки не печатает last error",
+          !contains(out.buf, "last error"));
+
+    check("status_text: timeout", contains(embed::shell::status_text(embed::Status::Timeout),
+                                           "timeout"));
+    check("status_text: Ok", contains(embed::shell::status_text(embed::Status::Ok),
+                                      "ok"));
+    embed::rtc::WallClock::instance().attach(nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -775,6 +893,7 @@ int main() {
     test_shell_line_endings();
     test_shell_line_editor();
     test_dangerous_confirmation();
+    test_diagnostics_commands();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {

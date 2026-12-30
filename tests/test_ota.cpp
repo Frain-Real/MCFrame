@@ -1921,6 +1921,22 @@ void test_shell_ota_switch() {
     c.init(&shell_out, &out);
     embed::shell::add_ota_commands(c);
 
+    c.execute("ota status");
+    check("shell: ota status — слот 1 VERIFIED",
+          shell_contains(out.buf, "slot 1: state=VERIFIED"));
+    check("shell: ota status — версия и размер",
+          shell_contains(out.buf, "fw=3") && shell_contains(out.buf, "size=1024"));
+    check("shell: ota status — проверка и подпись",
+          shell_contains(out.buf, "verified=yes") &&
+          shell_contains(out.buf, "signed=no") &&
+          shell_contains(out.buf, "signature=disabled"));
+    check("shell: ota status — пустой слот 0",
+          shell_contains(out.buf, "slot 0: no record"));
+    check("shell: ota status — состояние сессии",
+          shell_contains(out.buf, "state=VERIFIED"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
     c.execute("ota activate 1");
     check("shell: без --yes отказ", shell_contains(out.buf, "requires --yes"));
     SlotRecord rec{};
@@ -1935,6 +1951,13 @@ void test_shell_ota_switch() {
     (void)S().slot_record(1u, rec);
     check_eq<uint32_t>("shell: состояние ACTIVATED",
                        rec.state, static_cast<uint8_t>(proto::State::Activated));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    c.execute("ota status");
+    check("shell: ota status после активации",
+          shell_contains(out.buf, "slot 1: state=ACTIVATED") &&
+          shell_contains(out.buf, "boot_slot=0"));
 
     out.len = 0u;
     out.buf[0] = '\0';
