@@ -122,6 +122,12 @@ public:
             if (st != Status::Ok) return st;
             sent += chunk;
         }
+        // Short packet завершает bulk IN transfer; если длина кратна 64,
+        // шлём нулевой пакет (ZLP), иначе хост оставит transfer открытым.
+        if (len != 0u && (len % kMaxPacket) == 0u) {
+            const Status st = hal.ep_write(ep_in_, nullptr, 0u);
+            if (st != Status::Ok) return st;
+        }
         return Status::Ok;
     }
 

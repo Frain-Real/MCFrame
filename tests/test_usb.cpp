@@ -43,7 +43,9 @@ public:
     }
     Status ep_write(uint8_t e, const void* d, Size n) noexcept override {
         if (writes >= fail_after) return Status::Aborted;
-        ep = e; ep_len = n; if (n <= sizeof(out)) std::memcpy(out, d, n); ++writes;
+        ep = e; ep_len = n;
+        if (n != 0u && n <= sizeof(out)) std::memcpy(out, d, n);
+        ++writes;
         return Status::Ok;
     }
     Status ep_read(uint8_t, void*, Size, Size& got) noexcept override {
@@ -282,6 +284,21 @@ void test_core_cdc() {
     Size sent = 0u;
     check("CDC write", acm.write(hal, "pong", 4u, sent) == Status::Ok && sent == 4u &&
           hal.ep == usb::cdc::Acm::kEpIn && hal.ep_len == 4u);
+    {
+        uint8_t exact[64]{};
+        for (Size i = 0u; i < sizeof(exact); ++i) exact[i] = static_cast<uint8_t>(i);
+        const uint32_t w0 = hal.writes;
+        check("CDC write 64 bytes sends ZLP",
+              acm.write(hal, exact, sizeof(exact), sent) == Status::Ok &&
+              sent == 64u && hal.writes == w0 + 2u &&
+              hal.ep == usb::cdc::Acm::kEpIn && hal.ep_len == 0u);
+        uint8_t odd[65]{};
+        std::memset(odd, 0x5A, sizeof(odd));
+        const uint32_t w1 = hal.writes;
+        check("CDC write 65 bytes sends no ZLP",
+              acm.write(hal, odd, sizeof(odd), sent) == Status::Ok &&
+              sent == 65u && hal.writes == w1 + 2u && hal.ep_len == 1u);
+    }
 
     uint8_t flood[300]{};
     std::memset(flood, 'x', sizeof(flood));
