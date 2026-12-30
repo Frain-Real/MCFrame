@@ -224,6 +224,19 @@ static void test_rtc_hse_source_rejected() noexcept {
            "RTCEN stays clear for unsupported HSE source");
 }
 
+static void test_rtc_read_midnight_consistent() noexcept {
+    reset_all();
+    g_rtc.regs.BKP[0] = 0x4D43u;
+    // 2024-12-31 23:59:59 (вторник). Переход на 2025-01-01 (среда).
+    g_rtc.set_calendar(0x00235959u, 0x24120231u);
+    g_rtc.arm_midnight_rollover(0x25010301u);
+    uint64_t epoch = 0u;
+    const embed::Status st = embed::stm32f4g4::rtc::backend().read(epoch);
+    EXPECT(st == embed::Status::Ok, "midnight RTC read succeeds");
+    EXPECT(epoch == 1735689600ull,
+           "midnight rollover yields coherent 2025-01-01 00:00:00, not stale TR");
+}
+
 static void test_wakeup_timer_rounding() noexcept {
     // 1008 мс -> secs=2 -> WUTR=1; фактический сон зависит от фазы SSR.
     reset_all();
@@ -377,6 +390,7 @@ int main() {
     test_rtc_lse_prescaler();
     test_rtc_lsi_prescaler();
     test_rtc_hse_source_rejected();
+    test_rtc_read_midnight_consistent();
     test_wakeup_timer_rounding();
     test_non_rtc_wakeup();
     test_rtc_wakeup_handler_and_vectors();

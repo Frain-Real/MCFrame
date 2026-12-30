@@ -166,9 +166,17 @@ public:
         for (uint32_t i = 0; i < kRegCount; ++i) val_[i] = 0u;
         unlocked_ = false;
         wpr_state_ = 0;
+        rollover_on_dr_read_ = false;
+        rollover_dr_ = 0;
     }
 
     uint32_t onRegRead(uint8_t index) noexcept {
+        if (index == kDr && rollover_on_dr_read_) {
+            // Переход через полночь между чтением TR и DR.
+            val_[kTr] = 0u;
+            val_[kDr] = rollover_dr_;
+            rollover_on_dr_read_ = false;
+        }
         switch (index) {
 #if defined(MCFRAME_SOC_STM32G4)
             case kIcsr: {
@@ -262,6 +270,15 @@ public:
     uint32_t wucksel() const noexcept { return val_[kCr] & RTC_CR_WUCKSEL; }
     bool wake_enabled() const noexcept { return (val_[kCr] & RTC_CR_WUTE) != 0u; }
     void set_ssr(uint32_t value) noexcept { val_[kSsr] = value; }
+    void set_calendar(uint32_t tr, uint32_t dr) noexcept {
+        val_[kTr] = tr;
+        val_[kDr] = dr;
+    }
+    /// Следующее чтение DR переведёт календарь на следующие сутки (00:00:00).
+    void arm_midnight_rollover(uint32_t next_dr) noexcept {
+        rollover_on_dr_read_ = true;
+        rollover_dr_ = next_dr;
+    }
 
     Regs regs;
 
@@ -269,6 +286,8 @@ private:
     uint32_t val_[kRegCount]{};
     bool unlocked_ = false;
     uint8_t wpr_state_ = 0;
+    bool rollover_on_dr_read_ = false;
+    uint32_t rollover_dr_ = 0;
 };
 
 #if defined(MCFRAME_SOC_STM32G4)

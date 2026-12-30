@@ -145,6 +145,18 @@ static void test_g4_rtc_uninitialized() noexcept {
            "G4 RTC without TAMP magic is not synced");
 }
 
+static void test_g4_rtc_read_midnight_consistent() noexcept {
+    reset_all();
+    g_tamp.regs.BKP[0] = 0x4D43u;
+    g_rtc.set_calendar(0x00235959u, 0x24120231u);
+    g_rtc.arm_midnight_rollover(0x25010301u);
+    uint64_t epoch = 0u;
+    const embed::Status st = embed::stm32f4g4::rtc::backend().read(epoch);
+    EXPECT(st == embed::Status::Ok, "G4 midnight RTC read succeeds");
+    EXPECT(epoch == 1735689600ull,
+           "G4 midnight rollover read is coherent (not stale TR/new DR)");
+}
+
 static void test_g4_clock_restore_with_hse_pll() noexcept {
     reset_all();
     const uint32_t pllcfgr = 0x24003010u;
@@ -292,6 +304,7 @@ int main() {
     test_g4_wakeup_source();
     test_g4_rtc_uses_tamp_backup();
     test_g4_rtc_uninitialized();
+    test_g4_rtc_read_midnight_consistent();
     test_g4_clock_restore_with_hse_pll();
     test_g4_rounding_and_non_rtc();
     test_g4_rtc_wakeup_handler_and_vectors();
