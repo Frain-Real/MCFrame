@@ -201,7 +201,6 @@ int main() {
           recovered.load(0u, rec) == Status::Ok && rec.fw_version == committed);
     check("backup offset/size", recovered.backup_offset() == 16u * 1024u &&
                                 recovered.backup_size() == 16u * 1024u);
-#endif
 
     // Обрыв после первой из двух записей снимка: primary содержит одну
     // валидную запись, backup — две. Это нельзя принять за «меньше слотов».
@@ -238,6 +237,36 @@ int main() {
           prs.load(0u, r0) == Status::Ok && r0.fw_version == partial_committed);
     check("partial recovery slot1",
           prs.load(1u, r1) == Status::Ok && r1.fw_version == 300u);
+#else
+    // OFF: backup-регион не используется. init игнорирует backup_offset/size,
+    // а запись/компакция не должны трогать память за пределами primary.
+    for (uint32_t i = 0u; i < 16u * 1024u; ++i) {
+        g_mem[16u * 1024u + i] = 0xA5u;
+    }
+    ota::MemoryStorage off_mem;
+    off_mem.attach(g_mem, sizeof(g_mem), false);
+    CountingStorage off_storage(off_mem, sizeof(g_mem), 1024u);
+    ota::SlotStore off_store;
+    check("backup OFF init accepts arguments",
+          off_store.init(&off_storage, 0u, 16u * 1024u,
+                         16u * 1024u, 16u * 1024u) == Status::Ok);
+    check("backup OFF ignores backup args",
+          off_store.backup_offset() == 0u && off_store.backup_size() == 0u);
+    for (uint32_t i = 1u; i <= 300u; ++i) {
+        if (off_store.store(0u, make_rec(i)) != Status::Ok) {
+            check("backup OFF fill store", false);
+            break;
+        }
+    }
+    check("backup OFF compacts primary", off_storage.erases() >= 1u);
+    check("backup OFF latest survives",
+          off_store.load(0u, out) == Status::Ok && out.fw_version == 300u);
+    bool backup_untouched = true;
+    for (uint32_t i = 0u; i < 16u * 1024u; ++i) {
+        if (g_mem[16u * 1024u + i] != 0xA5u) { backup_untouched = false; break; }
+    }
+    check("backup OFF leaves backup region untouched", backup_untouched);
+#endif
 
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");

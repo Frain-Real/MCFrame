@@ -9,6 +9,7 @@
 #include "../../os/core/memory/memory_manager.hpp"
 #include "boot_mock.hpp"                  // модель перехода к другой прошивке
 #include "flash_mock.hpp"                 // модели Flash/внешней памяти + FlashOps
+#include "mock_core.hpp"
 #include "platform_power_mock.hpp"
 #include "platform_core_mock.hpp"
 #include "platform_critical_mock.hpp"

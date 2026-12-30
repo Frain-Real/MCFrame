@@ -434,6 +434,22 @@ target_link_libraries(mc_tests_littlefs PRIVATE MCFrame::MCFrame)
 target_include_directories(mc_tests_littlefs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 add_test(NAME littlefs COMMAND mc_tests_littlefs)
 
+add_executable(mc_tests_core_count test_core_count.cpp)
+target_link_libraries(mc_tests_core_count PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_core_count PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+add_test(NAME core_count COMMAND mc_tests_core_count)
+set_tests_properties(core_count PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
+
+if(MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR)
+    add_executable(mc_tests_global_allocator test_global_allocator.cpp)
+    target_link_libraries(mc_tests_global_allocator PRIVATE MCFrame::MCFrame)
+    target_include_directories(mc_tests_global_allocator PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME global_allocator COMMAND mc_tests_global_allocator)
+    set_tests_properties(global_allocator PROPERTIES
+        FAIL_REGULAR_EXPRESSION "FAIL")
+endif()
+
 if(MCFRAME_MBEDTLS)
     add_executable(mc_tests_tls_mbedtls test_tls_mbedtls.cpp)
     target_link_libraries(mc_tests_tls_mbedtls PRIVATE MCFrame::Tls)

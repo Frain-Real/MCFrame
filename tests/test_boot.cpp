@@ -149,6 +149,12 @@ Config make_cfg(uint32_t window_ms = 0u, uint32_t max_attempts = 3u) {
     c.layout  = kLayout;
     c.window_ms = window_ms;
     c.max_boot_attempts = max_attempts;
+    // Базовый сценарий проверяет логику загрузчика независимо от политики,
+    // заданной MCFRAME_BOOT_SECURITY: подпись включается явно в
+    // test_signature_policy(). Иначе сборка с signed политикой отвергает
+    // все неподписанные тестовые образы ещё до проверяемой ветки.
+    c.require_signature = false;
+    c.allow_unrecorded_image = true;
     return c;
 }
 

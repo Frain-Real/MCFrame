@@ -90,6 +90,31 @@ set(MCFRAME_TIME_SLICE_TICKS "0" CACHE STRING
 set(MCFRAME_LOG_ENTRIES "8" CACHE STRING "Записей в кольце логов")
 set(MCFRAME_LOG_LEVEL "3" CACHE STRING "Порог логов: 0 Error .. 3 Debug")
 
+# Сколько ядер планировщика компилируется в код. На одноядерных MCU
+# значение 1: очереди и поиск наименее загруженного ядра тогда не нужны.
+# Для многоядерных платформ (или host-тестов) поднимите до числа ядер.
+set(MCFRAME_MAX_CORES "1" CACHE STRING
+    "Максимум ядер планировщика (1..16)")
+set_property(CACHE MCFRAME_MAX_CORES PROPERTY STRINGS 1 2 4 8 16)
+if(NOT MCFRAME_MAX_CORES MATCHES "^[0-9]+$" OR
+   MCFRAME_MAX_CORES LESS 1 OR MCFRAME_MAX_CORES GREATER 16)
+    message(FATAL_ERROR
+        "MCFRAME_MAX_CORES: ожидается целое 1..16, получено '${MCFRAME_MAX_CORES}'")
+endif()
+message(STATUS "MCFrame: ядер планировщика=${MCFRAME_MAX_CORES}")
+
+# Резервная копия meta-журнала OTA. AUTO — решение платформы (F4/G4/mock
+# включают backup, остальные — нет). ON/OFF явно переопределяют поведение.
+set(MCFRAME_META_BACKUP "AUTO" CACHE STRING
+    "Резервная копия meta-журнала OTA: AUTO | ON | OFF")
+set_property(CACHE MCFRAME_META_BACKUP PROPERTY STRINGS AUTO ON OFF)
+string(TOUPPER "${MCFRAME_META_BACKUP}" _mcframe_meta_backup_mode)
+if(NOT _mcframe_meta_backup_mode MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR
+        "MCFRAME_META_BACKUP: ожидается AUTO|ON|OFF, получено '${MCFRAME_META_BACKUP}'")
+endif()
+message(STATUS "MCFrame: meta backup=${_mcframe_meta_backup_mode}")
+
 # Печатать отчёт об аварии (Fault/panic) через платформенный лог.
 #
 # По умолчанию ON. OFF экономит ~400 Б Flash: запись об аварии (.noinit +
