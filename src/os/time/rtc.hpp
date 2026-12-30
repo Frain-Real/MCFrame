@@ -68,6 +68,12 @@ public:
 
     bool attached() const noexcept { return backend_ != nullptr; }
 
+    /// Имя привязанного backend (например, "stm32f1-rtc" или "soft") для
+    /// диагностики; nullptr, если RTC не привязан.
+    const char* backend_name() const noexcept {
+        return backend_ != nullptr ? backend_->name() : nullptr;
+    }
+
     /// Прочитать RTC и синхронизировать OsTimer. Если RTC пуст, но OsTimer
     /// уже имеет время (например, установлен приложением), записать его в RTC.
     /// Возврат: Ok | TimeNotSynced | NotSupported | InvalidArg.

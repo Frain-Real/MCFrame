@@ -21,6 +21,32 @@ using Writer = void (*)(void* ctx, const char* text) noexcept;
 /// Флаги команды.
 constexpr uint8_t kCommandDangerous = 0x01u;
 
+/// Человекочитаемое имя статуса и подсказка, что делать дальше. Shell не
+/// возвращает код команды (обработчик — void), поэтому единый текст здесь —
+/// то, что видит пользователь в диагностических командах и сообщениях об
+/// ошибках; числовой код Status при необходимости печатается рядом.
+inline const char* status_text(Status st) noexcept {
+    switch (st) {
+        case Status::Ok:              return "ok";
+        case Status::InvalidArg:      return "invalid argument";
+        case Status::NoMemory:        return "out of memory";
+        case Status::Busy:            return "busy, try again";
+        case Status::Timeout:         return "timeout (no response from device)";
+        case Status::NotFound:        return "not found";
+        case Status::AlreadyExists:   return "already exists";
+        case Status::PermissionDenied:return "permission denied";
+        case Status::NotSupported:    return "not supported by platform or configuration";
+        case Status::HardwareError:   return "hardware error";
+        case Status::Unavailable:     return "service unavailable (not started?)";
+        case Status::Fault:           return "fault recorded (check log)";
+        case Status::Aborted:         return "operation aborted";
+        case Status::TimeNotSynced:   return "time not synchronized (set clock or sync NTP)";
+        case Status::Overflow:        return "buffer overflow";
+        case Status::Corruption:      return "data corrupted (check image or CRC)";
+    }
+    return "unknown error";
+}
+
 /// Явное подтверждение опасного действия отдельным словом `--yes`.
 inline bool has_confirmation_flag(const char* args) noexcept {
     if (args == nullptr) return false;

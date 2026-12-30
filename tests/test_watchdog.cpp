@@ -17,6 +17,8 @@
 // ---------------------------------------------------------------------------
 #include "os/watchdog/watchdog.hpp"
 #include "os/power/power.hpp"
+#include "os/shell/shell.hpp"
+#include "os/shell/shell_diag.hpp"
 
 #include "os/config/time_config.hpp"
 #include "os/core/memory/memory_manager.hpp"
@@ -26,6 +28,7 @@
 #include "platform_power_mock.hpp"      // модель энергосбережения (гранулярность сна)
 
 #include <cstdio>
+#include <cstring>
 
 namespace {
 
@@ -452,6 +455,36 @@ void test_summary() {
     check("участник тоже занимает RAM", Participant::static_bytes() > 0u);
 }
 
+struct ShellOut {
+    char buf[2048]{};
+    embed::Size len = 0u;
+};
+
+void shell_out(void* ctx, const char* text) noexcept {
+    auto* o = static_cast<ShellOut*>(ctx);
+    const embed::Size n = std::strlen(text);
+    if (o->len + n >= sizeof(o->buf)) return;
+    for (embed::Size i = 0u; i < n; ++i) o->buf[o->len + i] = text[i];
+    o->len += n;
+    o->buf[o->len] = '\0';
+}
+
+void test_shell_power_diag() {
+    (void)std::puts("power: последняя причина сброса:");
+
+    ShellOut out;
+    embed::shell::Console sh;
+    sh.init(&shell_out, &out);
+    embed::shell::add_diagnostics_commands(sh);
+    sh.execute("power");
+    check("power: супервизор инициализирован",
+          std::strstr(out.buf, "power: initialized=yes") != nullptr);
+    check("power: причина сброса из сторожа",
+          std::strstr(out.buf, "last wake reason=independent watchdog") != nullptr);
+    check("power: RTC backend показан",
+          std::strstr(out.buf, "power: rtc backend=") != nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -505,6 +538,7 @@ int main() {
     test_miss_by_timeout();
     test_miss_by_fail();
     test_summary();
+    test_shell_power_diag();
 
     (void)std::printf("\nвсего проверок: %d, провалено: %d\n", g_total, g_failed);
     if (g_failed != 0) (void)std::puts("FAIL");
