@@ -22,36 +22,61 @@ inline bool has_prefix(const char* s, const char* prefix) noexcept {
     return true;
 }
 
+inline bool first_word_eq(const char* s, const char* word) noexcept {
+    if (s == nullptr || word == nullptr) return false;
+    while (*word != '\0') {
+        if (*s != *word) return false;
+        ++s; ++word;
+    }
+    return *s == '\0' || *s == ' ' || *s == '\t';
+}
+
+inline bool rest_eq(const char* s, const char* word) noexcept {
+    if (s == nullptr || word == nullptr) return false;
+    while (*word != '\0') {
+        if (*s != *word) return false;
+        ++s; ++word;
+    }
+    while (*s == ' ' || *s == '\t') ++s;
+    return *s == '\0';
+}
+
 inline bool parse_u32(const char* s, uint32_t& out) noexcept {
-    if (s == nullptr || *s == '\0') return false;
+    if (s == nullptr) return false;
+    while (*s == ' ' || *s == '\t') ++s;
+    if (*s == '\0') return false;
     uint32_t v = 0u;
-    while (*s != '\0') {
-        if (*s < '0' || *s > '9') return false;
-        v = v * 10u + static_cast<uint32_t>(*s - '0');
+    while (*s >= '0' && *s <= '9') {
+        const uint32_t d = static_cast<uint32_t>(*s - '0');
+        // Отказ при переполнении, а не тихое обёртывание.
+        if (v > (0xFFFFFFFFu - d) / 10u) return false;
+        v = v * 10u + d;
         ++s;
     }
+    while (*s == ' ' || *s == '\t') ++s;
+    if (*s != '\0') return false;
     out = v;
     return true;
 }
 
 inline void cmd_gpio(embed::shell::Console& c, const char* args) noexcept {
     if (args == nullptr) { c.write("usage: gpio led on|off|toggle | gpio cs on|off\n"); return; }
-    if (has_prefix(args, "led")) {
+    if (first_word_eq(args, "led")) {
         const char* v = args + 3;
         while (*v == ' ') ++v;
-        if (eq(v, "on")) board::led().set(true);
-        else if (eq(v, "off")) board::led().set(false);
-        else if (eq(v, "toggle")) board::led().toggle();
+        if (rest_eq(v, "on")) board::led().set(true);
+        else if (rest_eq(v, "off")) board::led().set(false);
+        else if (rest_eq(v, "toggle")) board::led().toggle();
         else { c.write("usage: gpio led on|off|toggle\n"); return; }
         c.write("led=");
         c.write(board::led().get() ? "on\n" : "off\n");
         return;
     }
-    if (has_prefix(args, "cs")) {
+    if (first_word_eq(args, "cs")) {
         const char* v = args + 2;
         while (*v == ' ') ++v;
-        if (eq(v, "on")) board::spi_cs().set(false);   // active low
-        else if (eq(v, "off")) board::spi_cs().set(true);
+        if (rest_eq(v, "on")) board::spi_cs().set(false);   // active low
+        else if (rest_eq(v, "off")) board::spi_cs().set(true);
         else { c.write("usage: gpio cs on|off\n"); return; }
         c.write("cs=");
         c.write(board::spi_cs().get() ? "high\n" : "low\n");
@@ -61,8 +86,21 @@ inline void cmd_gpio(embed::shell::Console& c, const char* args) noexcept {
 }
 
 inline void cmd_spi(embed::shell::Console& c, const char* args) noexcept {
+    if (args == nullptr) {
+        c.write("usage: spi <byte 0..255>\n");
+        return;
+    }
+    const char* p = args;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p == '\0') {
+        c.write("usage: spi <byte 0..255>\n");
+        return;
+    }
     uint32_t value = 0u;
-    if (!parse_u32(args, value)) value = 0u;
+    if (!parse_u32(args, value) || value > 255u) {
+        c.write("spi: invalid byte (expected 0..255)\n");
+        return;
+    }
     embed::hal::SpiConfig cfg{};
     cfg.hz = 1000000u;
     cfg.mode = 0u;

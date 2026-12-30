@@ -7,6 +7,8 @@
 #include "os/core/work/work_queue.hpp"
 #include "os/log/log.hpp"
 #include "os/shell/shell.hpp"
+#include "board.hpp"
+#include "boards/common/shell_board.hpp"
 #include "os/shell/shell_diag.hpp"
 #include "os/shell/shell_ota.hpp"
 #include "os/time/deferred_timer.hpp"
@@ -795,6 +797,95 @@ void test_shell_crlf_output() {
     check("feed: нет \\r\\r\\n", !contains(out.buf, "\r\r\n"));
 }
 
+void test_board_shell_commands() {
+    (void)std::puts("board shell commands:");
+
+    board::init();
+    OutCtx out;
+    embed::shell::Console sh;
+    sh.init(&out_writer, &out);
+    board_shell::add_board_commands(sh);
+    check("board: команды добавлены", sh.command_count() >= 9u);
+
+    uint32_t v = 0u;
+    check("parse_u32: обычное число", board_shell::parse_u32("42", v) && v == 42u);
+    check("parse_u32: пробелы по краям",
+          board_shell::parse_u32(" 12 ", v) && v == 12u);
+    check("parse_u32: максимум",
+          board_shell::parse_u32("4294967295", v) && v == 0xFFFFFFFFu);
+    check("parse_u32: переполнение отклонено",
+          !board_shell::parse_u32("4294967296", v));
+    check("parse_u32: мусор отклонён", !board_shell::parse_u32("12x", v) &&
+          !board_shell::parse_u32("", v));
+
+    sh.execute("gpio led on");
+    check("gpio: led on", contains(out.buf, "led=on"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio led toggle");
+    check("gpio: led toggle", contains(out.buf, "led=off"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio ledfoo");
+    check("gpio: ledfoo не считается led",
+          contains(out.buf, "usage: gpio led|cs") &&
+          !contains(out.buf, "led="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio cson");
+    check("gpio: cson не считается cs",
+          contains(out.buf, "usage: gpio led|cs") &&
+          !contains(out.buf, "cs="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio cs on");
+    check("gpio: cs on (active low)", contains(out.buf, "cs=low"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("gpio cs off");
+    check("gpio: cs off", contains(out.buf, "cs=high"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi");
+    check("spi: без аргумента usage",
+          contains(out.buf, "usage: spi") && !contains(out.buf, "spi: tx="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi abc");
+    check("spi: нечисловой аргумент ошибка",
+          contains(out.buf, "invalid byte") && !contains(out.buf, "spi: tx="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi 256");
+    check("spi: 256 вне диапазона",
+          contains(out.buf, "invalid byte") && !contains(out.buf, "spi: tx="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi 999999999999");
+    check("spi: переполнение не превращается в 0",
+          contains(out.buf, "invalid byte") && !contains(out.buf, "spi: tx="));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("spi 165");
+    check("spi: байт передан",
+          contains(out.buf, "spi: tx=0x000000A5") &&
+          contains(out.buf, "rx=0x000000A5") && contains(out.buf, " ok"));
+
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("pwm 4294967296");
+    check("pwm: переполнение отклонено", contains(out.buf, "usage: pwm"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("pwm 101");
+    check("pwm: >100 отклонено", contains(out.buf, "usage: pwm"));
+    out.len = 0u;
+    out.buf[0] = '\0';
+    sh.execute("pwm 25");
+    check("pwm: 25%", contains(out.buf, "pwm: duty=25%"));
+}
+
 void cmd_danger_test(embed::shell::Console& c, const char*) noexcept {
     ++g_danger_runs;
     c.write("danger-ran\n");
@@ -1123,6 +1214,7 @@ int main() {
     test_shell_line_editor();
     test_shell_editor_extended();
     test_shell_crlf_output();
+    test_board_shell_commands();
     test_dangerous_confirmation();
     test_diagnostics_commands();
 
