@@ -440,6 +440,18 @@ target_include_directories(mc_tests_core_count PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 add_test(NAME core_count COMMAND mc_tests_core_count)
 set_tests_properties(core_count PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
 
+# Опции сборки: проверяем, что значение из CMake-опции реально дошло до
+# скомпилированного кода. Ожидание передаётся отдельным макросом, а не
+# берётся из того же MCFRAME_* define, иначе дубль -D в toolchain-файле
+# (как раньше с MCFRAME_MAX_CORES=2 в mock) остался бы незамеченным.
+add_executable(mc_tests_build_config test_build_config.cpp)
+target_link_libraries(mc_tests_build_config PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_build_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(mc_tests_build_config PRIVATE
+    MCFRAME_EXPECTED_MAX_CORES=${MCFRAME_MAX_CORES})
+add_test(NAME build_config COMMAND mc_tests_build_config)
+set_tests_properties(build_config PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
+
 if(MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR)
     add_executable(mc_tests_global_allocator test_global_allocator.cpp)
     target_link_libraries(mc_tests_global_allocator PRIVATE MCFrame::MCFrame)

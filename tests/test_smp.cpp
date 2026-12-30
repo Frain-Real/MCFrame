@@ -134,6 +134,14 @@ void test_remove_task_other_core() {
 
 int main() {
     (void)std::puts("=== MCFrame SMP tests ===");
+    // SMP-контракт требует хотя бы двух ядер планировщика. При
+    // MCFRAME_MAX_CORES=1 (mock по умолчанию) проверять его не на чем —
+    // многорядерная ветка собирается и гоняется в CI с -DMCFRAME_MAX_CORES=2.
+    if (embed::config::kMaxCores < 2u) {
+        (void)std::printf("MCFRAME_MAX_CORES=%u: SMP-проверки пропущены (нужно >= 2)\n",
+                          static_cast<unsigned>(embed::config::kMaxCores));
+        return 0;
+    }
     test_ipi_contract();
     test_remove_task_other_core();
 

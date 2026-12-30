@@ -74,6 +74,13 @@ jobs:
       - name: Tests
         run: ctest --test-dir .build/options --output-on-failure
 
+      - name: Verify MCFRAME_MAX_CORES came from the option
+        if: matrix.name == 'max-cores'
+        run: |
+          ctest --test-dir .build/options -R '^build_config$' -V \
+            --output-on-failure | tee /tmp/max-cores.log
+          grep -q "MCFRAME_MAX_CORES: actual=2 expected=2 (OK)" /tmp/max-cores.log
+
   target-plan:
     name: target-matrix
     runs-on: ubuntu-24.04

@@ -7,7 +7,10 @@ set(MCU_ARCH_FLAGS "")
 
 set(MCU_C_FLAGS   -Wall -Wextra -Wshadow -Wconversion -Werror=return-type)
 set(MCU_CXX_FLAGS -Wall -Wextra -Wshadow -Wconversion -Werror=return-type)
-set(MCU_DEFINES   -DMCFRAME_TEST_HOOKS=1 -DMCFRAME_MAX_CORES=2)
+# MCFRAME_MAX_CORES задаётся только опцией root CMakeLists.txt и приходит
+# в цель через target_compile_definitions. Раньше здесь был второй
+# -DMCFRAME_MAX_CORES=2, который перекрывал опцию и делал её no-op.
+set(MCU_DEFINES   -DMCFRAME_TEST_HOOKS=1)
 
 if(MCFRAME_32BIT)
     set(CMAKE_SYSTEM_PROCESSOR i386)
