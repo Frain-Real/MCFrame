@@ -503,6 +503,7 @@ private:
         const Size tlen = (static_cast<Size>(rx_[0]) << 8) | rx_[1];
         if (2u + tlen > rx_len_) return Status::Corruption;
         const uint8_t qos = static_cast<uint8_t>((rx_type_ >> 1) & 0x03u);
+        if (qos == 3u) return Status::Corruption;
         Size off = 2u + tlen;
         uint16_t id = 0u;
         if (qos > 0u) {
