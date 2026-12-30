@@ -5,3 +5,8 @@ rust/mcframe_app/target/
 
 __pycache__/
 *.pyc
+
+# Локальные рабочие каталоги и материалы аудитов.
+.worktrees/
+.audit_tmp/
+.audit_session_extract/
