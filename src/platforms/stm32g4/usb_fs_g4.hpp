@@ -6,8 +6,9 @@
 
 namespace embed::stm32g4::usb {
 
-/// USB 2.0 FS device (не OTG) для STM32G4: EP0 enumeration + EP1 bulk.
-/// Регистры STM32 USB-FS (PMA), опрос из задачи/прерывания приложения.
+/// USB 2.0 FS device (не OTG) для STM32G4: EP0 enumeration + EP1..3 bulk
+/// (64 байта). Регистры STM32 USB-FS (PMA), опрос из задачи/прерывания
+/// приложения.
 class UsbFsG4Hal final : public embed::usb::Hal {
 public:
     using SetupCallback = void (*)(void* ctx, const embed::usb::Setup& s,
@@ -30,8 +31,10 @@ public:
 private:
     void handle_reset() noexcept;
     void handle_ep0() noexcept;
-    void handle_ep1() noexcept;
+    void handle_ep(uint8_t ep) noexcept;
     void send_ep0_next() noexcept;
+    void push_out(uint8_t ep, const uint8_t* data, Size len) noexcept;
+    static constexpr Size kOutRingSize = 256u;
 
     SetupCallback setup_cb_ = nullptr;
     OutCallback out_cb_ = nullptr;
@@ -51,9 +54,11 @@ private:
     bool expect_out_ = false;
     uint8_t pending_address_ = 0u;
     bool address_pending_ = false;
-    uint8_t bulk_out_[512]{};
-    Size bulk_out_len_ = 0u;
-    Size bulk_out_pos_ = 0u;
+    // Приёмные кольца bulk OUT EP1..3 (ep_read забирает пакеты, не давая
+    // буферу насыщаться на длинных передачах).
+    uint8_t out_buf_[3][kOutRingSize]{};
+    Size out_head_[3]{};
+    Size out_count_[3]{};
 };
 
 } // namespace embed::stm32g4::usb

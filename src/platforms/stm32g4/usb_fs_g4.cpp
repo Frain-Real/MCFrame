@@ -21,6 +21,8 @@ constexpr uint32_t kPmaBase = 0x40006000u;
 
 constexpr uint16_t kEp0r = 0x00u;
 constexpr uint16_t kEp1r = 0x04u;
+constexpr uint16_t kEp2r = 0x08u;
+constexpr uint16_t kEp3r = 0x0Cu;
 constexpr uint16_t kCntr = 0x40u;
 constexpr uint16_t kIstr = 0x44u;
 constexpr uint16_t kDaddr = 0x4Cu;
@@ -57,10 +59,16 @@ constexpr uint16_t kIstEpMask = 0x000Fu;
 constexpr uint16_t kBcdrDppu = 0x8000u;
 
 // PMA layout: BTABLE=0, descriptors 0..7 (64 B), buffers from 0x40.
+// На STM32G4 PMA — 1024 байта, поэтому 4 endpoint'а по 2x64 байта влезают.
 constexpr uint16_t kEp0Rx = 0x0040u;
 constexpr uint16_t kEp0Tx = 0x0080u;
 constexpr uint16_t kEp1Rx = 0x00C0u;
 constexpr uint16_t kEp1Tx = 0x0100u;
+constexpr uint16_t kEp2Rx = 0x0140u;
+constexpr uint16_t kEp2Tx = 0x0180u;
+constexpr uint16_t kEp3Rx = 0x01C0u;
+constexpr uint16_t kEp3Tx = 0x0200u;
+constexpr uint8_t  kBulkEpCount = 3u;   // EP1..EP3 (EP0 — control)
 
 void pma_write(uint16_t addr, const void* data, Size len) noexcept {
     const auto* p = static_cast<const uint8_t*>(data);
@@ -82,9 +90,16 @@ void pma_write16(uint16_t addr, uint16_t v) noexcept { USB_PMA(addr) = v; }
 
 void ep_rx_count(uint8_t ep, uint16_t count) noexcept {
     const uint16_t b = static_cast<uint16_t>(ep * 8u);
-    if (ep == 0u) pma_write16(static_cast<uint16_t>(b + 6u), count);
-    else pma_write16(static_cast<uint16_t>(b + 6u),
-                     static_cast<uint16_t>((1u << 15) | (1u << 10) | count));
+    if (ep == 0u) {
+        pma_write16(static_cast<uint16_t>(b + 6u), count);
+    } else if (count > 62u) {
+        // BL_SIZE=1, NUM_BLOCK = count/32 (64 Б → 0x8800); раньше писалось
+        // (1<<15)|(1<<10)|count, что задавало буфер всего 32 байта.
+        pma_write16(static_cast<uint16_t>(b + 6u),
+                    static_cast<uint16_t>((1u << 15) | ((count >> 5) << 10)));
+    } else {
+        pma_write16(static_cast<uint16_t>(b + 6u), count);
+    }
 }
 void ep_tx_count(uint8_t ep, uint16_t count) noexcept {
     pma_write16(static_cast<uint16_t>(ep * 8u + 2u), count);
@@ -123,7 +138,10 @@ Status UsbFsG4Hal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) n
     pending_setup_ = embed::usb::Setup{};
     expect_out_ = false;
     pending_address_ = 0u; address_pending_ = false;
-    bulk_out_len_ = bulk_out_pos_ = 0u;
+    for (uint8_t i = 0u; i < kBulkEpCount; ++i) {
+        out_head_[i] = 0u;
+        out_count_[i] = 0u;
+    }
 
     // На STM32G4 GPIOA висит на AHB2 (RCC_AHB2ENR.GPIOAEN), а не на AHB1.
     RCC->AHB2ENR |= (1u << 0);                    // GPIOAEN
@@ -139,10 +157,13 @@ Status UsbFsG4Hal::init(SetupCallback on_setup, OutCallback on_out, void* ctx) n
     USB_REG(kBtable) = 0u;
     ep_addr(0u, kEp0Rx, kEp0Tx);
     ep_addr(1u, kEp1Rx, kEp1Tx);
-    ep_rx_count(0u, 64u);
-    ep_rx_count(1u, 64u);
+    ep_addr(2u, kEp2Rx, kEp2Tx);
+    ep_addr(3u, kEp3Rx, kEp3Tx);
+    for (uint8_t ep = 0u; ep <= kBulkEpCount; ++ep) ep_rx_count(ep, 64u);
     ep_write_state(0u, kEpTypeControl, kEpTxNak, kEpRxValid, 0u);
-    ep_write_state(1u, kEpTypeBulk, kEpTxNak, kEpRxValid, 0u);
+    for (uint8_t ep = 1u; ep <= kBulkEpCount; ++ep) {
+        ep_write_state(ep, kEpTypeBulk, kEpTxNak, kEpRxValid, 0u);
+    }
     USB_REG(kDaddr) = 0x80u;
     USB_REG(kBcdr) |= kBcdrDppu;
     USB_REG(kCntr) = static_cast<uint16_t>(kCntrCtrM | kCntrResetM);
@@ -161,19 +182,21 @@ void UsbFsG4Hal::poll() noexcept {
         const uint8_t ep = static_cast<uint8_t>(istr & kIstEpMask);
         USB_REG(kIstr) = static_cast<uint16_t>(~kIstCtr);
         if (ep == 0u) handle_ep0();
-        else if (ep == 1u) handle_ep1();
+        else if (ep <= kBulkEpCount) handle_ep(ep);
     }
 }
 
 void UsbFsG4Hal::handle_reset() noexcept {
     USB_REG(kDaddr) = 0x80u;
     ep_write_state(0u, kEpTypeControl, kEpTxNak, kEpRxValid, 0u);
-    ep_write_state(1u, kEpTypeBulk, kEpTxNak, kEpRxValid, 0u);
-    ep_rx_count(0u, 64u);
-    ep_rx_count(1u, 64u);
+    for (uint8_t ep = 1u; ep <= kBulkEpCount; ++ep) {
+        ep_write_state(ep, kEpTypeBulk, kEpTxNak, kEpRxValid, 0u);
+        out_head_[ep - 1u] = 0u;
+        out_count_[ep - 1u] = 0u;
+    }
+    for (uint8_t ep = 0u; ep <= kBulkEpCount; ++ep) ep_rx_count(ep, 64u);
     ctrl_in_ = nullptr; ctrl_in_len_ = ctrl_in_pos_ = 0u; ctrl_in_active_ = false;
     ctrl_out_len_ = ctrl_pos_ = 0u; expect_out_ = false;
-    bulk_out_len_ = bulk_out_pos_ = 0u;
     pending_address_ = 0u; address_pending_ = false;
 }
 
@@ -237,23 +260,36 @@ void UsbFsG4Hal::handle_ep0() noexcept {
     }
 }
 
-void UsbFsG4Hal::handle_ep1() noexcept {
-    uint16_t e = ep_reg(1u);
+void UsbFsG4Hal::handle_ep(uint8_t ep) noexcept {
+    uint16_t e = ep_reg(ep);
     if ((e & kEpCtrRx) != 0u) {
-        const uint16_t cnt = USB_PMA(14u) & 0x3FFu;
-        const Size n = (cnt > sizeof(bulk_out_) - bulk_out_len_)
-            ? sizeof(bulk_out_) - bulk_out_len_ : cnt;
-        pma_read(kEp1Rx, bulk_out_ + bulk_out_len_, n);
-        bulk_out_len_ += n;
-        if (out_cb_ != nullptr) out_cb_(ctx_, 1u, bulk_out_ + bulk_out_pos_, bulk_out_len_ - bulk_out_pos_);
-        bulk_out_pos_ = bulk_out_len_;
-        ep_write_state(1u, kEpTypeBulk, kEpTxNak, kEpRxValid,
+        const uint16_t desc = static_cast<uint16_t>(ep * 8u);
+        const uint16_t rx_addr = USB_PMA(static_cast<uint16_t>(desc + 4u));
+        const uint16_t cnt = static_cast<uint16_t>(USB_PMA(static_cast<uint16_t>(desc + 6u)) & 0x3FFu);
+        uint8_t tmp[64]{};
+        const Size n = (cnt > sizeof(tmp)) ? sizeof(tmp) : cnt;
+        pma_read(rx_addr, tmp, n);
+        push_out(ep, tmp, n);
+        if (out_cb_ != nullptr) out_cb_(ctx_, ep, tmp, n);
+        ep_write_state(ep, kEpTypeBulk, kEpTxNak, kEpRxValid,
                        static_cast<uint16_t>(kEpCtrRx));
     }
-    e = ep_reg(1u);
+    e = ep_reg(ep);
     if ((e & kEpCtrTx) != 0u) {
-        ep_write_state(1u, kEpTypeBulk, kEpTxNak, kEpRxValid,
+        ep_write_state(ep, kEpTypeBulk, kEpTxNak, kEpRxValid,
                        static_cast<uint16_t>(kEpCtrTx));
+    }
+}
+
+void UsbFsG4Hal::push_out(uint8_t ep, const uint8_t* data, Size len) noexcept {
+    if (ep == 0u || ep > kBulkEpCount) return;
+    uint8_t* ring = out_buf_[ep - 1u];
+    Size& head = out_head_[ep - 1u];
+    Size& count = out_count_[ep - 1u];
+    for (Size i = 0u; i < len; ++i) {
+        if (count >= kOutRingSize) return;
+        ring[(head + count) % kOutRingSize] = data[i];
+        ++count;
     }
 }
 
@@ -292,22 +328,56 @@ Status UsbFsG4Hal::ep0_read(void* data, Size cap, Size& got) noexcept {
 }
 
 Status UsbFsG4Hal::ep_write(uint8_t ep, const void* data, Size len) noexcept {
-    if (!inited_ || ep != 1u || len > 64u) return Status::InvalidArg;
-    if (len != 0u) pma_write(kEp1Tx, data, len);
-    ep_tx_count(1u, static_cast<uint16_t>(len));
-    ep_write_state(1u, kEpTypeBulk, kEpTxValid, kEpRxValid,
-                   static_cast<uint16_t>(kEpCtrTx));
+    // Контракт Hal: ep — полный адрес endpoint (0x80 | номер для IN).
+    const uint8_t num = static_cast<uint8_t>(ep & 0x0Fu);
+    if (!inited_ || (ep & 0x80u) == 0u || (ep & 0x70u) != 0u ||
+        num == 0u || num > kBulkEpCount) {
+        return Status::InvalidArg;
+    }
+    if (len != 0u && data == nullptr) return Status::InvalidArg;
+    const auto* p = static_cast<const uint8_t*>(data);
+    const uint16_t tx_addr = USB_PMA(static_cast<uint16_t>(num * 8u));
+    // Длинные передачи (MSC 512 Б, RNDIS ~1580 Б) режем на 64-байтные
+    // пакеты; каждый пакет ждёт CTR_TX, иначе PMA/STAT перезапишутся.
+    Size pos = 0u;
+    do {
+        Size chunk = len - pos;
+        if (chunk > 64u) chunk = 64u;
+        if (chunk != 0u) pma_write(tx_addr, p + pos, chunk);
+        ep_tx_count(num, static_cast<uint16_t>(chunk));
+        ep_write_state(num, kEpTypeBulk, kEpTxValid, kEpRxValid,
+                       static_cast<uint16_t>(kEpCtrTx));
+        uint32_t guard = 1000000u;
+        while ((ep_reg(num) & kEpCtrTx) == 0u) {
+            if (--guard == 0u) return Status::Timeout;
+        }
+        ep_write_state(num, kEpTypeBulk, kEpTxNak, kEpRxValid,
+                       static_cast<uint16_t>(kEpCtrTx));
+        pos += chunk;
+        if (chunk == 0u) break;          // ZLP
+    } while (pos < len);
     return Status::Ok;
 }
 
 Status UsbFsG4Hal::ep_read(uint8_t ep, void* data, Size cap, Size& got) noexcept {
     got = 0u;
-    if (ep != 1u) return Status::NotSupported;
-    Size n = bulk_out_len_ - bulk_out_pos_;
-    if (n == 0u) return Status::Timeout;
+    const uint8_t num = static_cast<uint8_t>(ep & 0x0Fu);
+    if (!inited_ || (ep & 0x80u) != 0u || (ep & 0x70u) != 0u ||
+        num == 0u || num > kBulkEpCount) {
+        return Status::InvalidArg;
+    }
+    if (cap != 0u && data == nullptr) return Status::InvalidArg;
+    const uint8_t* ring = out_buf_[num - 1u];
+    Size& head = out_head_[num - 1u];
+    Size& count = out_count_[num - 1u];
+    if (count == 0u) return Status::Timeout;
+    Size n = count;
     if (n > cap) n = cap;
-    for (Size i = 0u; i < n; ++i) static_cast<uint8_t*>(data)[i] = bulk_out_[bulk_out_pos_ + i];
-    bulk_out_pos_ += n; got = n;
+    auto* out = static_cast<uint8_t*>(data);
+    for (Size i = 0u; i < n; ++i) out[i] = ring[(head + i) % kOutRingSize];
+    head = (head + n) % kOutRingSize;
+    count -= n;
+    got = n;
     return Status::Ok;
 }
 

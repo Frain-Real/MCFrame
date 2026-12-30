@@ -996,6 +996,121 @@ void test_ep0_in_copy() {
     }
 }
 
+void test_g4_endpoints_and_bulk() {
+    std::puts("G4 USB endpoints 1-3 / bulk chunking:");
+    struct Ctx { uint8_t ep; uint8_t data[128]; Size len; } ctx{};
+    auto cb = [](void* raw, uint8_t ep, const uint8_t* data, Size len) noexcept {
+        auto* st = static_cast<Ctx*>(raw);
+        st->ep = ep; st->len = len;
+        if (len != 0u && len <= sizeof(st->data)) std::memcpy(st->data, data, len);
+    };
+    usb::fake::g4_reset_fake();
+    embed::stm32g4::usb::UsbFsG4Hal hal;
+    check("G4 EP init", hal.init(nullptr, cb, &ctx) == Status::Ok);
+    check("G4 EPnR types/EA",
+          usb::fake::g4_reg(0x00u) == 0x3220u &&
+          usb::fake::g4_reg(0x04u) == 0x3021u &&
+          usb::fake::g4_reg(0x08u) == 0x3022u &&
+          usb::fake::g4_reg(0x0Cu) == 0x3023u);
+    check("G4 EP2/EP3 PMA addresses and 64B RX count",
+          usb::fake::g4_pma16(2u * 8u) == 0x0180u &&
+          usb::fake::g4_pma16(2u * 8u + 4u) == 0x0140u &&
+          usb::fake::g4_pma16(2u * 8u + 6u) == 0x8800u &&
+          usb::fake::g4_pma16(3u * 8u) == 0x0200u &&
+          usb::fake::g4_pma16(3u * 8u + 4u) == 0x01C0u);
+    uint8_t data[512]{};
+    for (size_t i = 0u; i < sizeof(data); ++i) data[i] = static_cast<uint8_t>(i);
+    check("G4 EP2 IN 128B", hal.ep_write(0x82u, data, 128u) == Status::Ok);
+    check("G4 EP2 IN chunked into 2x64",
+          usb::fake::g_g4_tx_packets[2] == 2u && usb::fake::g_g4_tx_log_len[2] == 128u &&
+          std::memcmp(usb::fake::g_g4_tx_log[2], data, 128u) == 0);
+    check("G4 EP3 IN 64B", hal.ep_write(0x83u, data, 64u) == Status::Ok &&
+          usb::fake::g_g4_tx_packets[3] == 1u);
+    check("G4 EP1 IN 512B MSC block", hal.ep_write(0x81u, data, 512u) == Status::Ok &&
+          usb::fake::g_g4_tx_packets[1] == 8u && usb::fake::g_g4_tx_log_len[1] == 512u &&
+          std::memcmp(usb::fake::g_g4_tx_log[1], data, 512u) == 0);
+    check("G4 ep_write rejects OUT/EP0/invalid",
+          hal.ep_write(0x02u, data, 1u) == Status::InvalidArg &&
+          hal.ep_write(0x80u, data, 1u) == Status::InvalidArg &&
+          hal.ep_write(0x85u, data, 1u) == Status::InvalidArg &&
+          hal.ep_write(0x82u, nullptr, 1u) == Status::InvalidArg);
+    const uint8_t pkt[] = {'G', '4', 'O', 'U', 'T'};
+    usb::fake::g4_inject_packet(2u, false, pkt, sizeof(pkt));
+    hal.poll();
+    check("G4 EP2 OUT callback", ctx.ep == 2u && ctx.len == sizeof(pkt) &&
+          std::memcmp(ctx.data, pkt, sizeof(pkt)) == 0);
+    uint8_t buf[256]{};
+    Size got = 0u;
+    check("G4 EP2 ep_read", hal.ep_read(0x02u, buf, sizeof(buf), got) == Status::Ok &&
+          got == sizeof(pkt) && std::memcmp(buf, pkt, sizeof(pkt)) == 0);
+    check("G4 EP2 ep_read empty Timeout",
+          hal.ep_read(0x02u, buf, sizeof(buf), got) == Status::Timeout && got == 0u);
+    check("G4 ep_read rejects IN/EP0",
+          hal.ep_read(0x82u, buf, sizeof(buf), got) == Status::InvalidArg &&
+          hal.ep_read(0x00u, buf, sizeof(buf), got) == Status::InvalidArg);
+    for (uint32_t i = 0u; i < 20u; ++i) {
+        const uint8_t chunk[32]{};
+        usb::fake::g4_inject_packet(1u, false, chunk, sizeof(chunk));
+        hal.poll();
+    }
+    check("G4 EP1 ring drains 20 packets",
+          hal.ep_read(0x01u, buf, sizeof(buf), got) == Status::Ok && got == 256u &&
+          hal.ep_read(0x01u, buf, sizeof(buf), got) == Status::Timeout);
+    usb::fake::g4_inject_reset();
+    hal.poll();
+    check("G4 bus reset re-inits endpoints",
+          usb::fake::g4_reg(0x00u) == 0x3220u && usb::fake::g4_reg(0x04u) == 0x3021u &&
+          usb::fake::g4_reg(0x08u) == 0x3022u && usb::fake::g4_reg(0x0Cu) == 0x3023u &&
+          usb::fake::g4_reg(0x4Cu) == 0x80u &&
+          hal.ep_read(0x01u, buf, sizeof(buf), got) == Status::Timeout);
+}
+
+void test_g4_ep0_control_out() {
+    std::puts("G4 USB EP0 control-OUT:");
+    struct Probe final : usb::Class {
+        uint8_t cfg_[18] = {9, 2, 18, 0, 1, 0, 0, 0x80, 50,
+                            9, 4, 0, 0, 0, 0xFF, 0x00, 0x00, 0x00};
+        const uint8_t* config_descriptor(Size& len) const noexcept override {
+            len = sizeof(cfg_); return cfg_;
+        }
+        Status control(const usb::Setup&, const uint8_t* out, Size out_len,
+                       const uint8_t*& in, Size& in_len) noexcept override {
+            in = nullptr; in_len = 0u;
+            ++calls_; len_ = out_len;
+            if (out_len != 0u && out_len <= sizeof(saved_)) std::memcpy(saved_, out, out_len);
+            return Status::Ok;
+        }
+        uint8_t saved_[128]{};
+        Size len_ = 0u;
+        uint32_t calls_ = 0u;
+    } cls;
+    usb::fake::g4_reset_fake();
+    embed::stm32g4::usb::UsbFsG4Hal hal;
+    usb::Port port(hal, cls);
+    check("G4 control-OUT init", hal.init(usb::Port::on_setup, nullptr, &port) == Status::Ok);
+    uint8_t setup[8]{};
+    pack_setup(setup, 0x21u, 0x20u, 0u, 0u, 100u);
+    usb::fake::g4_inject_packet(0u, true, setup, sizeof(setup));
+    hal.poll();
+    check("G4 control-OUT SETUP arms RX VALID",
+          (usb::fake::g4_reg(0x00u) & 0x3000u) == 0x3000u &&
+          (usb::fake::g4_reg(0x00u) & 0x8800u) == 0u);
+    uint8_t data[100]{};
+    for (size_t i = 0u; i < sizeof(data); ++i) data[i] = static_cast<uint8_t>(i + 7u);
+    usb::fake::g4_inject_packet(0u, false, data, 64u);
+    hal.poll();
+    check("G4 control-OUT re-arms after 64B packet",
+          cls.calls_ == 0u && (usb::fake::g4_reg(0x00u) & 0x3000u) == 0x3000u &&
+          (usb::fake::g4_reg(0x00u) & 0x8000u) == 0u);
+    usb::fake::g4_inject_packet(0u, false, data + 64u, 36u);
+    hal.poll();
+    check("G4 control-OUT delivers 100B", cls.calls_ == 1u && cls.len_ == 100u &&
+          std::memcmp(cls.saved_, data, sizeof(data)) == 0);
+    check("G4 control-OUT status IN ZLP armed",
+          (usb::fake::g4_reg(0x00u) & 0x0030u) == 0x0030u &&
+          (usb::fake::g4_pma16(2u) & 0x3FFu) == 0u);
+}
+
 void test_f4_set_address() {
     std::puts("F4 OTG SET_ADDRESS:");
     usb::fake::otg_reset_fake();
@@ -1074,6 +1189,8 @@ int main() {
     test_ep0_in_copy();
     test_f4_set_address();
     test_g4_epn_r_toggle();
+    test_g4_endpoints_and_bulk();
+    test_g4_ep0_control_out();
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return g_failed == 0 ? 0 : 1;
