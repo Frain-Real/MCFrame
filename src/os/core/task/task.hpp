@@ -77,8 +77,8 @@ namespace embed {
         bool        timed_out_      = false;
         bool        deadline_armed_ = false;
         // wake_pending_ закрывает гонку «разбудили, пока задача ещё running,
-        // до входа в block_on»: пробуждение не теряется, а block_on()
-        // возвращается сразу, не засыпая.
+        // до входа в ожидание»: пробуждение не теряется, а block_on(),
+        // sleep() и sleep_for() возвращаются сразу, не засыпая.
         bool        wake_pending_   = false;
 
         // ── Приоритеты ──
@@ -288,6 +288,19 @@ namespace embed {
         void set_stack_base(uint32_t* base) noexcept { stack_base_ = base; }
         void set_wake_pending() noexcept { wake_pending_ = true; }
         void clear_wake_pending() noexcept { wake_pending_ = false; }
+
+        /// Забрать пробуждение, пришедшее до входа в ожидание.
+        /// Единый контракт для block_on/sleep/sleep_for: пока флаг взведён,
+        /// нельзя засыпать, иначе адресный wakeup() потеряется. Возврат
+        /// true также сбрасывает признаки прошлого таймаута — новый вызов
+        /// ожидания не должен вернуть Timeout от старого.
+        bool consume_wake_pending() noexcept {
+            if (!wake_pending_) return false;
+            wake_pending_ = false;
+            timed_out_ = false;
+            deadline_armed_ = false;
+            return true;
+        }
 
         uint32_t    core()        const noexcept { return core_; }
         bool        is_pinned()   const noexcept { return core_ != kAnyCore; }
