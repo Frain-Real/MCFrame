@@ -116,8 +116,9 @@ struct Config {
     /// Предел allow_stall; 0 — запрещены.
     uint32_t max_stall_ms = 0u;
 
-    /// Первый резервный регистр для посмертной отметки (занимает 5 подряд).
-    uint8_t note_base = 0u;
+    /// Первый резервный регистр для посмертной отметки (занимает 4 подряд).
+    /// Нулевой регистр занят меткой часов (RTC), поэтому по умолчанию 1.
+    uint8_t note_base = 1u;
 
     /// Mode::Warning: вызывается из прерывания тика — короткий колбэк без блокировок.
     Callback_h on_warning = nullptr;
@@ -216,6 +217,8 @@ private:
 
     bool     fault_noted_ = false;
     bool     warned_      = false;
+    /// В прошлой загрузке сторож успел записать отметку (флаг в регистре-метке).
+    bool     fault_prev_boot_ = false;
 
     uint32_t checks_         = 0u;
     uint32_t kicks_          = 0u;
@@ -234,14 +237,17 @@ private:
 };
 
 // Посмертная отметка: kNoteCount резервных регистров от Config::note_base.
+// Признак прошлой просрочки хранится младшим битом регистра-метки, а не
+// отдельным регистром: так отметка занимает 1..4 и не заходит на OTA (5..8).
 constexpr uint16_t kNoteIdxMagic = 0u;   ///< признак «регистры наши»
 constexpr uint16_t kNoteIdxBoot  = 1u;   ///< номер текущей загрузки
 constexpr uint16_t kNoteIdxFault = 2u;   ///< индекс участника + 1 (0 — не было)
 constexpr uint16_t kNoteIdxLate  = 3u;   ///< опоздание, мс (обрезано до 65535)
-constexpr uint16_t kNoteIdxFBoot = 4u;   ///< в какой загрузке была просрочка
-constexpr uint16_t kNoteCount    = 5u;
+constexpr uint16_t kNoteCount    = 4u;
 
 /// 'W','D' — признак, что резервные регистры принадлежат сторожу.
 constexpr uint16_t kNoteMagic = 0x5744u;
+/// Метка после записи посмертной отметки: младший бит — «просрочка была».
+constexpr uint16_t kNoteMagicFault = 0x5745u;
 
 } // namespace embed::watchdog

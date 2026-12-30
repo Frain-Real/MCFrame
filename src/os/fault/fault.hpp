@@ -29,7 +29,7 @@ enum class Kind : uint32_t {
 inline constexpr uint32_t kMagic   = 0x4D434641u;
 inline constexpr uint16_t kVersion = 1u;
 
-/// 0..4 — watchdog, 5..8 — OTA (note_base=5), 9 — авария; при смене note_base не занять 9.
+/// 0 — RTC, 1..4 — watchdog, 5..8 — OTA (note_base=5), 9 — авария; при смене note_base не занять 9.
 inline constexpr uint32_t kNoteIndex = 9u;
 inline constexpr uint16_t kNoteMagic = 0xFA00u;   // старший байт метки
 

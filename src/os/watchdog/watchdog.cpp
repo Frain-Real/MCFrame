@@ -129,7 +129,9 @@ Status Service::init(const Config& cfg) noexcept {
 
     // Номер загрузки переживает сброс: по нему отличаем свежую отметку от старой.
     const uint16_t magic = note_read(kNoteIdxMagic);
-    boot_count_ = ((magic == kNoteMagic) ? note_read(kNoteIdxBoot) : 0u) + 1u;
+    const bool      known = (magic == kNoteMagic) || (magic == kNoteMagicFault);
+    fault_prev_boot_ = known && (magic == kNoteMagicFault);
+    boot_count_ = (known ? note_read(kNoteIdxBoot) : 0u) + 1u;
     (void)note_write(kNoteIdxMagic, kNoteMagic);
     (void)note_write(kNoteIdxBoot, static_cast<uint16_t>(boot_count_));
 
@@ -356,8 +358,8 @@ void Service::note_fault(uint32_t participant, uint32_t late_ms) noexcept {
     (void)note_write(kNoteIdxFault, code);
     (void)note_write(kNoteIdxLate, static_cast<uint16_t>(late_ms > 0xFFFFu ? 0xFFFFu
                                                                        : late_ms));
-    // Загрузка, в которой случилось: следующая отличит свою отметку от старой.
-    (void)note_write(kNoteIdxFBoot, static_cast<uint16_t>(boot_count_));
+    // Флаг в регистре-метке: следующая загрузка отличит свою отметку от старой.
+    (void)note_write(kNoteIdxMagic, kNoteMagicFault);
 }
 
 
@@ -447,17 +449,15 @@ Fault Service::last_fault() noexcept {
     f.boot_count = boot_count_;
 
     // Отметку читаем лениво: она в регистрах, переживающих сброс.
-    const uint16_t code  = note_read(kNoteIdxFault);
-    const uint16_t late  = note_read(kNoteIdxLate);
-    const uint16_t stamp = note_read(kNoteIdxFBoot);
+    const uint16_t code = note_read(kNoteIdxFault);
+    const uint16_t late = note_read(kNoteIdxLate);
 
     const bool wd_reset =
         ((reset_cause_ & cause_bit(platform::ResetCause::IndependentWatchdog)) != 0u) ||
         ((reset_cause_ & cause_bit(platform::ResetCause::WindowWatchdog)) != 0u);
 
     // Только отметка предыдущей загрузки — причина текущего запуска.
-    const bool fresh = (code != 0u) && (stamp != 0u) &&
-                       (static_cast<uint32_t>(stamp) + 1u == boot_count_);
+    const bool fresh = (code != 0u) && fault_prev_boot_;
 
     if (fresh) {
         f.valid       = true;
@@ -477,7 +477,8 @@ Status Service::clear_fault() noexcept {
     Lock lock;
     (void)note_write(kNoteIdxFault, 0u);
     (void)note_write(kNoteIdxLate, 0u);
-    (void)note_write(kNoteIdxFBoot, 0u);
+    (void)note_write(kNoteIdxMagic, kNoteMagic);
+    fault_prev_boot_ = false;
     return Status::Ok;
 }
 
