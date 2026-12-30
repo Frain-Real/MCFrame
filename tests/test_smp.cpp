@@ -62,11 +62,94 @@ void test_ipi_contract() {
     embed::mock_platform::reset_ipi_counters();
 }
 
+// ───────────── удаление текущей задачи другого ядра ─────────────
+void test_remove_task_other_core() {
+    (void)std::puts("remove_task on another core:");
+
+    using embed::Status;
+    using embed::scheduler;
+    using embed::task;
+
+    embed::mock_platform::set_core_count(2u);
+    check("memory init",
+          embed::g_memory_manager.init(4096u, 512u) == Status::Ok);
+
+    scheduler& s = scheduler::instance();
+    check("scheduler init", s.init() == Status::Ok);
+    check_eq<unsigned long long>("планировщик видит 2 ядра", s.core_count(), 2u);
+
+    static task victim, fallback, queued;
+    static uint32_t victim_stack[96];
+    static uint32_t fallback_stack[96];
+    static uint32_t queued_stack[96];
+    check("victim init",
+          victim.init(&body, nullptr, "victim", 96u, 3u) == Status::Ok);
+    check("fallback init",
+          fallback.init(&body, nullptr, "fallback", 96u, 5u) == Status::Ok);
+    check("queued init",
+          queued.init(&body, nullptr, "queued", 96u, 6u) == Status::Ok);
+
+    embed::mock_platform::set_current_core(0u);
+    check("start", s.start() == Status::Ok);
+    check("ядро 0: idle", s.idle_running());
+
+    check("add victim на ядро 1", s.add_task(&victim, victim_stack, 96u, 1u));
+    check("add fallback на ядро 1",
+          s.add_task(&fallback, fallback_stack, 96u, 1u));
+
+    // Имитируем выбор задачи ядром 1. На mock context_switch() не трогает
+    // регистры, но обновляет учёт current/ready — этого достаточно.
+    embed::mock_platform::set_current_core(1u);
+    s.context_switch();
+    check("ядро 1: victim стала текущей", s.current_task() == &victim);
+    check_eq<unsigned long long>("ready ядра 1: только fallback",
+                                 s.ready_count(1u), 1u);
+
+    embed::mock_platform::set_current_core(0u);
+    embed::mock_platform::reset_ipi_counters();
+    const embed::Size switches_before = s.switch_requests();
+
+    check("remove victim с ядра 0", s.remove_task(&victim) == Status::Ok);
+    check_eq<unsigned long long>("IPI ядру 1 отправлен",
+                                 embed::mock_platform::ipi_count(1u), 1u);
+    check_eq<unsigned long long>("ядру 0 IPI не нужен",
+                                 embed::mock_platform::ipi_count(0u), 0u);
+    check_eq<unsigned long long>("ядро 0 не просило переключение",
+                                 s.switch_requests(), switches_before);
+    check("ядро 0 по-прежнему на idle", s.idle_running());
+    check_eq<unsigned long long>("victim удалена из реестра",
+                                 s.task_count(), 1u);
+
+    // Ядро 1 получило IPI: current обнулён, но контекст удалённой задачи
+    // ещё исполняется. Тик (или обработчик IPI) обязан запросить смену, а
+    // переключение — выбрать следующую задачу, а не оставить current пустым.
+    embed::mock_platform::set_current_core(1u);
+    check("ядро 1: current удалён", s.current_task() == nullptr);
+    const embed::Size before_ipi = s.switch_requests();
+    s.tick();
+    check("тик при current == nullptr просит переключение",
+          s.switch_requests() > before_ipi);
+    s.context_switch();
+    check("ядро 1 перешло на fallback", s.current_task() == &fallback);
+    check("fallback стала running", fallback.is_running());
+
+    // Снятие НЕтекущей задачи с чужого ядра не требует IPI.
+    embed::mock_platform::set_current_core(0u);
+    check("add queued на ядро 1", s.add_task(&queued, queued_stack, 96u, 1u));
+    embed::mock_platform::reset_ipi_counters();
+    check("remove queued с ядра 0", s.remove_task(&queued) == Status::Ok);
+    check_eq<unsigned long long>("IPI не отправлен",
+                                 embed::mock_platform::ipi_count(1u), 0u);
+    check_eq<unsigned long long>("осталась одна задача",
+                                 s.task_count(), 1u);
+}
+
 } // namespace
 
 int main() {
     (void)std::puts("=== MCFrame SMP tests ===");
     test_ipi_contract();
+    test_remove_task_other_core();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {

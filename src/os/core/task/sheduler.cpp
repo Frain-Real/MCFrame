@@ -125,14 +125,16 @@ Status scheduler::remove_task(TaskHandler t) noexcept {
     // блокирующего вызова, а следующее переключение контекста заставало бы
     // current == nullptr.
     bool was_current = false;
+    uint32_t remote_mask = 0u;
     for (uint32_t i = 0; i < core_count_; ++i) {
         ready_remove(cores_[i], t);
         if (cores_[i].current == t) {
             cores_[i].current = nullptr;
-            if (i == self_core) was_current = true;
-            // На ДРУГОМ ядре новую задачу выберет его собственный тик:
-            // разбудить чужое ядро отсюда нечем — IPI нет в контракте
-            // платформы (platform::Ops).
+            if (i == self_core) {
+                was_current = true;
+            } else {
+                remote_mask |= (1u << i);
+            }
         }
     }
     sleep_list_.remove(t);
@@ -148,11 +150,21 @@ Status scheduler::remove_task(TaskHandler t) noexcept {
 
     all_tasks_.remove(t);
 
-    if (was_current) {
-        // Уступаем ядро. Контекст удалённой задачи НЕ сохраняем: current уже
-        // обнулён, и context_switch() пропустит сохранение — задача не оживёт.
+    if (was_current || remote_mask != 0u) {
         unlock_early(lock);
-        yield();
+        // Будим чужие ядра ПОСЛЕ снятия задачи со всех очередей: обработчик
+        // IPI перепланирует и не должен застать полуудалённую задачу.
+        for (uint32_t i = 0u; i < core_count_; ++i) {
+            if ((remote_mask & (1u << i)) != 0u && P().send_ipi != nullptr) {
+                (void)P().send_ipi(i);
+            }
+        }
+        if (was_current) {
+            // Уступаем ядро. Контекст удалённой задачи НЕ сохраняем: current
+            // уже обнулён, и context_switch() пропустит сохранение — задача
+            // не оживёт.
+            yield();
+        }
     }
     return Status::Ok;
 }
@@ -712,7 +724,14 @@ Size scheduler::task_snapshot(TaskHandler* out, Size max) noexcept {
 }
 
 void scheduler::check_preempt(core_state& core) noexcept {
-    if (!core.current || !core.current->is_running()) return;
+    // current обнулён remove_task() с другого ядра: контекст удалённой
+    // задачи ещё исполняется, но вытеснять её больше некому. Нужно
+    // немедленно запросить переключение (в т.ч. по IPI).
+    if (core.current == nullptr) {
+        request_context_switch();
+        return;
+    }
+    if (!core.current->is_running()) return;
     TaskHandler next = pick_next(core);
     if (next && next->priority() < core.current->priority()) {
         request_context_switch();
