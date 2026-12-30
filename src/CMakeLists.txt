@@ -193,6 +193,12 @@ target_compile_features(MCFrame PUBLIC cxx_std_17)
 target_link_libraries(MCFrame PUBLIC mcu_flags)
 
 if(MCFRAME_MBEDTLS)
+    # Флаги для cmake/MCFrameConfig.cmake.in: искать MbedTLS нужно только в
+    # встроенной сборке (внешняя задаётся пользователем вручную), а
+    # конфигурационные заголовки STM32 кладутся в установленный include/mcframe.
+    set(MCFRAME_TLS_FIND_MBEDTLS OFF)
+    set(MCFRAME_TLS_STM32_CONFIG OFF)
+    set(MCFRAME_TLS_CONFIG_INSTALL_DIR "${CMAKE_INSTALL_INCLUDEDIR}/mcframe")
     if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/mbedtls/CMakeLists.txt")
         find_package(Python3 QUIET COMPONENTS Interpreter)
         if(NOT Python3_Interpreter_FOUND)
@@ -225,13 +231,40 @@ if(MCFRAME_MBEDTLS)
         set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
         set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
         set(GEN_FILES ON CACHE BOOL "" FORCE)
-        set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
+        # Установка mbedTLS нужна, чтобы MCFrameConfig.cmake мог найти
+        # MbedTLS::mbedtls/MbedTLS::mbedx509/MbedTLS::tfpsacrypto в том же
+        # префиксе (см. find_dependency в cmake/MCFrameConfig.cmake.in).
+        set(DISABLE_PACKAGE_CONFIG_AND_INSTALL OFF CACHE BOOL "" FORCE)
+        # Без EXCLUDE_FROM_ALL: иначе CMake не включает install-правила
+        # mbedTLS в установку MCFrame, и MbedTLSConfig.cmake не окажется
+        # рядом в том же префиксе.
         add_subdirectory("${CMAKE_SOURCE_DIR}/third_party/mbedtls"
-                         "${CMAKE_BINARY_DIR}/mbedtls" EXCLUDE_FROM_ALL)
+                         "${CMAKE_BINARY_DIR}/mbedtls")
+        # Пакет MbedTLS экспортирует только mbedx509/mbedtls; tfpsacrypto в
+        # дереве сборки не имеет namespace-алиаса. Добавляем для единообразия
+        # ссылок из MCFrame::MCFrame/MCFrame::Tls.
+        foreach(_tls_t mbedx509 mbedtls tfpsacrypto)
+            if(TARGET ${_tls_t} AND NOT TARGET MbedTLS::${_tls_t})
+                add_library(MbedTLS::${_tls_t} ALIAS ${_tls_t})
+            endif()
+        endforeach()
         foreach(_tls_t mbedtls mbedx509 tfpsacrypto builtin everest p256m
                            platform utilities extras)
             if(TARGET ${_tls_t})
                 target_link_libraries(${_tls_t} PRIVATE mcu_flags)
+            endif()
+        endforeach()
+        # mcu_flags — внутренний таргет MCFrame, его нет в экспорте mbedTLS;
+        # PRIVATE-зависимость попадает в INTERFACE_LINK_LIBRARIES как
+        # $<LINK_ONLY:mcu_flags> и ломает установку пакета mbedTLS.
+        foreach(_tls_t mbedx509 mbedtls tfpsacrypto)
+            if(TARGET ${_tls_t})
+                get_target_property(_tls_libs ${_tls_t} INTERFACE_LINK_LIBRARIES)
+                if(_tls_libs)
+                    list(FILTER _tls_libs EXCLUDE REGEX "mcu_flags")
+                    set_property(TARGET ${_tls_t} PROPERTY
+                        INTERFACE_LINK_LIBRARIES "${_tls_libs}")
+                endif()
             endif()
         endforeach()
         if(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4")
@@ -249,22 +282,58 @@ if(MCFRAME_MBEDTLS)
                 MCFRAME_WITH_MBEDTLS=1
                 MBEDTLS_CONFIG_FILE="${CMAKE_SOURCE_DIR}/cmake/mbedtls_config_stm32.h"
                 TF_PSA_CRYPTO_CONFIG_FILE="${CMAKE_SOURCE_DIR}/cmake/tf_psa_crypto_config_stm32.h")
+            # Пути к конфигурационным заголовкам STM32 нельзя экспортировать
+            # как абсолютные пути к дереву сборки mbedTLS. Убираем их из
+            # интерфейса mbedTLS и добавляем от MCFrame (BUILD_INTERFACE — путь
+            # к исходникам, INSTALL_INTERFACE — макросы задаёт MCFrameConfig).
+            foreach(_tls_t mbedtls mbedx509 tfpsacrypto)
+                get_target_property(_tls_defs ${_tls_t} INTERFACE_COMPILE_DEFINITIONS)
+                if(_tls_defs)
+                    list(FILTER _tls_defs EXCLUDE REGEX
+                        "^(MBEDTLS_CONFIG_FILE|TF_PSA_CRYPTO_CONFIG_FILE)=")
+                    set_property(TARGET ${_tls_t} PROPERTY
+                        INTERFACE_COMPILE_DEFINITIONS "${_tls_defs}")
+                endif()
+            endforeach()
+            set(MCFRAME_TLS_STM32_CONFIG ON)
+            install(FILES
+                    "${CMAKE_SOURCE_DIR}/cmake/mbedtls_config_stm32.h"
+                    "${CMAKE_SOURCE_DIR}/cmake/tf_psa_crypto_config_stm32.h"
+                    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mcframe)
+        endif()
+        if(MCFRAME_TLS_STM32_CONFIG)
+            target_compile_definitions(MCFrame PUBLIC
+                "$<BUILD_INTERFACE:MBEDTLS_CONFIG_FILE=\"${CMAKE_SOURCE_DIR}/cmake/mbedtls_config_stm32.h\">"
+                "$<BUILD_INTERFACE:TF_PSA_CRYPTO_CONFIG_FILE=\"${CMAKE_SOURCE_DIR}/cmake/tf_psa_crypto_config_stm32.h\">")
         endif()
         if(TARGET mcframe_tls_platform)
             set(_mcframe_tls_platform mcframe_tls_platform)
+            set(_mcframe_tls_install_platform "MCFrame::mcframe_tls_platform")
         else()
             set(_mcframe_tls_platform "")
+            set(_mcframe_tls_install_platform "")
         endif()
         target_link_libraries(MCFrame PUBLIC
             $<BUILD_INTERFACE:mbedtls>
+            $<INSTALL_INTERFACE:MbedTLS::mbedtls>
             $<BUILD_INTERFACE:mbedx509>
-            $<BUILD_INTERFACE:tfpsacrypto>
-            $<BUILD_INTERFACE:${_mcframe_tls_platform}>)
+            $<INSTALL_INTERFACE:MbedTLS::mbedx509>
+            $<BUILD_INTERFACE:${_mcframe_tls_platform}>
+            $<INSTALL_INTERFACE:${_mcframe_tls_install_platform}>)
+        set(MCFRAME_TLS_FIND_MBEDTLS ON)
         add_library(mcframe_tls INTERFACE)
         add_library(MCFrame::Tls ALIAS mcframe_tls)
+        set_target_properties(mcframe_tls PROPERTIES EXPORT_NAME Tls)
         target_link_libraries(mcframe_tls INTERFACE
             -Wl,--start-group
-            MCFrame mbedtls mbedx509 tfpsacrypto ${_mcframe_tls_platform}
+            $<BUILD_INTERFACE:MCFrame>
+            $<INSTALL_INTERFACE:MCFrame::MCFrame>
+            $<BUILD_INTERFACE:mbedtls>
+            $<INSTALL_INTERFACE:MbedTLS::mbedtls>
+            $<BUILD_INTERFACE:mbedx509>
+            $<INSTALL_INTERFACE:MbedTLS::mbedx509>
+            $<BUILD_INTERFACE:${_mcframe_tls_platform}>
+            $<INSTALL_INTERFACE:${_mcframe_tls_install_platform}>
             -Wl,--end-group)
     else()
         if(MCFRAME_MBEDTLS_INCLUDE_DIR)
@@ -273,6 +342,15 @@ if(MCFRAME_MBEDTLS)
         if(MCFRAME_MBEDTLS_LIBRARIES)
             target_link_libraries(MCFrame PUBLIC ${MCFRAME_MBEDTLS_LIBRARIES})
         endif()
+        add_library(mcframe_tls INTERFACE)
+        add_library(MCFrame::Tls ALIAS mcframe_tls)
+        set_target_properties(mcframe_tls PROPERTIES EXPORT_NAME Tls)
+        target_link_libraries(mcframe_tls INTERFACE
+            -Wl,--start-group
+            $<BUILD_INTERFACE:MCFrame>
+            $<INSTALL_INTERFACE:MCFrame::MCFrame>
+            ${MCFRAME_MBEDTLS_LIBRARIES}
+            -Wl,--end-group)
     endif()
     target_compile_definitions(MCFrame PUBLIC MCFRAME_WITH_MBEDTLS=1)
 endif()
@@ -338,6 +416,13 @@ endif()
 # ─────────── Установка для внешних проектов ───────────
 install(TARGETS MCFrame mcu_flags EXPORT MCFrameTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+if(MCFRAME_MBEDTLS)
+    install(TARGETS mcframe_tls EXPORT MCFrameTargets)
+    if(TARGET mcframe_tls_platform)
+        install(TARGETS mcframe_tls_platform EXPORT MCFrameTargets
+                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    endif()
+endif()
 # littlefs: lfs.h/lfs_util.h нужны littlefs.hpp (include "lfs.h" ищется
 # рядом), lfs.c устанавливается для проектов, собирающих его самостоятельно.
 install(DIRECTORY os/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/os
