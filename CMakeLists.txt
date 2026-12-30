@@ -69,6 +69,23 @@ else()
     set(MCFRAME_BOOT_VERIFY_HASH 1)
     set(MCFRAME_BOOT_REQUIRE_SIGNATURE 1)
 endif()
+# Публичный ключ ECDSA P-256 (X||Y, 64 байта = 128 hex-символов), которым
+# проверяется подпись OTA-образа. Зашивается в загрузчик и приложение.
+set(MCFRAME_OTA_PUBLIC_KEY "" CACHE STRING
+    "Публичный ключ P-256 (X||Y, 128 hex) для проверки подписи OTA")
+if(MCFRAME_OTA_PUBLIC_KEY)
+    string(LENGTH "${MCFRAME_OTA_PUBLIC_KEY}" _mc_key_len)
+    if(NOT _mc_key_len EQUAL 128)
+        message(FATAL_ERROR "MCFRAME_OTA_PUBLIC_KEY: ожидается 128 hex-символов (X||Y), получено ${_mc_key_len}")
+    endif()
+    if(NOT MCFRAME_OTA_PUBLIC_KEY MATCHES "^[0-9a-fA-F]{128}$")
+        message(FATAL_ERROR "MCFRAME_OTA_PUBLIC_KEY: только шестнадцатеричные символы")
+    endif()
+endif()
+if(MCFRAME_BOOT_REQUIRE_SIGNATURE AND NOT MCFRAME_OTA_PUBLIC_KEY)
+    message(FATAL_ERROR "MCFRAME_BOOT_SECURITY=signed требует MCFRAME_OTA_PUBLIC_KEY: "
+                        "подпись нечем проверять")
+endif()
 message(STATUS "MCFrame: boot security=${MCFRAME_BOOT_SECURITY}")
 if(MCU_TARGET STREQUAL "stm32f4")
     if(MCFRAME_BOOT_SECURITY STREQUAL "crc")

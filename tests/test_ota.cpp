@@ -973,6 +973,7 @@ void test_hash_signature_policy() {
           S().slot_record(unsigned_slot, unsigned_rec) == Status::Ok);
     check("флаг подписи НЕ выставлен",
           (unsigned_rec.flags & kRecFlagSignOk) == 0u);
+    check("неподписанная метка не хранит подпись", unsigned_rec.signature_len == 0u);
     check("активация неподписанного слота -> отказ",
           S().activate(unsigned_slot) != Status::Ok);
 
@@ -994,6 +995,9 @@ void test_hash_signature_policy() {
     (void)S().slot_record(static_cast<uint8_t>(host2.response().slot), rec);
     check("флаг подписи в записи", (rec.flags & kRecFlagSignOk) != 0u);
     check("целостность в записи не потеряна подписью", rec.crc_ok());
+    check("подпись сохранена в метке",
+          rec.signature_len == 32u && rec.signature_kind == kSignKindEcdsaP256 &&
+          std::memcmp(rec.signature, sig, 32u) == 0);
 
     // ── Подпись фрагментами (длинные подписи вроде RSA-2048) ──
     reset_world(wire);

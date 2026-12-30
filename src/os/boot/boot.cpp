@@ -27,8 +27,23 @@
 #define MCFRAME_BOOT_VERIFY_HASH 1
 #endif
 
+// Ключ проверки подписи, зашиваемый в загрузчик (и приложение) на этапе
+// сборки. Формат — 128 шестнадцатеричных символов X||Y (P-256). Для mock-стенда
+// без явного ключа используется тестовый ключ: сборка signed без ключа
+// запрещена в CMake, а стенд должен уметь проверять подписи.
+#ifndef MCFRAME_OTA_PUBLIC_KEY_HEX
+#if defined(MCFRAME_TARGET_MCU)
+#define MCFRAME_OTA_PUBLIC_KEY_HEX ""
+#else
+#define MCFRAME_OTA_PUBLIC_KEY_HEX \
+    "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6" \
+    "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"
+#endif
+#endif
+
 #if MCFRAME_BOOT_VERIFY_HASH
 #include "../crypto/sha2.hpp"      // проверка образа по SHA-256, если он записан
+#include "../crypto/ecdsa.hpp"     // проверка подписи образом зашитого ключа
 #endif
 
 namespace embed::boot {
@@ -65,6 +80,39 @@ uint64_t now_ms() noexcept {
 
 } // namespace
 
+// ───────────────────────── Проверка подписи сборки ──────────────────────────
+
+bool verify_image_signature(void* /*ctx*/, uint8_t kind, const uint8_t* message,
+                            Size message_len, const uint8_t* signature,
+                            Size signature_len) noexcept {
+#if MCFRAME_BOOT_VERIFY_HASH
+    if (kind != ota::kSignKindEcdsaP256) return false;
+    if (message == nullptr || signature == nullptr) return false;
+    if (signature_len != crypto::EcdsaP256SignatureBytes) return false;
+    const char* hex = MCFRAME_OTA_PUBLIC_KEY_HEX;
+    if (hex == nullptr || hex[0] == '\0') return false;
+    uint8_t pub[crypto::EcdsaP256PublicKeyBytes]{};
+    for (uint32_t i = 0u; i < sizeof(pub); ++i) {
+        uint8_t v = 0u;
+        for (uint32_t half = 0u; half < 2u; ++half) {
+            const char c = hex[i * 2u + half];
+            uint8_t nibble = 0u;
+            if (c >= '0' && c <= '9') nibble = static_cast<uint8_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') nibble = static_cast<uint8_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') nibble = static_cast<uint8_t>(c - 'A' + 10);
+            else return false;
+            v = static_cast<uint8_t>((v << 4) | nibble);
+        }
+        pub[i] = v;
+    }
+    if (!crypto::EcdsaP256::is_valid_public_key(pub)) return false;
+    return crypto::EcdsaP256::verify(pub, message, message_len, signature);
+#else
+    (void)kind; (void)message; (void)message_len; (void)signature; (void)signature_len;
+    return false;   // сборка без SHA-256 не умеет проверять подписи — fail closed
+#endif
+}
+
 // ────────────────────────────── Инициализация ──────────────────────────────
 
 Status Loader::init(const Config& cfg) noexcept {
@@ -79,6 +127,9 @@ Status Loader::init(const Config& cfg) noexcept {
     if (cfg.storage == nullptr) return Status::InvalidArg;
     if (!cfg.layout.valid()) return Status::InvalidArg;
     if (platform::ops().boot == nullptr) return Status::NotSupported;
+    // Политика signed без верификатора обязана отказывать на init: иначе
+    // загрузчик принял бы неподписанный образ «по умолчанию».
+    if (cfg.require_signature && cfg.verify_signature == nullptr) return Status::InvalidArg;
 
     cfg_ = cfg;
 
@@ -293,7 +344,9 @@ Status Loader::evaluate(Decision& out) noexcept {
     if (rec.hash_kind == static_cast<uint8_t>(ota::proto::HashKind::Sha256)) {
         sha = rec.sha256;
     }
-    const Status vst = validate(slot, rec.image_size, rec.image_crc32, sha);
+    uint8_t digest[32]{};
+    const Status vst = validate_internal(slot, rec.image_size, rec.image_crc32, sha,
+                                          cfg_.require_signature ? digest : nullptr);
     if (vst != Status::Ok) {
         // Образ, не прошедший проверку, помечается негодным: иначе загрузчик
         // пытался бы грузить его каждую загрузку, а счётчик пробных загрузок
@@ -304,6 +357,40 @@ Status Loader::evaluate(Decision& out) noexcept {
         last_reason_ = out.reason;
         ++stats_.stays;
         return Status::Ok;
+    }
+
+    // ── Подпись образа ──
+    //
+    // Флаг kRecFlagSignOk — не доказательство: его мог выставить старый
+    // приёмник, повреждённая метка или злоумышленник с доступом к метаданным.
+    // При signed-политике загрузчик ПЕРЕПРОВЕРЯЕТ подпись сам, по зашитому в
+    // образ ключу и по заново посчитанному SHA-256 образа. Неподписанный или
+    // подписанный чужим ключом образ не грузится.
+    if (cfg_.require_signature) {
+        bool sig_ok = (rec.hash_kind == static_cast<uint8_t>(ota::proto::HashKind::Sha256)) &&
+                      (rec.signature_kind == ota::kSignKindEcdsaP256) &&
+                      (rec.signature_len == 64u) &&
+                      (cfg_.verify_signature != nullptr);
+        if (sig_ok) {
+            uint8_t message[52];
+            const uint8_t tag[8] = {'M','C','F','R','A','M','E','O'};
+            for (uint32_t i = 0u; i < 8u; ++i) message[i] = tag[i];
+            ota::proto::put_u32(message + 8u, rec.image_size);
+            ota::proto::put_u32(message + 12u, rec.image_crc32);
+            ota::proto::put_u32(message + 16u, rec.fw_version);
+            for (uint32_t i = 0u; i < 32u; ++i) message[20u + i] = digest[i];
+            sig_ok = cfg_.verify_signature(cfg_.signature_ctx, rec.signature_kind,
+                                           message, sizeof(message),
+                                           rec.signature, rec.signature_len);
+        }
+        if (!sig_ok) {
+            (void)store_.invalidate(slot, 7u);
+            out.action = Action::Stay;
+            out.reason = Reason::BadSignature;
+            last_reason_ = out.reason;
+            ++stats_.stays;
+            return Status::Ok;
+        }
     }
 
     out.slot       = slot;
@@ -469,6 +556,11 @@ Status Loader::wait_for_host(uint32_t budget_ms) noexcept {
 
 Status Loader::validate(uint8_t slot, uint32_t image_size, uint32_t image_crc32,
                         const uint8_t* sha256) noexcept {
+    return validate_internal(slot, image_size, image_crc32, sha256, nullptr);
+}
+
+Status Loader::validate_internal(uint8_t slot, uint32_t image_size, uint32_t image_crc32,
+                                 const uint8_t* sha256, uint8_t* out_digest) noexcept {
     if (!inited_) return Status::Unavailable;
     if (slot > 1u) return Status::InvalidArg;
     if (image_size == 0u || image_size > cfg_.layout.slot_size[slot]) {
@@ -495,12 +587,16 @@ Status Loader::validate(uint8_t slot, uint32_t image_size, uint32_t image_crc32,
     uint32_t crc = ota::proto::image_crc_begin();
 #if MCFRAME_BOOT_VERIFY_HASH
     crypto::Sha2<crypto::Sha2Variant::Sha256> hasher{};
-    const bool want_hash = cfg_.verify_hash && (sha256 != nullptr);
+    // Для проверки подписи дайджест нужен независимо от cfg.verify_hash:
+    // подписывается именно SHA-256 образа.
+    const bool want_hash = (cfg_.verify_hash || out_digest != nullptr) &&
+                           (sha256 != nullptr || out_digest != nullptr);
 #else
     // F4-загрузчик обязан влезть в 16 КБ вместе с meta-журналом. CRC32
     // остаётся; SHA-256 проверяется при приёме OTA до активации слота.
     const bool want_hash = false;
     (void)sha256;
+    (void)out_digest;
 #endif
 
     uint32_t done = 0u;
@@ -525,11 +621,16 @@ Status Loader::validate(uint8_t slot, uint32_t image_size, uint32_t image_crc32,
     if (want_hash) {
         uint8_t digest[32]{};
         hasher.finalize(digest);
-        uint8_t diff = 0u;
-        for (Size i = 0u; i < 32u; ++i) diff = static_cast<uint8_t>(diff | (digest[i] ^ sha256[i]));
-        if (diff != 0u) {
-            ++stats_.bad_crc;
-            return Status::Corruption;
+        if (sha256 != nullptr) {
+            uint8_t diff = 0u;
+            for (Size i = 0u; i < 32u; ++i) diff = static_cast<uint8_t>(diff | (digest[i] ^ sha256[i]));
+            if (diff != 0u) {
+                ++stats_.bad_crc;
+                return Status::Corruption;
+            }
+        }
+        if (out_digest != nullptr) {
+            for (Size i = 0u; i < 32u; ++i) out_digest[i] = digest[i];
         }
     }
 #endif
