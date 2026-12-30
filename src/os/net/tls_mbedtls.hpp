@@ -31,6 +31,9 @@ public:
     Status start(Socket& raw, const Endpoint&, const char* host,
                  const TlsConfig& cfg, uint32_t timeout_ms) noexcept override {
         close();
+        if (cfg.verify && (host == nullptr || host[0] == '\0')) {
+            return Status::InvalidArg;
+        }
         raw_ = &raw;
         timeout_ms_ = timeout_ms;
         active_ = false;

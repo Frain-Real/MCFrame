@@ -42,7 +42,9 @@ public:
 /// TCP-сокет, у которого после connect() поверх raw-сокета поднят TLS.
 class TlsSocket final : public Socket {
 public:
-    using HostLookup = const char* (*)(void* ctx, const Endpoint& remote) noexcept;
+    using HostLookup = bool (*)(void* ctx, const TlsSocket* owner,
+                                const Endpoint& remote, char* out, Size cap) noexcept;
+    using HostRelease = void (*)(void* ctx, const TlsSocket* owner) noexcept;
 
     TlsSocket() noexcept = default;
     ~TlsSocket() noexcept override { close(); }
@@ -51,7 +53,9 @@ public:
 
     Status begin(Factory& base, TlsProvider& provider, const char* host,
                  const TlsConfig& cfg, HostLookup host_lookup = nullptr,
-                 void* host_lookup_ctx = nullptr) noexcept {
+                 void* host_lookup_ctx = nullptr,
+                 HostRelease host_release = nullptr,
+                 void* host_release_ctx = nullptr) noexcept {
         base_ = &base;
         provider_ = &provider;
         cfg_ = cfg;
@@ -59,6 +63,8 @@ public:
         explicit_host_ = (host != nullptr);
         host_lookup_ = host_lookup;
         host_lookup_ctx_ = host_lookup_ctx;
+        host_release_ = host_release;
+        host_release_ctx_ = host_release_ctx;
         tls_ = nullptr;
         raw_ = nullptr;
         connected_ = false;
@@ -71,6 +77,15 @@ public:
             return Status::Unavailable;
         }
         reset_connection();
+        // Имя хоста привязывается к сокету до handshake и живёт до close():
+        // неудачный handshake и повторный connect() без resolve() его не теряют.
+        if (!explicit_host_ && !host_bound_ && host_lookup_ != nullptr) {
+            char bound[sizeof(host_)]{};
+            if (host_lookup_(host_lookup_ctx_, this, remote, bound, sizeof(bound))) {
+                set_host(bound);
+            }
+        }
+        if (cfg_.verify && !host_bound_) return Status::InvalidArg;
         const bool timed = timeout_ms != 0u && config::OsTimer::TimeAvailable();
         const uint64_t deadline = timed ? config::OsTimer::NowMs() + timeout_ms : 0u;
 
@@ -97,17 +112,7 @@ public:
             reset_connection();
             return Status::Timeout;
         }
-        const char* host = nullptr;
-        if (host_lookup_ != nullptr) {
-            const char* bound = host_lookup_(host_lookup_ctx_, remote);
-            if (bound != nullptr) {
-                set_host(bound);
-            } else if (!explicit_host_) {
-                host_[0] = '\0';
-                host_bound_ = false;
-            }
-        }
-        if (host_bound_) host = host_;
+        const char* host = host_bound_ ? host_ : nullptr;
         st = tls_->start(*raw_, remote, host, cfg_, left);
         if (st == Status::Ok && timed &&
             remaining_timeout_ms(timed, deadline, timeout_ms) == 0u) {
@@ -153,11 +158,16 @@ public:
 
     void close() noexcept override {
         reset_connection();
+        if (host_release_ != nullptr) {
+            host_release_(host_release_ctx_, this);
+        }
         allocated_ = false;
         host_bound_ = false;
         explicit_host_ = false;
         host_lookup_ = nullptr;
         host_lookup_ctx_ = nullptr;
+        host_release_ = nullptr;
+        host_release_ctx_ = nullptr;
         host_[0] = '\0';
     }
 
@@ -215,6 +225,8 @@ private:
     bool         explicit_host_ = false;
     HostLookup   host_lookup_ = nullptr;
     void*        host_lookup_ctx_ = nullptr;
+    HostRelease  host_release_ = nullptr;
+    void*        host_release_ctx_ = nullptr;
     bool         allocated_ = false;
     bool         connected_ = false;
 };
@@ -237,7 +249,8 @@ public:
             if (!slots_[i].allocated_) {
                 const Status st = slots_[i].begin(
                     *base_, *provider_, nullptr, cfg_,
-                    &TlsFactoryT::host_lookup_cb, this);
+                    &TlsFactoryT::host_lookup_cb, this,
+                    &TlsFactoryT::host_release_cb, this);
                 if (st != Status::Ok) return st;
                 out = &slots_[i];
                 return Status::Ok;
@@ -264,11 +277,19 @@ private:
         uint8_t addr[4]{};
         uint16_t port = 0u;
         char host[128]{};
+        const TlsSocket* owner = nullptr;
     };
 
-    static const char* host_lookup_cb(void* ctx, const Endpoint& remote) noexcept {
+    static bool host_lookup_cb(void* ctx, const TlsSocket* owner,
+                               const Endpoint& remote, char* out,
+                               Size cap) noexcept {
         auto* self = static_cast<TlsFactoryT*>(ctx);
-        return self->take_host(remote, self->lookup_host_, sizeof(self->lookup_host_));
+        return self->claim_host(owner, remote, out, cap);
+    }
+
+    static void host_release_cb(void* ctx, const TlsSocket* owner) noexcept {
+        auto* self = static_cast<TlsFactoryT*>(ctx);
+        self->release_host(owner);
     }
 
     void add_binding(const uint8_t addr[4], uint16_t port, const char* host) noexcept {
@@ -277,13 +298,22 @@ private:
         Size count = 0u;
         while (count < kHostBindings && bindings_[count].host[0] != '\0') ++count;
         if (count == kHostBindings) {
-            for (Size i = 1u; i < kHostBindings; ++i) bindings_[i - 1u] = bindings_[i];
+            // Вытесняем самую старую свободную привязку: занятые сокетом имена
+            // не трогаем, иначе два endpoint с разными именами перепутаются.
+            Size victim = kHostBindings;
+            for (Size i = 0u; i < kHostBindings; ++i) {
+                if (bindings_[i].owner == nullptr) { victim = i; break; }
+            }
+            if (victim == kHostBindings) return;
+            remove_binding(victim);
             count = kHostBindings - 1u;
         }
         HostBinding& b = bindings_[count];
+        b = HostBinding{};
         for (Size i = 0u; i < 4u; ++i) b.addr[i] = addr[i];
         b.port = port;
         TlsSocket::copy_host(b.host, sizeof(b.host), host);
+        b.owner = nullptr;
     }
 
     void remove_binding(Size index) noexcept {
@@ -291,11 +321,14 @@ private:
         bindings_[kHostBindings - 1u] = HostBinding{};
     }
 
-    const char* take_host(const Endpoint& remote, char* out, Size cap) noexcept {
+    bool claim_host(const TlsSocket* owner, const Endpoint& remote,
+                    char* out, Size cap) noexcept {
+        if (owner == nullptr) return false;
         Size found = kHostBindings;
         // Сначала точное совпадение endpoint (адрес+порт), затем только адрес.
         for (Size i = 0u; i < kHostBindings; ++i) {
             if (bindings_[i].host[0] == '\0') break;
+            if (bindings_[i].owner != nullptr) continue;
             if (bindings_[i].port == remote.port &&
                 bindings_[i].addr[0] == remote.addr[0] &&
                 bindings_[i].addr[1] == remote.addr[1] &&
@@ -308,6 +341,7 @@ private:
         if (found == kHostBindings) {
             for (Size i = 0u; i < kHostBindings; ++i) {
                 if (bindings_[i].host[0] == '\0') break;
+                if (bindings_[i].owner != nullptr) continue;
                 if (bindings_[i].addr[0] == remote.addr[0] &&
                     bindings_[i].addr[1] == remote.addr[1] &&
                     bindings_[i].addr[2] == remote.addr[2] &&
@@ -317,17 +351,27 @@ private:
                 }
             }
         }
-        if (found == kHostBindings) return nullptr;
+        if (found == kHostBindings) return false;
         TlsSocket::copy_host(out, cap, bindings_[found].host);
-        remove_binding(found);
-        return out;
+        bindings_[found].owner = owner;
+        return true;
+    }
+
+    void release_host(const TlsSocket* owner) noexcept {
+        if (owner == nullptr) return;
+        for (Size i = 0u; i < kHostBindings; ++i) {
+            if (bindings_[i].host[0] == '\0') break;
+            if (bindings_[i].owner == owner) {
+                remove_binding(i);
+                return;
+            }
+        }
     }
 
     Factory*  base_ = nullptr;
     TlsProvider* provider_ = nullptr;
     TlsConfig cfg_{};
     HostBinding bindings_[kHostBindings]{};
-    char      lookup_host_[128]{};
     TlsSocket slots_[N];
 };
 

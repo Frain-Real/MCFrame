@@ -469,6 +469,10 @@ public:
         host_name[n] = '\0';
         timeout_seen = timeout_ms;
         if (on_start != nullptr) on_start(on_start_ctx);
+        if (start_status != Status::Ok) {
+            active = false;
+            return start_status;
+        }
         active = true;
         return Status::Ok;
     }
@@ -506,6 +510,7 @@ public:
     char host_name[64]{};
     uint32_t timeout_seen = 0u;
     uint32_t recv_timeout_seen = 0xFFFFFFFFu;
+    Status start_status = Status::Ok;
     Status send_status = Status::Ok;
     Status recv_status = Status::Ok;
     Size last_len = 0u;
@@ -737,6 +742,9 @@ void test_tls_slots_and_hosts() {
         base.fail_host = "bad.example";
         FakeTlsProvider provider;
         TlsFactoryT<2> tls(base, provider);
+        TlsConfig no_verify{};
+        no_verify.verify = false;
+        tls.set_config(no_verify);
         Endpoint ep{};
         ep.port = 443u;
         Socket* a = nullptr;
@@ -774,6 +782,9 @@ void test_tls_slots_and_hosts() {
         TlsBaseFactory base;
         FakeTlsProvider provider;
         TlsFactoryT<2> tls(base, provider);
+        TlsConfig no_verify{};
+        no_verify.verify = false;
+        tls.set_config(no_verify);
         Endpoint remote{};
         remote.port = 443u;
         Socket* s = nullptr;
@@ -783,17 +794,124 @@ void test_tls_slots_and_hosts() {
               !provider.sessions[0].host_seen && provider.sessions[0].host_name[0] == '\0');
         s->close();
     }
+    // verify=true без имени хоста — ошибка до выхода в сеть.
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        Endpoint remote{};
+        remote.port = 443u;
+        Socket* s = nullptr;
+        check("verify-no-host create", tls.create(Protocol::Tcp, s) == Status::Ok && s != nullptr);
+        check("verify-no-host rejected", s != nullptr &&
+              s->connect(remote, 100u) == Status::InvalidArg);
+        check("verify-no-host no handshake", !provider.any_used() && !s->open());
+        s->close();
+    }
+    // Имя хоста — часть сессии сокета: неудачный handshake и повторный
+    // connect() без resolve() его не теряют, close() освобождает привязку.
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        TlsConfig cfg{};
+        cfg.verify = true;
+        tls.set_config(cfg);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* a = nullptr;
+        check("retry resolve", tls.resolve("retry.example", ep) == Status::Ok);
+        check("retry create", tls.create(Protocol::Tcp, a) == Status::Ok && a != nullptr);
+        provider.sessions[0].start_status = Status::Aborted;
+        check("failed handshake reported", a != nullptr &&
+              a->connect(ep, 100u) == Status::Aborted);
+        check("failed handshake closed raw", a != nullptr && !a->open());
+        check("failed handshake had hostname",
+              provider.sessions[0].host_seen &&
+              std::strcmp(provider.sessions[0].host_name, "retry.example") == 0);
+        provider.sessions[0].start_status = Status::Ok;
+        check("retry connect without resolve", a != nullptr &&
+              a->connect(ep, 100u) == Status::Ok);
+        check("retry keeps hostname",
+              provider.sessions[0].host_seen &&
+              std::strcmp(provider.sessions[0].host_name, "retry.example") == 0);
+        a->close();
+        Socket* b = nullptr;
+        check("after close create B", tls.create(Protocol::Tcp, b) == Status::Ok && b != nullptr);
+        check("close releases hostname binding", b != nullptr &&
+              b->connect(ep, 100u) == Status::InvalidArg);
+        b->close();
+    }
+    // Два endpoint с одним адресом и разными именами не путаются, даже если
+    // первый handshake не удался: привязка закреплена за сокетом.
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsFactoryT<2> tls(base, provider);
+        TlsConfig cfg{};
+        cfg.verify = true;
+        tls.set_config(cfg);
+        Endpoint ep{};
+        ep.port = 443u;
+        Socket* a = nullptr;
+        Socket* b = nullptr;
+        check("two-names create A", tls.create(Protocol::Tcp, a) == Status::Ok && a != nullptr);
+        check("two-names create B", tls.create(Protocol::Tcp, b) == Status::Ok && b != nullptr);
+        check("two-names resolve A", tls.resolve("a.example", ep) == Status::Ok);
+        check("two-names resolve B", tls.resolve("b.example", ep) == Status::Ok);
+        provider.sessions[0].start_status = Status::Aborted;
+        check("two-names A fails", a != nullptr && a->connect(ep, 100u) == Status::Aborted);
+        provider.sessions[0].start_status = Status::Ok;
+        check("two-names B connects", b != nullptr && b->connect(ep, 100u) == Status::Ok);
+        check("two-names B got its name",
+              std::strcmp(provider.sessions[0].host_name, "b.example") == 0);
+        check("two-names A retries", a != nullptr && a->connect(ep, 100u) == Status::Ok);
+        check("two-names A kept its name",
+              std::strcmp(provider.sessions[1].host_name, "a.example") == 0);
+        a->close();
+        b->close();
+    }
     {
         TlsBaseFactory base;
         FakeTlsProvider provider;
         TlsSocket sock;
         TlsConfig cfg{};
+        cfg.verify = false;
         Endpoint remote{};
         remote.port = 443u;
         check("empty-host begin", sock.begin(base, provider, "", cfg) == Status::Ok);
         check("empty-host connect", sock.connect(remote, 100u) == Status::Ok);
         check("empty hostname not passed as empty string",
               !provider.sessions[0].host_seen && provider.sessions[0].host_name[0] == '\0');
+        sock.close();
+    }
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsSocket sock;
+        TlsConfig cfg{};
+        cfg.verify = true;
+        Endpoint remote{};
+        remote.port = 443u;
+        check("empty-host verify begin", sock.begin(base, provider, "", cfg) == Status::Ok);
+        check("empty-host verify rejected", sock.connect(remote, 100u) == Status::InvalidArg);
+        check("empty-host verify no handshake", !provider.any_used());
+        sock.close();
+    }
+    {
+        TlsBaseFactory base;
+        FakeTlsProvider provider;
+        TlsSocket sock;
+        TlsConfig cfg{};
+        cfg.verify = true;
+        Endpoint remote{};
+        remote.port = 443u;
+        check("explicit-host begin",
+              sock.begin(base, provider, "explicit.example", cfg) == Status::Ok);
+        check("explicit-host connect", sock.connect(remote, 100u) == Status::Ok);
+        check("explicit-host passed",
+              provider.sessions[0].host_seen &&
+              std::strcmp(provider.sessions[0].host_name, "explicit.example") == 0);
         sock.close();
     }
 }
