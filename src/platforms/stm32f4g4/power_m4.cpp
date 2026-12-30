@@ -6,6 +6,12 @@
 #include "stm32m4_min.h"
 #include "rtc_m4.hpp"
 
+namespace {
+/// Обработчик RTC_WKUP снимает WUTF раньше, чем продолжит power_deep_sleep,
+/// поэтому источник пробуждения запоминаем здесь до выхода из STOP.
+volatile bool g_rtc_wakeup_irq = false;
+}
+
 namespace embed::platform {
 
 // ── Энергосбережение F4/G4: STOP + RTC wakeup ────────────────────────────────
@@ -115,7 +121,9 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     RTC->WPR = 0xFFu;
 
     // RTC wakeup приходит на EXTI line 22 и должен быть разрешён в NVIC.
+    g_rtc_wakeup_irq = false;
     EXTI->PR = (1u << RTC_WAKEUP_EXTI_LINE);
+    NVIC->ICPR[0] = (1u << RTC_WKUP_IRQn);
     EXTI->IMR |= (1u << RTC_WAKEUP_EXTI_LINE);
     NVIC->ISER[0] = (1u << RTC_WKUP_IRQn);
 
@@ -132,7 +140,7 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     __DSB();
     __WFI();
     SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
-    const bool rtc_wakeup = MCFRAME_RTC_WUTF != 0u;
+    const bool rtc_wakeup = g_rtc_wakeup_irq || (MCFRAME_RTC_WUTF != 0u);
 
     // После STOP ядро снова на HSI: восстановить PLL/часы.
     if (!restore_clock(clock)) SystemCoreClock = 16000000u;
@@ -140,6 +148,7 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
     EXTI->IMR &= ~(1u << RTC_WAKEUP_EXTI_LINE);
     EXTI->PR = (1u << RTC_WAKEUP_EXTI_LINE);
     NVIC->ICER[0] = (1u << RTC_WKUP_IRQn);
+    NVIC->ICPR[0] = (1u << RTC_WKUP_IRQn);
     RTC->WPR = 0xCAu; RTC->WPR = 0x53u;
     RTC->CR &= ~(RTC_CR_WUTE | RTC_CR_WUTIE);
     MCFRAME_RTC_CLEAR_WUTF();
@@ -245,3 +254,9 @@ WatchdogOps kWatchdogOps{&wd_caps, &wd_closest, &wd_start, &wd_kick,
 
 
 } // namespace embed::platform
+
+extern "C" void RTC_WKUP_IRQHandler(void) {
+    MCFRAME_RTC_CLEAR_WUTF();
+    EXTI->PR = (1u << RTC_WAKEUP_EXTI_LINE);
+    g_rtc_wakeup_irq = true;
+}

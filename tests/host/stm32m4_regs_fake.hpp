@@ -215,6 +215,12 @@ public:
             return;
         }
 #else
+        // RM0090: RTC_ISR[13:8] (ALRAF/ALRBF/WUTF/TSF/TSOVF/TAMP1F) доступны
+        // для записи без снятия защиты RTC; WUTF нужно снимать в обработчике.
+        if (index == kIsr && !unlocked_) {
+            val_[kIsr] = (val_[kIsr] & ~0x3F00u) | (value & 0x3F00u);
+            return;
+        }
         if (index >= kBkpFirst) {
             val_[index] = value;
             return;
@@ -465,25 +471,39 @@ public:
     struct Regs {
         Reg<NvicModel> ISER[8];
         Reg<NvicModel> ICER[8];
+        Reg<NvicModel> ISPR[8];
+        Reg<NvicModel> ICPR[8];
     };
     NvicModel() noexcept {
         for (uint8_t i = 0; i < 8; ++i) {
             regs.ISER[i].bind(this, i);
             regs.ICER[i].bind(this, static_cast<uint8_t>(8u + i));
+            regs.ISPR[i].bind(this, static_cast<uint8_t>(16u + i));
+            regs.ICPR[i].bind(this, static_cast<uint8_t>(24u + i));
         }
     }
-    void reset() noexcept { enabled_ = 0u; }
+    void reset() noexcept {
+        enabled_ = 0u;
+        pending_ = 0u;
+    }
     uint32_t onRegRead(uint8_t index) noexcept {
-        return (index == 0u) ? enabled_ : 0u;
+        if (index == 0u) return enabled_;
+        if (index == 16u) return pending_;
+        return 0u;
     }
     void onRegWrite(uint8_t index, uint32_t value) noexcept {
         if (index == 0u) enabled_ |= value;
         else if (index == 8u) enabled_ &= ~value;
+        else if (index == 16u) pending_ |= value;
+        else if (index == 24u) pending_ &= ~value;
     }
     bool enabled(uint32_t irq) const noexcept { return (enabled_ & (1u << irq)) != 0u; }
+    bool pending(uint32_t irq) const noexcept { return (pending_ & (1u << irq)) != 0u; }
+    void raise(uint32_t irq) noexcept { pending_ |= (1u << irq); }
     Regs regs;
 private:
     uint32_t enabled_ = 0u;
+    uint32_t pending_ = 0u;
 };
 
 class ScbModel {

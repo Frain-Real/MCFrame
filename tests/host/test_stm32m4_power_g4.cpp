@@ -5,6 +5,12 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+extern "C" void RTC_WKUP_IRQHandler(void);
 
 namespace embed::test {
 
@@ -50,6 +56,8 @@ void fakeWfi() noexcept {
         g_core.wake_exti_enabled_at_wfi) {
         g_rtc.fire_wakeup();
         g_exti.raise(RTC_WAKEUP_EXTI_LINE);
+        g_nvic.raise(RTC_WKUP_IRQn);
+        RTC_WKUP_IRQHandler();
     } else {
         g_core.stuck_in_stop = true;
     }
@@ -111,6 +119,7 @@ static void test_g4_wakeup_source() noexcept {
     EXPECT(g_system_init_calls == 0u, "G4 SystemInit not called after STOP");
     EXPECT(g_scb.vtor() == 0x08020000u, "G4 SCB->VTOR preserved across STOP");
     EXPECT(g_rtc.wutf() == 0u, "G4 RTC SR.WUTF cleared after STOP");
+    EXPECT(!g_nvic.pending(RTC_WKUP_IRQn), "G4 RTC_WKUP pending cleared after STOP");
     EXPECT((g_rtc.cr() & (RTC_CR_WUTE | RTC_CR_WUTIE)) == 0u,
            "G4 wakeup timer disabled after STOP");
     EXPECT(!g_rtc.unlocked(), "G4 RTC write protection restored");
@@ -186,6 +195,62 @@ static void test_g4_rounding_and_non_rtc() noexcept {
     EXPECT(!g_rtc.unlocked(), "G4 non-RTC path restores RTC write protection");
 }
 
+static bool startup_vector_ok(const std::string& path) {
+    std::ifstream in(path);
+    if (!in.good()) return false;
+    const std::string src((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+    const std::size_t systick = src.find(".word SysTick_Handler");
+    if (systick == std::string::npos) return false;
+    std::vector<std::string> words;
+    std::size_t pos = src.find('\n', systick);
+    while (pos != std::string::npos && words.size() < 7u) {
+        std::size_t end = src.find('\n', pos + 1);
+        if (end == std::string::npos) end = src.size();
+        std::string line = src.substr(pos + 1, end - pos - 1);
+        pos = end;
+        const std::size_t comment = line.find_first_of("@;");
+        if (comment != std::string::npos) line.resize(comment);
+        const std::size_t w = line.find(".word");
+        if (w == std::string::npos) continue;
+        std::string name = line.substr(w + 5);
+        const std::size_t first = name.find_first_not_of(" \t\r");
+        if (first == std::string::npos) continue;
+        const std::size_t last = name.find_last_not_of(" \t\r");
+        words.push_back(name.substr(first, last - first + 1));
+    }
+    const char* const expected[7] = {
+        "Default_Handler", "PVD_IRQHandler", "Default_Handler",
+        "RTC_WKUP_IRQHandler", "Default_Handler", "Default_Handler",
+        "EXTI0_IRQHandler",
+    };
+    if (words.size() != 7u) return false;
+    for (std::size_t i = 0; i < 7u; ++i) {
+        if (words[i] != expected[i]) return false;
+    }
+    return src.find(".weak RTC_WKUP_IRQHandler") != std::string::npos &&
+           src.find(".thumb_set RTC_WKUP_IRQHandler, Default_Handler") !=
+               std::string::npos;
+}
+
+static void test_g4_rtc_wakeup_handler_and_vectors() noexcept {
+    reset_all();
+    g_rtc.fire_wakeup();
+    g_exti.raise(RTC_WAKEUP_EXTI_LINE);
+    RTC_WKUP_IRQHandler();
+    EXPECT(g_rtc.wutf() == 0u, "G4 RTC_WKUP handler clears SR.WUTF");
+    EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE),
+           "G4 RTC_WKUP handler clears EXTI22 pending");
+
+    const std::string self = __FILE__;
+    const std::size_t slash = self.find_last_of('/');
+    const std::string root =
+        (slash == std::string::npos) ? std::string("../..")
+                                      : self.substr(0, slash) + "/../..";
+    EXPECT(startup_vector_ok(root + "/src/platforms/stm32g4/startup_stm32g4.s"),
+           "G4 vector: IRQ1=PVD, IRQ3=RTC_WKUP, rest aligned");
+}
+
 static void test_g4_iwdg_prescaler_selection() noexcept {
     const embed::platform::WatchdogOps& wd = embed::platform::kWatchdogOps;
     EXPECT(wd.closest_timeout_ms(512u) == 512u, "G4 IWDG 512 ms boundary");
@@ -229,6 +294,7 @@ int main() {
     test_g4_rtc_uninitialized();
     test_g4_clock_restore_with_hse_pll();
     test_g4_rounding_and_non_rtc();
+    test_g4_rtc_wakeup_handler_and_vectors();
     test_g4_iwdg_prescaler_selection();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);

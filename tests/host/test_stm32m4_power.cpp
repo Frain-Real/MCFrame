@@ -5,6 +5,12 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+extern "C" void RTC_WKUP_IRQHandler(void);
 
 namespace embed::test {
 
@@ -45,6 +51,8 @@ void fakeWfi() noexcept {
         g_core.wake_exti_enabled_at_wfi) {
         g_rtc.fire_wakeup();
         g_exti.raise(RTC_WAKEUP_EXTI_LINE);
+        g_nvic.raise(RTC_WKUP_IRQn);
+        RTC_WKUP_IRQHandler();
     } else {
         g_core.stuck_in_stop = true;
     }
@@ -108,6 +116,7 @@ static void test_wakeup_source_1hz() noexcept {
 
     EXPECT(!g_scb.sleepdeep(), "SLEEPDEEP cleared after STOP");
     EXPECT(!g_nvic.enabled(RTC_WKUP_IRQn), "RTC_WKUP IRQ disabled after STOP");
+    EXPECT(!g_nvic.pending(RTC_WKUP_IRQn), "RTC_WKUP pending cleared after STOP");
     EXPECT(!g_exti.enabled(RTC_WAKEUP_EXTI_LINE),
            "EXTI line 22 masked after STOP");
     EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE),
@@ -251,6 +260,62 @@ static void test_non_rtc_wakeup() noexcept {
     EXPECT(!g_rtc.unlocked(), "non-RTC path restores RTC write protection");
 }
 
+static bool startup_vector_ok(const std::string& path) {
+    std::ifstream in(path);
+    if (!in.good()) return false;
+    const std::string src((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+    const std::size_t systick = src.find(".word SysTick_Handler");
+    if (systick == std::string::npos) return false;
+    std::vector<std::string> words;
+    std::size_t pos = src.find('\n', systick);
+    while (pos != std::string::npos && words.size() < 7u) {
+        std::size_t end = src.find('\n', pos + 1);
+        if (end == std::string::npos) end = src.size();
+        std::string line = src.substr(pos + 1, end - pos - 1);
+        pos = end;
+        const std::size_t comment = line.find_first_of("@;");
+        if (comment != std::string::npos) line.resize(comment);
+        const std::size_t w = line.find(".word");
+        if (w == std::string::npos) continue;
+        std::string name = line.substr(w + 5);
+        const std::size_t first = name.find_first_not_of(" \t\r");
+        if (first == std::string::npos) continue;
+        const std::size_t last = name.find_last_not_of(" \t\r");
+        words.push_back(name.substr(first, last - first + 1));
+    }
+    const char* const expected[7] = {
+        "Default_Handler", "PVD_IRQHandler", "Default_Handler",
+        "RTC_WKUP_IRQHandler", "Default_Handler", "Default_Handler",
+        "EXTI0_IRQHandler",
+    };
+    if (words.size() != 7u) return false;
+    for (std::size_t i = 0; i < 7u; ++i) {
+        if (words[i] != expected[i]) return false;
+    }
+    return src.find(".weak RTC_WKUP_IRQHandler") != std::string::npos &&
+           src.find(".thumb_set RTC_WKUP_IRQHandler, Default_Handler") !=
+               std::string::npos;
+}
+
+static void test_rtc_wakeup_handler_and_vectors() noexcept {
+    reset_all();
+    g_rtc.fire_wakeup();
+    g_exti.raise(RTC_WAKEUP_EXTI_LINE);
+    RTC_WKUP_IRQHandler();
+    EXPECT(g_rtc.wutf() == 0u, "RTC_WKUP handler clears RTC WUTF");
+    EXPECT(!g_exti.pending(RTC_WAKEUP_EXTI_LINE),
+           "RTC_WKUP handler clears EXTI22 pending");
+
+    const std::string self = __FILE__;
+    const std::size_t slash = self.find_last_of('/');
+    const std::string root =
+        (slash == std::string::npos) ? std::string("../..")
+                                      : self.substr(0, slash) + "/../..";
+    EXPECT(startup_vector_ok(root + "/src/platforms/stm32f4/startup_stm32f4.s"),
+           "F4 vector: IRQ1=PVD, IRQ3=RTC_WKUP, rest aligned");
+}
+
 static void test_iwdg_prescaler_selection() noexcept {
     const embed::platform::WatchdogOps& wd = embed::platform::kWatchdogOps;
     EXPECT(wd.closest_timeout_ms(0u) == 0u, "IWDG 0 ms unsupported");
@@ -314,6 +379,7 @@ int main() {
     test_rtc_hse_source_rejected();
     test_wakeup_timer_rounding();
     test_non_rtc_wakeup();
+    test_rtc_wakeup_handler_and_vectors();
     test_iwdg_prescaler_selection();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
