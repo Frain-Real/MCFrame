@@ -162,6 +162,30 @@ inline void cmd_ota(Console& c, const char* args) noexcept {
             c.write("ota: not initialized\n");
             return;
         }
+        {
+            ota::SlotRecord rec{};
+            const Status rs = svc.slot_record(slot, rec);
+            c.write("ota: target slot ");
+            c.write_u32(slot);
+            if (rs == Status::Ok) {
+                c.write(": fw=");
+                c.write_u32(rec.fw_version);
+                c.write(" size=");
+                c.write_u32(rec.image_size);
+                c.write(" state=");
+                c.write(ota::proto::state_text(
+                    static_cast<ota::proto::State>(rec.state)));
+                c.write(" boot_attempts=");
+                c.write_u32(rec.boot_attempts);
+            } else {
+                c.write(": no image record");
+            }
+            c.write("\n");
+        }
+        c.write("ota: activate makes slot ");
+        c.write_u32(slot);
+        c.write(" the boot target after reboot; if it fails to confirm, "
+                "the bootloader rolls back\n");
         const Status st = svc.activate(slot);
         if (st == Status::Ok) {
             c.write("ota: slot ");
@@ -204,6 +228,23 @@ inline void cmd_ota(Console& c, const char* args) noexcept {
         if (!svc.initialized()) {
             c.write("ota: not initialized\n");
             return;
+        }
+        {
+            const ota::Config& cfg = svc.config();
+            c.write("ota: rollback: active slot=");
+            if (cfg.active_slot == ota::kSlotNone) {
+                c.write("unknown");
+            } else {
+                c.write_u32(cfg.active_slot);
+                ota::SlotRecord rec{};
+                if (svc.slot_record(cfg.active_slot, rec) == Status::Ok) {
+                    c.write(" fw=");
+                    c.write_u32(rec.fw_version);
+                    c.write(" boot_attempts=");
+                    c.write_u32(rec.boot_attempts);
+                }
+            }
+            c.write("\nota: rollback switches the active slot and requires reboot\n");
         }
         const Status st = svc.rollback();
         if (st == Status::Ok) {

@@ -1987,6 +1987,11 @@ void test_shell_ota_switch() {
     out.buf[0] = '\0';
     c.execute("ota activate 1 --yes");
     check("shell: активирован", shell_contains(out.buf, "activated; reboot to apply"));
+    check("shell: activate показывает слот/версию/попытки",
+          shell_contains(out.buf, "target slot 1") &&
+          shell_contains(out.buf, "fw=3") &&
+          shell_contains(out.buf, "boot_attempts=0") &&
+          shell_contains(out.buf, "boot target after reboot"));
     (void)S().slot_record(1u, rec);
     check_eq<uint32_t>("shell: состояние ACTIVATED",
                        rec.state, static_cast<uint8_t>(proto::State::Activated));
