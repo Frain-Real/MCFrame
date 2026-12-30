@@ -1,14 +1,6 @@
 // platforms/stm32/platform_adc.cpp
-// ---------------------------------------------------------------------------
-// АЦП для STM32F103 (ADC1, 12 бит, до 16 внешних каналов).
-//
-// Реализация опирается на существующий DMA-слой (platform_dma_*), а не
-// дублирует регистровый код: прежде DMA-логика была бы скопирована, и
-// ошибки флагов/масок размножались бы по двум местам.
-//
-// ADC1 обслуживается каналом DMA1 Channel1 (global id 0) — единственный
-// маппинг ADC1 на F103 (см. RM0008, таблица 78).
-// ---------------------------------------------------------------------------
+// АЦП STM32F103 (ADC1, 12 бит, до 16 внешних каналов). ADC1 обслуживается
+// DMA1 Channel1 (global id 0) — единственный маппинг на F103 (RM0008).
 #include "../../os/adc/adc.hpp"
 #include "../../os/interfaces/dma_manager.hpp"
 #include "../../os/config/dma_config.hpp"
@@ -33,25 +25,20 @@ bool platform_adc_init(const void* cfg, Size cfg_size) noexcept {
     (void)cfg;
     (void)cfg_size;
 
-    // Длину последовательности и номера каналов задаёт приложение через
-    // platform_adc_setChannels() — ядро не знает про SQR-регистры.
-
-    // Тактирование ADC1 (APB2) и GPIO для входов настраивает приложение
-    // либо HAL: здесь только сам АЦП.
+    // Каналы и длину последовательности задаёт приложение через
+    // platform_adc_setChannels(); тактирование ADC1/GPIO — тоже на нём.
     RCC->APB2ENR |= RCC_APB2ENR_ADC1EN;
 
-    // Выход из спящего режима и включение.
     ADC1->CR2 |= ADC_CR2_ADON;
 
-    // Калибровка (рекомендована RM0008 для повышения точности).
+    // Калибровка рекомендована RM0008 для повышения точности.
     ADC1->CR2 |= ADC_CR2_RSTCAL;
     for (uint32_t i = 0; i < kCalibrationIters && (ADC1->CR2 & ADC_CR2_RSTCAL); ++i) { }
 
     ADC1->CR2 |= ADC_CR2_CAL;
     for (uint32_t i = 0; i < kCalibrationIters && (ADC1->CR2 & ADC_CR2_CAL); ++i) { }
 
-    // Внешний триггер не используется: конверсия запускается программно
-    // (EXTSEL = SWSTART), выравнивание вправо.
+    // Внешний триггер не используется: запуск программный (SWSTART).
     ADC1->CR2 &= ~(ADC_CR2_EXTSEL | ADC_CR2_EXTTRIG | ADC_CR2_ALIGN);
 
     g_running  = false;
@@ -88,7 +75,7 @@ bool platform_adc_startScan() noexcept {
     if (!g_running) return false;
     g_next_pos = 0u;
 
-    // Настраиваем длину регулярной последовательности один раз.
+    // Длина регулярной последовательности.
     ADC1->SQR1 = static_cast<uint32_t>(g_scan_len - 1u) << 20u;
 
     ADC1->CR2 |= ADC_CR2_EXTTRIG;   // программный запуск (SWSTART)
@@ -130,11 +117,10 @@ bool platform_adc_configureDma(AdcSample* buf, Size samples, bool circular) noex
 
     if (st != Status::Ok) return false;
 
-    // DMA-запрос от ADC1 и режим непрерывного преобразования при circular.
+    // DMA-запрос ADC1 и непрерывное преобразование при circular.
     ADC1->CR2 |= ADC_CR2_DMA;
     if (circular) ADC1->CR2 |= ADC_CR2_CONT;
 
-    // Прерывания по половине и концу передачи.
     const uint8_t ctrl = 1u, ch = 1u;
     (void)ctrl;
     (void)ch;
@@ -160,8 +146,7 @@ void platform_adc_onIrq() noexcept {}
 
 namespace embed {
 
-/// Задать регулярную последовательность каналов (порядок сканирования).
-/// Вызывается приложением/HAL до start().
+// Задать последовательность каналов (порядок сканирования) до start().
 bool platform_adc_setChannels(const uint8_t* channels, Size count) noexcept {
     if (channels == nullptr || count == 0u || count > 16u) return false;
 
@@ -184,7 +169,7 @@ bool platform_adc_setChannels(const uint8_t* channels, Size count) noexcept {
     return true;
 }
 
-/// Задать время выборки для канала (SMPR2/SMPR1, по 3 бита).
+// Время выборки для канала (SMPR2/SMPR1, по 3 бита).
 bool platform_adc_setSampleTime(uint8_t channel, uint8_t cycles_code) noexcept {
     if (channel > 17u || cycles_code > 7u) return false;
     if (channel < 10u) {

@@ -1,17 +1,4 @@
-// platforms/mock/mock_interface.hpp
-// ---------------------------------------------------------------------------
 // Тестовый UART-интерфейс для сборки на ПК.
-//
-// Исправлено относительно прежней версии:
-//  * descriptor() возвращал ссылку без return — UB и падение под
-//    -Werror=return-type. Теперь дескриптор статический, берётся из базы;
-//  * конструктор с параметрами txCb/rxCb перекрывал одноимённые члены
-//    (-Wshadow и путаница) — параметры переименованы;
-//  * метод configure() из IUart не был реализован вовсе.
-//
-// Второй, побайтово идентичный файл лежал в platforms/stm32/ — это была
-// копия, не имеющая отношения к STM32. Он удалён.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "../../os/interfaces/iuart.hpp"
@@ -19,14 +6,14 @@
 class MockInterface : public embed::IUart<MockInterface>
 {
 public:
-    /// Дескриптор интерфейса (единственный на класс).
+    // Дескриптор интерфейса (единственный на класс).
     static constexpr embed::InterfaceDescriptor kDescriptor{
-        /* name                  */ "MockUart",
-        /* type                  */ "uart",
-        /* version               */ "1.0.0",
-        /* supportsDma           */ false,
-        /* supportsInterrupts    */ false,
-        /* supportsPowerControl  */ false,
+        "MockUart",
+        "uart",
+        "1.0.0",
+        false,
+        false,
+        false,
     };
 
     MockInterface() noexcept = default;

@@ -1,16 +1,5 @@
 // platforms/stm32/platform.cpp
-// ---------------------------------------------------------------------------
-// DMA-слой для STM32F103 (DMA1, 7 каналов).
-//
-// Исправлено относительно прежней версии:
-//  * убран DMA2 — у STM32F103RB его физически нет (TOTAL_CHANNELS = 7);
-//  * маски ISR/IFCR считаются как (channel-1)*4, а не << channel;
-//  * enable_dma_clock() пишет в &RCC->AHBENR, а не по значению регистра;
-//  * NVIC настраивается через NVIC->ISER/ICER (CMSIS), а не через
-//    несуществующие макросы NVIC_ISER_SETENA_*;
-//  * CNDTR проверяется на кратность размеру элемента и на 16-битность;
-//  * таблица запросов соответствует RM0008.
-// ---------------------------------------------------------------------------
+// DMA-слой STM32F103 (DMA1, 7 каналов).
 #include "../../os/interfaces/dma_manager.hpp"
 #include "../../os/config/dma_config.hpp"
 #include "uart_stm32.hpp"
@@ -24,7 +13,6 @@
 namespace embed {
 namespace {
 
-// ─────────────────────────── Описание периферии ─────────────────────────────
 struct PeripheralRegs {
     config::DmaRequest request;
     uint32_t           tx_reg_addr;   // 0 = передача не поддерживается
@@ -50,8 +38,7 @@ static const PeripheralRegs kPeripherals[] = {
     { config::DmaRequest::Adc1,     0u,               REG_ADDR(ADC1)   },
 };
 
-/// Поиск периферии по запросу. Строковое сравнение (std::strcmp) убрано:
-/// теперь несоответствие имени — ошибка компиляции, а не NotSupported.
+// Поиск периферии по запросу.
 static const PeripheralRegs* find_periph(config::DmaRequest request) noexcept {
     for (const auto& p : kPeripherals) {
         if (p.request == request) return &p;
@@ -66,9 +53,7 @@ struct ChannelCallback {
 
 ChannelCallback g_callbacks[config::TOTAL_CHANNELS]{};
 
-// ─────────────────────────── Работа с регистрами ────────────────────────────
-
-/// Биты флагов канала в ISR/IFCR идут группами по 4, начиная с канала 1.
+// Биты флагов канала в ISR/IFCR идут группами по 4, начиная с канала 1.
 static constexpr uint32_t flag_shift(uint8_t ch) noexcept {
     return static_cast<uint32_t>(ch - 1u) * 4u;
 }
@@ -85,8 +70,7 @@ static DMA_Channel_TypeDef* channel_regs(uint8_t ctrl, uint8_t ch) noexcept {
 }
 
 static void enable_dma_clock(uint8_t ctrl) noexcept {
-    // КЛЮЧЕВОЕ ИСПРАВЛЕНИЕ: RCC_TypeDef уже volatile, нужен АДРЕС регистра.
-    // Прежний код делал reinterpret_cast значения AHBENR в указатель.
+    // RCC_TypeDef уже volatile: пишем в регистр, а не в значение.
     if (ctrl == 1u) {
         RCC->AHBENR |= RCC_AHBENR_DMA1EN;
     }
@@ -96,7 +80,7 @@ static void enable_dma_clock(uint8_t ctrl) noexcept {
     }
 #else
     else {
-        (void)ctrl;   // недостижимо: TOTAL_CHANNELS относится только к DMA1
+        (void)ctrl;   // недостижимо: TOTAL_CHANNELS только для DMA1
     }
 #endif
 }
@@ -108,8 +92,7 @@ static uint32_t channel_irqn(uint8_t ctrl, uint8_t ch) noexcept {
 #if defined(STM32F10X_HD) || defined(STM32F10X_CL) || defined(STM32F10X_XL)
     return static_cast<uint32_t>(DMA2_Channel1_IRQn) + (ch - 1u);
 #else
-    // DMA2 отсутствует (F103RB = medium density), поэтому ветка недостижима:
-    // config::TOTAL_CHANNELS описывает только каналы DMA1.
+    // DMA2 отсутствует (F103RB), ветка недостижима.
     (void)ch;
     return static_cast<uint32_t>(DMA1_Channel1_IRQn);
 #endif
@@ -152,7 +135,7 @@ static void clear_channel_flags(uint8_t ctrl, uint8_t ch) noexcept {
         (DMA_ISR_GIF1 | DMA_ISR_TCIF1 | DMA_ISR_HTIF1 | DMA_ISR_TEIF1) << sh;
 }
 
-/// Регистры канала нельзя менять во время передачи: сначала снимаем EN.
+// Регистры канала нельзя менять во время передачи: сначала снимаем EN.
 static void disable_channel(DMA_Channel_TypeDef* ch) noexcept {
     ch->CCR &= ~DMA_CCR1_EN;
     __DSB();
@@ -162,7 +145,7 @@ static bool valid_id(uint8_t global_id) noexcept {
     return global_id < config::TOTAL_CHANNELS;
 }
 
-/// Общая настройка канала для «память <-> периферия».
+// Общая настройка канала для «память <-> периферия».
 static bool setup_periph(
     uint8_t           global_id,
     uint32_t          periph_addr,
@@ -204,10 +187,7 @@ static bool setup_periph(
 
 } // namespace
 
-// ─────────────────────────── Публичный интерфейс ────────────────────────────
-
-/// Глобальный id -> (контроллер, канал). Для F103RB контроллер всегда DMA1,
-/// поэтому выход за границы невозможен.
+// Глобальный id -> (контроллер, канал); для F103RB это всегда DMA1.
 void global_id_to_hw(uint8_t global_id, uint8_t& ctrl, uint8_t& ch) noexcept {
     ctrl = 1u + (global_id / config::DMA1_CHANNELS);
     ch   = 1u + (global_id % config::DMA1_CHANNELS);
@@ -388,28 +368,22 @@ void platform_dma_irq_handler(uint8_t global_id) noexcept {
     void*      arg = g_callbacks[global_id].arg;
     if (!cb) return;
 
-    // Контекст живёт на стеке обработчика. Тип — общий для ядра и драйверов
-    // (dma_manager.hpp): драйвер обязан читать свой указатель из поля user.
+    // Контекст на стеке обработчика; драйвер читает указатель из user.
     DmaCallbackContext ctx{ global_id, result, arg };
     cb(&ctx);
 }
 
-/// Хуки I2C. Определены в platform_ops.cpp (там же, где хук АЦП): обработчики
-/// ниже их только вызывают, поэтому драйвер I2C в образ не попадает.
+// Хуки I2C определены в platform_ops.cpp; обработчики ниже их только вызывают.
 extern void (*g_i2c_ev_hook)() noexcept;
 extern void (*g_i2c_er_hook)() noexcept;
 
 } // namespace embed
 
-// ─────────────── Обработчики прерываний USART и I2C ─────────────────────────
-//
-// Драйверы находятся в uart_stm32.hpp / i2c_stm32.hpp и не знают друг о
-// друге. Обработчики — только маршрутизация: вся логика в автоматах
-// драйверов (handleIrq / pump).
+// Обработчики прерываний USART и I2C — только маршрутизация в автоматы
+// драйверов (uart_stm32.hpp / i2c_stm32.hpp).
 
 extern "C" void USART1_IRQHandler(void) {
-    // Одно прерывание на всё: RXNE, TXE, TC, IDLE и ошибки приёма.
-    // Автомат сам разбирает SR, поэтому отдельного «TX-обработчика» нет.
+    // Одно прерывание на RXNE/TXE/TC/IDLE/ошибки; автомат сам разбирает SR.
     embed::stm32::UartDriver1::instance().onIrq();
 }
 
@@ -421,28 +395,19 @@ extern "C" void USART3_IRQHandler(void) {
     embed::stm32::UartDriver3::instance().onIrq();
 }
 
-// ── I2C: обработчик не знает про драйвер ──
-//
-// ПОЧЕМУ ЧЕРЕЗ ХУК, А НЕ НАПРЯМУЮ. Обработчик из таблицы векторов существует в
-// каждом образе, а драйвер I2C нужен далеко не каждому (загрузчику — не нужен
-// вовсе). Прямой вызов `I2cDriver1::instance()` втягивал бы автомат драйвера в
-// ЛЮБОЙ образ — на плате со 128 КБ Flash это килобайты, которых потом не
-// хватает приложению, чтобы влезть в слот. Поэтому драйвер сам регистрирует
-// свои точки входа, когда его открывают (см. II2c/ i2c_stm32.hpp: open()).
-// Ровно так же устроена привязка АЦП (Ops::adc_bind).
+// I2C: обработчик идёт через хук, который драйвер ставит в open() (i2c_bind),
+// иначе автомат драйвера втягивался бы в каждый образ, включая загрузчик.
+// Так же устроена привязка АЦП (Ops::adc_bind).
 extern "C" void I2C1_EV_IRQHandler(void) {
     if (embed::g_i2c_ev_hook != nullptr) embed::g_i2c_ev_hook();
 }
 
 extern "C" void I2C1_ER_IRQHandler(void) {
-    // В ER-обработчике важен сам факт ошибки: конкретный код (AF/BERR/ARLO)
-    // драйвер разбирает сам по SR1, поэтому хуку нечего передавать.
+    // Конкретный код (AF/BERR/ARLO) драйвер разбирает сам по SR1.
     if (embed::g_i2c_er_hook != nullptr) embed::g_i2c_er_hook();
 }
 
-// ─────────────── Обработчики прерываний каналов DMA1 ────────────────────────
-// В startup-файле они объявлены слабыми (Default_Handler), поэтому
-// определения здесь их перекрывают.
+// Каналы DMA1: в startup объявлены слабыми (Default_Handler).
 extern "C" void DMA1_Channel1_IRQHandler(void) { embed::platform_dma_irq_handler(0u); }
 extern "C" void DMA1_Channel2_IRQHandler(void) { embed::platform_dma_irq_handler(1u); }
 extern "C" void DMA1_Channel3_IRQHandler(void) { embed::platform_dma_irq_handler(2u); }

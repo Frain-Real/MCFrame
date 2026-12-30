@@ -1,39 +1,28 @@
 // platforms/stm32/watchdog_stm32.cpp
-// ---------------------------------------------------------------------------
-// Независимый сторожевой таймер STM32F103 (IWDG), причина последнего сброса и
-// отметки в резервных регистрах (BKP).
-//
-// Регистры — ТОЛЬКО через stm32_regs.hpp, поэтому файл собирается и в
-// прошивку, и в хостовый набор на модели регистров (tests/host): проверяется
-// последовательность работы с IWDG_KR/IWDG_SR (запись разрешена только после
-// 0x5555, значения применяются только после снятия PVU/RVU) — именно на этом
-// месте ошибаются чаще всего, а цена ошибки — таймер с таймаутом по умолчанию
-// вместо заданного.
-// ---------------------------------------------------------------------------
+// IWDG STM32F103, причина сброса и отметки в BKP. Регистры только через
+// stm32_regs.hpp — файл собирается и для хостовой модели (tests/host), где
+// проверяется последовательность IWDG_KR/IWDG_SR (запись PR/RLR только после
+// 0x5555, применения — после снятия PVU/RVU).
 #include "watchdog_stm32.hpp"
 
 namespace embed::stm32::watchdog {
 
 namespace {
 
-// Ключи IWDG_KR (RM0008 §17.4.1). В CMSIS есть только 0xFFFF, поэтому
-// остальные названы здесь: это часть протокола общения с железом.
-constexpr uint32_t kKeyReload   = 0x0000AAAAu;   ///< перезагрузить счётчик (кормление)
-constexpr uint32_t kKeyEnable   = 0x00005555u;   ///< разрешить запись PR/RLR
-constexpr uint32_t kKeyStart    = 0x0000CCCCu;   ///< запустить таймер
+// Ключи IWDG_KR (RM0008 §17.4.1).
+constexpr uint32_t kKeyReload   = 0x0000AAAAu;   // перезагрузить счётчик
+constexpr uint32_t kKeyEnable   = 0x00005555u;   // разрешить запись PR/RLR
+constexpr uint32_t kKeyStart    = 0x0000CCCCu;   // запустить таймер
 
-/// Частота LSI. Разброс по даташиту 30–60 кГц, типовое 40 кГц.
 constexpr uint32_t kLsiHzTypical = 40000u;
-/// Для РАСЧЁТА таймаута берём максимум: обещанный срок должен быть
-/// гарантированным минимумом (см. шапку заголовка).
+// Для расчёта таймаута берём максимум: срок — гарантированный минимум.
 constexpr uint32_t kLsiHzMax     = 60000u;
 
-/// Предделители IWDG: 4, 8, 16, 32, 64, 128, 256 (PR = 0..6).
+// Предделители IWDG: 4, 8, 16, 32, 64, 128, 256 (PR = 0..6).
 constexpr uint32_t kPrescalerCount = 7u;
-constexpr uint32_t kReloadMax      = 0x0FFFu;   ///< RLR 12-битный
+constexpr uint32_t kReloadMax      = 0x0FFFu;   // RLR 12-битный
 
-/// Ожидание снятия флагов обновления. Ждать вечно нельзя: если IWDG не
-/// отвечает, приложение обязано получить отказ, а не встать.
+// Ждать снятия флагов вечно нельзя: при отказе IWDG нужен отказ, а не стоп.
 constexpr uint32_t kSpinLimit = 0x000FFFFFu;
 
 bool spin_until_flags_clear() noexcept {
@@ -48,18 +37,15 @@ uint32_t g_kicks      = 0u;
 bool     g_running    = false;
 bool     g_start_failed = false;
 
-/// Разрешить доступ к резервной области: без DBP запись в BKP игнорируется.
+// Без DBP запись в BKP игнорируется.
 void enable_backup_access() noexcept {
     RCC->APB1ENR |= RCC_APB1ENR_PWREN | RCC_APB1ENR_BKPEN;
     PWR->CR      |= PWR_CR_DBP;
 }
 
-/// Записать резервный регистр по индексу. BKP_DR1..DR10 (medium density).
-///
-/// Развёрнутый switch, а не арифметика по указателю: во-первых, поля структуры
-/// CMSIS разделены половиной слова (арифметика была бы непереносимой), во-вторых,
-/// на хостовой модели регистры — прокси с побочными эффектами, и обращаться к
-/// ним нужно по имени. За границей массива — отказ, а не «запись мимо».
+// Записать BKP_DR1..DR10 (medium density). Развёрнутый switch, а не арифметика
+// по указателю: поля CMSIS разделены половиной слова, а на хостовой модели
+// регистры — прокси с побочными эффектами.
 bool note_write_reg(uint32_t index, uint16_t value) noexcept {
     switch (index) {
         case 0u: BKP->DR1  = value; return true;
@@ -94,23 +80,18 @@ uint16_t note_read_reg(uint32_t index) noexcept {
 
 } // namespace
 
-// ────────────────────────────── Возможности ─────────────────────────────────
-
 uint32_t caps() noexcept {
     return static_cast<uint32_t>(platform::WatchdogCaps::Hardware) |
            static_cast<uint32_t>(platform::WatchdogCaps::ResetCause) |
            static_cast<uint32_t>(platform::WatchdogCaps::BackupNote);
-    // Stoppable НЕ заявляем: IWDG не останавливается — это свойство железа,
-    // а не недоработка, и ядро обязано об этом знать.
+    // Stoppable не заявляем: IWDG не останавливается.
 }
 
 uint32_t closest_timeout_ms(uint32_t requested_ms) noexcept {
     if (requested_ms == 0u) return 0u;
 
-    // Таймаут IWDG = (4 × 2^PR × RLR) / f_LSI.
-    // Для каждого предделителя считаем нужный RLR и выбираем ПЕРВЫЙ (самый
-    // мелкий предделитель), который укладывается в 12 бит: он даёт лучшее
-    // разрешение.
+    // Таймаут IWDG = (4 × 2^PR × RLR) / f_LSI. Первый предделитель, дающий
+    // RLR в 12 бит, даёт лучшее разрешение.
     for (uint32_t pr = 0u; pr < kPrescalerCount; ++pr) {
         const uint64_t divider = 4ull << pr;                       // 4 × 2^PR
         // RLR = ceil(requested_ms × f_LSI / (1000 × divider))
@@ -120,27 +101,22 @@ uint32_t closest_timeout_ms(uint32_t requested_ms) noexcept {
         if (rlr == 0ull) continue;
         if (rlr > kReloadMax) continue;                            // не влезает в RLR
 
-        // Фактический таймаут по той же максимальной частоте: он и есть
-        // гарантированный минимум.
+        // Фактический таймаут по максимальной частоте — гарантированный минимум.
         const uint64_t actual = (den * rlr) / kLsiHzMax;
         const uint64_t rounded = (actual == 0ull) ? 1ull : actual;
         return static_cast<uint32_t>(rounded);
     }
 
-    // Больше ~17.5 с (при 60 кГц) независимый таймер не умеет: вернуть
-    // меньше запрошенного нельзя, поэтому честный отказ.
+    // Больше ~17.5 с (при 60 кГц) IWDG не умеет.
     return 0u;
 }
 
-// ──────────────────────────────── Запуск ────────────────────────────────────
-
 bool start(uint32_t timeout_ms) noexcept {
-    if (g_running) return true;               // повторный запуск — уже запущен
+    if (g_running) return true;               // уже запущен
     if (timeout_ms == 0u) return false;
 
-    // LSI включаем сами: IWDG тактируется от него, а ждать готовности нужно
-    // ДО запуска, иначе первые такты таймера пойдут от ещё не стабильного
-    // генератора.
+    // LSI включаем сами и ждём готовности до запуска: иначе первые такты IWDG
+    // пойдут от нестабильного генератора.
     RCC->CSR |= RCC_CSR_LSION;
     bool lsi_ready = false;
     for (uint32_t i = 0u; i < kSpinLimit; ++i) {
@@ -149,21 +125,16 @@ bool start(uint32_t timeout_ms) noexcept {
     if (!lsi_ready) { g_start_failed = true; return false; }
     (void)enable_backup_access();
 
-    // ── Последовательность RM0008 §17.3.2 ──
-    // 1. Запуск: с этого момента таймер считает по значениям по умолчанию
-    //    (PR = 0, RLR = 4095), то есть даёт нам время на настройку.
+    // Последовательность RM0008 §17.3.2.
+    // Запуск: таймер считает по умолчанию (PR=0, RLR=4095), давая время на настройку.
     IWDG->KR = kKeyStart;
     g_running = true;                          // необратимо — отмечаем сразу
 
-    // 2. Разрешить запись PR/RLR.
     IWDG->KR = kKeyEnable;
 
-    // 3. Дождаться, пока железо применит предыдущие значения.
     if (!spin_until_flags_clear()) { g_start_failed = true; return false; }
 
-    // 4. Найти предделитель и значение перезагрузки под запрошенный таймаут.
-    //    Повторяем расчёт closest_timeout_ms(), чтобы получить САМУ пару
-    //    (PR, RLR), а не только срок.
+    // Повторяем расчёт closest_timeout_ms(), чтобы получить пару (PR, RLR).
     uint32_t chosen_pr = 0u, chosen_rlr = 0u;
     for (uint32_t pr = 0u; pr < kPrescalerCount; ++pr) {
         const uint64_t divider = 4ull << pr;
@@ -182,7 +153,6 @@ bool start(uint32_t timeout_ms) noexcept {
     IWDG->RLR = chosen_rlr;
     if (!spin_until_flags_clear()) { g_start_failed = true; return false; }
 
-    // 5. Перезагрузить счётчик новыми значениями и покормить.
     IWDG->KR = kKeyReload;
     ++g_kicks;
     g_timeout_ms = timeout_ms;
@@ -195,29 +165,23 @@ void kick() noexcept {
 }
 
 bool stop() noexcept {
-    // У IWDG такой возможности нет: счётчик можно обнулить, но не выключить.
+    // IWDG можно обнулить, но не выключить.
     return false;
 }
 
-// ──────────────────────── Резервные регистры (BKP) ──────────────────────────
-
 bool note_write(uint32_t index, uint16_t value) noexcept {
     if (index >= kNoteRegs) return false;
-    // Без доступа к резервной области запись молча теряется — поэтому
-    // разрешаем его сами, а не надеемся на порядок инициализации.
+    // Без доступа к резервной области запись молча теряется.
     (void)enable_backup_access();
     return note_write_reg(index, value);
 }
 
 uint16_t note_read(uint32_t index) noexcept {
     if (index >= kNoteRegs) return 0u;
-    // Чтение тоже требует включённых PWR/BKP: иначе вернётся 0 и посмертная
-    // метка «исчезнет» ровно в том месте, где на неё рассчитывают.
+    // Чтение тоже требует включённых PWR/BKP: иначе вернётся 0.
     (void)enable_backup_access();
     return note_read_reg(index);
 }
-
-// ──────────────────────── Причина последнего сброса ─────────────────────────
 
 uint32_t read_reset_cause() noexcept {
     const uint32_t csr = RCC->CSR;
@@ -230,13 +194,11 @@ uint32_t read_reset_cause() noexcept {
     if ((csr & RCC_CSR_WWDGRSTF) != 0u) cause |= static_cast<uint32_t>(platform::ResetCause::WindowWatchdog);
     if ((csr & RCC_CSR_LPWRRSTF) != 0u) cause |= static_cast<uint32_t>(platform::ResetCause::LowPower);
 
-    // Флаги снимаются записью RMVF — иначе следующий сброс «унаследует» старую
-    // причину. Читаем ровно один раз (ядро это и делает: см. Service::init).
+    // Флаги снимаются записью RMVF, иначе следующий сброс унаследует старую
+    // причину. Читаем один раз (Service::init).
     RCC->CSR |= RCC_CSR_RMVF;
     return cause;
 }
-
-// ─────────────────────────────── Наблюдение ─────────────────────────────────
 
 uint32_t kicks() noexcept { return g_kicks; }
 uint32_t timeout_ms() noexcept { return g_timeout_ms; }

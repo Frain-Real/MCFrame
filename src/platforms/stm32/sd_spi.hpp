@@ -1,10 +1,6 @@
 // platforms/stm32/sd_spi.hpp
-// ---------------------------------------------------------------------------
-// SD/SDHC в SPI-режиме. Драйвер не зависит от SoC: hal::ISpi + CS GPIO.
-// Инициализация CMD0/CMD8/ACMD41/CMD58, чтение/запись 512-байтных блоков.
-// CRC в SPI-режиме не проверяется (SD разрешает), но команды CMD8/CMD0
-// передаются с корректным CRC.
-// ---------------------------------------------------------------------------
+// SD/SDHC в SPI-режиме поверх hal::ISpi + CS GPIO: CMD0/CMD8/ACMD41/CMD58,
+// блоки по 512 байт. CRC данных в SPI не проверяется, CMD8/CMD0 — с CRC.
 #pragma once
 
 #include "../../os/fs/block_device.hpp"
@@ -152,8 +148,8 @@ public:
         return Status::Ok;
     }
 
-    /// Стереть диапазон блоков (CMD32/33/38). Для SD это освобождает
-    /// секторы; littlefs использует erase перед программированием.
+    // Стереть диапазон блоков (CMD32/33/38); littlefs использует erase перед
+    // программированием.
     Status erase(uint32_t lba, uint32_t count) noexcept override {
         if (!inited_ || count == 0u) return Status::InvalidArg;
         if (lba >= blocks_ || count > blocks_ - lba) return Status::InvalidArg;
@@ -169,14 +165,13 @@ public:
         return wait_busy(5000u);
     }
 
-    /// Проверить носитель. Без detect-пина считаем, что карта есть.
+    // Проверить носитель; без detect-пина карта считается присутствующей.
     bool present() const noexcept override {
         if (detect_ == nullptr) return true;
         return detect_low_ ? !detect_->get() : detect_->get();
     }
 
-    /// Hotplug: при пропадании карты сбрасывает init, при возврате
-    /// переинициализирует. Возвращает Ok, если карта готова.
+    // Hotplug: при пропадании сбрасывает init, при возврате переинициализирует.
     Status poll() noexcept {
         if (!present()) { inited_ = false; return Status::Unavailable; }
         if (!inited_) return init();

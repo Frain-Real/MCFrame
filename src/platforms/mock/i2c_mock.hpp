@@ -1,11 +1,6 @@
-// platforms/mock/i2c_mock.hpp
 #pragma once
-// ---------------------------------------------------------------------------
-// Mock-драйвер I2C. Как и UART, повторяет структуру реального драйвера:
-// те же setCompletion/startWrite/startRead/startWriteRead, та же логика
-// завершения. «Железо» эмулируется шиной из mock_bus.hpp, поэтому
-// проверяются и NACK отсутствующего устройства, и ошибки шины.
-// ---------------------------------------------------------------------------
+// Mock-драйвер I2C: структура реального драйвера и шина из mock_bus.hpp
+// (NACK отсутствующего устройства, ошибки шины).
 #include "../../os/async/async_port.hpp"   // async::Strategy
 #include "../../os/interfaces/ii2c.hpp"
 #include "mock_bus.hpp"
@@ -24,12 +19,7 @@ public:
     using Speed   = typename Base::Speed;
     using MasterMode = typename Base::MasterMode;
 
-    /// Конфигурация = базовая + запрошенная стратегия.
-    ///
-    /// У mock стратегия задана шаблоном (это «железо»), поэтому поле только
-    /// проверяется: запрос другой стратегии — честный NotSupported, а не
-    /// молчаливая подмена. На STM32 то же поле РЕАЛЬНО выбирает режим
-    /// (i2c_stm32.hpp), поэтому прикладной код одинаков для обеих платформ.
+    // Стратегия задана шаблоном: запрос другой — NotSupported, а не подмена.
     struct Config : Base::Config {
         async::Strategy strategy = Strat;
 
@@ -41,12 +31,10 @@ public:
         return d;
     }
 
-    /// Стратегия драйвера: читается async::I2cPort и приложением.
+    // Стратегия драйвера: читается async::I2cPort и приложением.
     static constexpr async::Strategy strategy() noexcept { return Strat; }
 
     I2cBus& bus() noexcept { return g_i2c_bus; }
-
-    // ─────────────────────────── Настройка ───────────────────────────
 
     Status configure(const Config& cfg) noexcept {
         if (cfg.strategy != Strat) return Status::NotSupported;   // не наше «железо»
@@ -64,14 +52,8 @@ public:
         return Status::NotSupported;
     }
 
-    // ─────────────────────── Асинхронные операции ───────────────────────
-
-    /// Привязать объект завершения.
-    ///
-    /// Заменяет предыдущий, а не отказывает: порт владеет объектом всё
-    /// время операции, поэтому «старый» указатель всегда либо уже
-    /// отработал, либо относится к прерванной операции. Отказ здесь
-    /// оставлял бы в драйвере висячий указатель на чужой объект.
+    // Заменяет предыдущий объект завершения: порт владеет им всё время
+    // операции, отказ оставил бы висячий указатель.
     Status setCompletion(async::completion& token) noexcept {
         pending_ = &token;
         return Status::Ok;
@@ -113,8 +95,7 @@ public:
             return Status::InvalidArg;
         }
 
-        // Фаза записи (адрес регистра), затем фаза чтения — как в железе,
-        // где между фазами стоит повторный START без STOP.
+        // Запись (адрес регистра), затем чтение — как повторный START без STOP.
         Size done = 0u;
         Status st = bus().transfer(addr.value, /*read*/ false,
                                   static_cast<const uint8_t*>(tx), tx_len,
@@ -128,13 +109,12 @@ public:
         return finish(st, rx_done);
     }
 
-    /// Проверка наличия устройства: пустая операция записи.
+    // Проверка наличия устройства: пустая операция записи.
     Status probe(Address addr, Timeout /*timeout*/) noexcept {
         if (!addr.valid()) return Status::InvalidArg;
 
-        // Объект завершения обязан пережить вызов: драйвер хранит на него
-        // указатель. Локальная переменная на стеке дала бы обращение
-        // к уничтоженному объекту (это ловил ASan).
+        // Объект завершения обязан пережить вызов (драйвер хранит указатель);
+        // локальная переменная на стеке дала бы обращение к уничтоженному.
         static async::completion local;
         local.reset(async::WaitPolicy::Forever);
         if (setCompletion(local) != Status::Ok) return Status::Busy;
@@ -160,10 +140,7 @@ public:
         return Status::Ok;
     }
 
-    // ─────────────────── Точки входа опроса/прерываний ───────────────────
-
-    /// В mock-модели обмен завершается внутри start*, поэтому опрос
-    /// ничего не делает: завершение уже отправлено.
+    // В mock-модели обмен завершается внутри start*, поэтому опрос пуст.
     void pollOnIrq() noexcept {}
     void onCompleteIrq() noexcept {}
     void onErrorIrq(Status st) noexcept { (void)finish(st, 0u); }

@@ -1,36 +1,10 @@
 // platforms/stm32/i2c_stm32.hpp
 #pragma once
-// ---------------------------------------------------------------------------
-// Драйвер I2C1 (STM32F103) с ТРЕМЯ РЕАЛЬНЫМИ стратегиями.
-//
-//   Polling — автомат двигает pollOnIrq(); ITEVTEN/ITERREN/ITBUFEN и NVIC
-//             ВЫКЛЮЧЕНЫ, DMA не участвует;
-//   Async   — события через I2C1_EV_IRQHandler, ошибки через
-//             I2C1_ER_IRQHandler (ITEVTEN/ITERREN/ITBUFEN включены);
-//   Dma     — данные возит DMA1 Channel6 (TX) / Channel7 (RX); прерывания
-//             остаются только на события шины (SB/ADDR/BTF/STOPF) и ошибки:
-//             ITBUFEN снят, иначе CPU и DMA читали бы DR одновременно.
-//
-// ЛОГИКА ОДНА НА ВСЕ РЕЖИМЫ
-// Есть один автомат pump(), который двигает обмен. Режим определяет лишь
-// то, КТО его вызывает и кто переносит байты: прерывание, цикл опроса, DMA
-// или колбэк DMA. Если писать «режим прерываний» и «режим DMA» раздельно,
-// они почти неизбежно расходятся — здесь этого не может быть по построению.
-//
-// ПОСЛЕДОВАТЕЛЬНОСТЬ ОБМЕНА (RM0008, рис. 244-246)
-//   запись:      SB -> адрес+W -> ADDR -> TXE* -> ... -> BTF -> STOP
-//   чтение:      SB -> адрес+R -> ADDR -> RXNE* -> ... -> NACK+STOP
-//   регистр:     SB -> адрес+W -> ADDR -> TXE* -> BTF -> START -> адрес+R -> ...
-//
-// ОСОБЕННОСТЬ ПРИЁМА ЧЕРЕЗ DMA
-// DMA переносит N-1 байт, последний байт читает драйвер: NACK на последний
-// байт и STOP нужно выставить ДО того, как он принят, а признак «остался
-// последний» у DMA-канала берётся не из счётчика, а из состояния автомата.
-// Так последовательность ACK/NACK/STOP одна и та же во всех трёх режимах.
-//
-// Проверка: tests/host/test_stm32_hal.cpp — все три стратегии прогоняются на
-// ПК против программной модели регистров (см. stm32_regs.hpp).
-// ---------------------------------------------------------------------------
+// Драйвер I2C1 (STM32F103), стратегии Polling/Async/Dma.
+// Обмен двигает один pump() для всех режимов; ITBUFEN в DMA-режиме снят,
+// иначе CPU и DMA читают DR одновременно. Приём через DMA переносит N-1 байт,
+// последний читает драйвер (NACK+STOP до его приёма, RM0008 рис. 244-246).
+// Проверка: tests/host/test_stm32_hal.cpp на модели регистров.
 #include "../../os/async/async_port.hpp"   // async::Strategy
 #include "../../os/interfaces/ii2c.hpp"
 #include "../../os/interfaces/dma_manager.hpp"
@@ -44,13 +18,10 @@ class I2cDriver1 : public II2c<I2cDriver1> {
 public:
     static constexpr bool            kHasDma    = true;
     static constexpr Size            kMaxChunk  = 255u;   // предел протокола
-    /// Стратегия по умолчанию: прерывания. DMA включается явно — он требует
-    /// свободных каналов DMA1 Ch6/Ch7.
+    // По умолчанию прерывания; DMA включается явно (нужны свободные Ch6/Ch7).
     static constexpr async::Strategy kDefaultStrategy = async::Strategy::Async;
 
-    /// Запросы DMA этого интерфейса (RM0008). Нужны в том числе арбитру
-    /// каналов (dma_arbiter.hpp). Обе операции writeRead нужны сразу оба:
-    /// каналы занимаются разом, хотя используются по фазам.
+    // Запросы DMA (RM0008) для арбитра каналов; writeRead занимает оба сразу.
     static constexpr config::DmaRequest kTxRequest = config::DmaRequest::I2c1Tx;
     static constexpr config::DmaRequest kRxRequest = config::DmaRequest::I2c1Rx;
 
@@ -59,10 +30,8 @@ public:
     using Speed      = Base::Speed;
     using MasterMode = Base::MasterMode;
 
-    /// Конфигурация = базовая + выбор стратегии.
-    ///
-    /// Конструктор от Base::Config нужен, чтобы вызов configure() через
-    /// интерфейс (II2c<I2cDriver1>&) не срезал поле strategy.
+    // Конструктор от Base::Config не даёт срезать strategy при вызове через
+    // интерфейс (II2c<I2cDriver1>&).
     struct Config : Base::Config {
         async::Strategy strategy = kDefaultStrategy;
 
@@ -75,10 +44,8 @@ public:
         return d;
     }
 
-    /// Текущая стратегия (её читает async::I2cPort).
+    // Текущая стратегия (читает async::I2cPort).
     static async::Strategy strategy() noexcept { return instance().strategy_; }
-
-    // ─────────────────────────── Настройка ───────────────────────────
 
     Status configure(const Config& cfg) noexcept {
         if (cfg.peripheralClockHz == 0u) return Status::InvalidArg;
@@ -87,8 +54,7 @@ public:
         cfg_ = cfg;
         RCC->APB1ENR |= RCC_APB1ENR_I2C1EN;
 
-        // Сброс периферии: после сбоя на шине контроллер может остаться
-        // в неопределённом состоянии, и без сброса обмен не пойдёт.
+        // Сброс периферии: после сбоя на шине обмен без него не пойдёт.
         I2C1->CR1 |= I2C_CR1_SWRST;
         I2C1->CR1 &= ~I2C_CR1_SWRST;
 
@@ -107,7 +73,7 @@ public:
             I2C1->TRISE = ((cfg.peripheralClockHz / 1000000u) * 300u) / 1000u + 1u;
         }
 
-        // Растягивание тактов включено по умолчанию (бит NOSTRETCH сброшен).
+        // Растягивание тактов включено (NOSTRETCH сброшен).
         I2C1->CR1 = I2C_CR1_PE;
         I2C1->CR1 &= ~I2C_CR1_NOSTRETCH;
 
@@ -116,10 +82,8 @@ public:
 
     Status open() noexcept {
         I2C1->CR1 |= I2C_CR1_PE;
-        // Привязываем обработчики прерываний к ЭТОМУ драйверу: в таблице
-        // векторов они вызывают хук, а не драйвер напрямую, — иначе автомат
-        // драйвера попадал бы в каждый образ, включая загрузчик, которому I2C
-        // не нужен (см. platform::Ops::i2c_bind).
+        // Обработчики векторов идут через хук i2c_bind, иначе драйвер
+        // попадал бы в образ загрузчика, которому I2C не нужен.
         if (platform::ops().i2c_bind != nullptr) {
             platform::ops().i2c_bind(&I2cDriver1::irq_event_entry,
                                      &I2cDriver1::irq_error_entry);
@@ -127,8 +91,7 @@ public:
         return Status::Ok;
     }
 
-    /// Точки входа прерываний: статические, потому что обработчик в таблице
-    /// векторов не знает (и не должен знать) про объект драйвера.
+    // Статические точки входа: таблица векторов не знает про объект драйвера.
     static void irq_event_entry() noexcept { instance().onCompleteIrq(); }
     static void irq_error_entry() noexcept {
         instance().onErrorIrq(Status::HardwareError);
@@ -146,17 +109,14 @@ public:
         return Status::NotSupported;
     }
 
-    /// Сменить скорость без пересоздания драйвера.
+    // Сменить скорость без пересоздания драйвера.
     Status setSpeed(Speed speed) noexcept {
         Config c = cfg_;
         c.speed  = speed;
         return configure(c);
     }
 
-    // ─────────────────────── Выбор стратегии ───────────────────────
-
-    /// Переключить стратегию. Требуется простой: на середине обмена менять
-    /// способ переноса байт нельзя.
+    // Переключить стратегию; требуется простой (на середине обмена нельзя).
     Status selectStrategy(async::Strategy s) noexcept {
         if (s == async::Strategy::Dma && !kHasDma) return Status::NotSupported;
         if (busy()) return Status::Busy;
@@ -164,8 +124,7 @@ public:
         disableInterrupts();
         stopDma();                       // DMAEN снят, каналы освобождены
 
-        // NVIC нужен прерываниям и DMA: события шины (SB/ADDR/BTF)
-        // обслуживаются обработчиком и в DMA-режиме.
+        // NVIC нужен и DMA: события шины (SB/ADDR/BTF) идут обработчиком.
         if (s == async::Strategy::Polling) {
             nvic_disable(static_cast<uint32_t>(I2C1_EV_IRQn));
             nvic_disable(static_cast<uint32_t>(I2C1_ER_IRQn));
@@ -178,17 +137,15 @@ public:
         return Status::Ok;
     }
 
-    /// Опрос флагов: ни прерываний, ни DMA.
+    // Опрос флагов: ни прерываний, ни DMA.
     Status usePolling() noexcept { return selectStrategy(async::Strategy::Polling); }
-    /// События и ошибки по прерываниям.
+    // События и ошибки по прерываниям.
     Status useInterrupts() noexcept { return selectStrategy(async::Strategy::Async); }
-    /// Данные через DMA1 Ch6 (TX) / Ch7 (RX), события — по прерываниям.
+    // Данные через DMA1 Ch6 (TX) / Ch7 (RX), события — по прерываниям.
     Status useDma() noexcept { return selectStrategy(async::Strategy::Dma); }
 
-    // ─────────────────────── Асинхронные операции ───────────────────────
-
-    /// Привязать объект завершения. Владелец объекта — порт
-    /// (см. async_port.hpp), поэтому заменяем ссылку, а не отказываем.
+    // Владелец объекта завершения — порт (async_port.hpp), поэтому заменяем
+    // ссылку, а не отказываем.
     Status setCompletion(async::completion& token) noexcept {
         if (phase_ != Phase::Idle) return Status::Busy;
         pending_ = &token;
@@ -257,17 +214,16 @@ public:
         return Status::Ok;
     }
 
-    /// Проверка наличия устройства на шине. Ok означает «ответило».
+    // Проверка наличия устройства на шине. Ok означает «ответило».
     Status probe(Address addr, Timeout /*timeout*/) noexcept {
         if (!addr.valid()) return Status::InvalidArg;
 
-        // Объект завершения обязан пережить вызов: драйвер хранит на него
-        // указатель. Локальная переменная на стеке дала бы обращение
-        // к уничтоженному объекту (это ловил ASan).
+        // Объект завершения обязан пережить вызов: драйвер хранит указатель;
+        // локальная переменная на стеке дала бы обращение к уничтоженному.
         static async::completion local;
         local.reset(async::WaitPolicy::Forever);
-        // В режиме опроса обмен двигает не прерывание, а опрос: без этого
-        // probe() ждал бы завершения, которого никто не выставит.
+        // В режиме опроса обмен двигает опрос: иначе никто не выставит
+        // завершение.
         if (strategy_ == async::Strategy::Polling) {
             local.set_poll(&probePoll, nullptr);
         }
@@ -280,8 +236,7 @@ public:
 
         beginTransfer();
         (void)local.wait();
-        // Завершение не пришло (таймаут) — снимаем операцию: иначе автомат
-        // остался бы на середине обмена, и следующий вызов получил бы Busy.
+        // Таймаут — снимаем операцию, иначе следующий вызов получит Busy.
         if (pending_ == &local) (void)abort();
         return local.status();
     }
@@ -295,8 +250,7 @@ public:
         return Status::Ok;
     }
 
-    /// Восстановление шины: сброс контроллера.
-    /// Нужен, если ведомый удерживает SDA и обмен «залип».
+    // Восстановление шины сбросом контроллера, если ведомый держит SDA.
     Status recover() noexcept {
         I2C1->CR1 &= ~I2C_CR1_PE;
         I2C1->CR1 |= I2C_CR1_SWRST;
@@ -309,17 +263,11 @@ public:
         return Status::Ok;
     }
 
-    // ─────────────────────── Точки входа ───────────────────────
-
     void onCompleteIrq() noexcept { pump(); }
     void pollOnIrq() noexcept { pump(); }
 
-    /// Обработчик ER-прерывания.
-    ///
-    /// Конкретный код (AF/BERR/ARLO/OVR) драйвер разбирает САМ по SR1 —
-    /// ровно так же, как это делает опрос и EV-обработчик. Иначе NACK
-    /// отсутствующего устройства приходил бы как HardwareError, тогда как
-    /// mock-шина (и прикладной код) ждут NotFound.
+    // ER-прерывание: код (AF/BERR/ARLO/OVR) разбирается по SR1, как в опросе
+    // и EV-обработчике, иначе NACK давал бы HardwareError вместо NotFound.
     void onErrorIrq(Status st) noexcept {
         if (pending_ == nullptr) return;
 
@@ -327,15 +275,14 @@ public:
         const bool known = (sr1 & (I2C_SR1_AF | I2C_SR1_BERR |
                                    I2C_SR1_ARLO | I2C_SR1_OVR)) != 0u;
         if (!known) {
-            // Флага нет — прерывание пришло «не по делу»: сообщаем как есть,
-            // иначе операция осталась бы висеть.
+            // Флага нет — сообщаем как есть, иначе операция зависнет.
             fail(st);
             return;
         }
         pump();
     }
 
-    /// Колбэк DMA: данные перенесены, автомат продолжает работу.
+    // Колбэк DMA: данные перенесены, автомат продолжает работу.
     void onDmaComplete(Status st = Status::Ok) noexcept {
         if (st != Status::Ok) { fail(st); return; }
         dma_done_ = true;
@@ -343,7 +290,7 @@ public:
     }
 
     bool busy() const noexcept { return phase_ != Phase::Idle; }
-    /// Данные переносит DMA (в этом режиме драйвер не трогает DR).
+    // Данные переносит DMA (драйвер не трогает DR).
     bool dmaUsed() const noexcept { return strategy_ == async::Strategy::Dma; }
 
 private:
@@ -369,20 +316,18 @@ private:
         pump();                          // первый шаг делаем сразу
     }
 
-    /// Единственная точка, двигающая обмен.
+    // Единственная точка, двигающая обмен.
     void pump() noexcept {
         if (pending_ == nullptr || phase_ == Phase::Idle) return;
 
         const uint32_t sr1 = I2C1->SR1;
         const uint32_t sr2 = I2C1->SR2;    // чтение SR2 очищает ADDR
 
-        // Ошибки раньше событий: иначе можно «залипнуть» на невыясненной AF.
+        // Ошибки раньше событий: иначе можно залипнуть на невыясненной AF.
         if ((sr1 & I2C_SR1_AF) != 0u) {
             I2C1->SR1 &= ~I2C_SR1_AF;
             I2C1->CR1 |= I2C_CR1_STOP;
-            // AF на байте АДРЕСА означает «устройства нет» — это NotFound,
-            // и так же ведёт себя mock-шина. AF на байте данных — сбой
-            // обмена, а не отсутствие устройства.
+            // AF на адресе — устройства нет (NotFound); на данных — сбой.
             const bool no_device = (mode_ == Mode::Probe) ||
                                    (phase_ == Phase::SendAddress);
             fail(no_device ? Status::NotFound : Status::HardwareError);
@@ -404,7 +349,7 @@ private:
                     I2C1->CR1 |= I2C_CR1_START;
                     return;              // SB придёт позже
                 }
-                // SB установлен: отправляем адрес с нужным битом R/W.
+                // SB установлен: отправляем адрес с битом R/W.
                 I2C1->DR = (mode_ == Mode::Read) ? addr_.readByte()
                                                  : addr_.writeByte();
                 phase_ = Phase::SendAddress;
@@ -455,9 +400,8 @@ private:
                     I2C1->DR = tx_[tx_pos_++];
                     if (tx_pos_ >= tx_len_) {
                         phase_ = Phase::WriteDone;
-                        // DR пуст, поэтому TXE остаётся установленным:
-                        // буферное прерывание снимаем, иначе оно «звенит»
-                        // до самого STOP. Дальше нужен только BTF.
+                        // DR пуст, TXE остаётся установленным: снимаем
+                        // буферное прерывание (иначе звенит до STOP).
                         enableBufferInterrupt(false);
                     }
                     return;
@@ -466,9 +410,7 @@ private:
                 return;
 
             case Phase::WriteDataDma:
-                // Байты отдал DMA. Прежде чем ставить STOP, нужно дождаться,
-                // пока последний байт уйдёт из DR и сдвигового регистра (BTF),
-                // и только потом снимать DMAEN — иначе последний байт теряется.
+                // Ждём BTF, потом снимаем DMAEN — иначе последний байт теряется.
                 if (!dma_done_) return;
                 dma_done_ = false;
                 I2C1->CR2 &= ~I2C_CR2_DMAEN;
@@ -478,7 +420,7 @@ private:
                 return;
 
             case Phase::WriteDone:
-                // BTF: байт ушёл в сдвиговый регистр и линия свободна.
+                // BTF: байт ушёл в сдвиговый регистр, линия свободна.
                 if ((sr1 & I2C_SR1_BTF) == 0u) return;
                 if (mode_ == Mode::WriteRead) {
                     // Повторный START без STOP — так читают регистры.
@@ -510,8 +452,7 @@ private:
                 I2C1->CR2 &= ~I2C_CR2_DMAEN;
                 stopRxDma();
                 rx_pos_ = rx_len_ - 1u;         // DMA принял N-1 байт
-                // Последний байт — программно и ровно так же, как без DMA:
-                // NACK + STOP выставляются ДО его приёма (RM0008, рис. 246).
+                // Последний байт программно: NACK+STOP до его приёма.
                 I2C1->CR1 &= ~I2C_CR1_ACK;
                 I2C1->CR1 |= I2C_CR1_STOP;
                 enableBufferInterrupt(true);    // RXNE последнего байта
@@ -525,8 +466,8 @@ private:
                     }
                 }
                 if ((sr1 & I2C_SR1_STOPF) != 0u) {
-                    // STOPF на F103 снимается чтением SR1 с последующей
-                    // записью в CR1; иначе он «звенит» в EV-прерывании.
+                    // STOPF снимается чтением SR1 и записью в CR1, иначе
+                    // звенит в EV-прерывании.
                     (void)I2C1->SR1;
                     I2C1->CR1 = I2C1->CR1;
                 }
@@ -535,8 +476,7 @@ private:
         }
     }
 
-    /// Подготовка приёма для режима 1-байтового остатка.
-    /// Для длины 1 сразу NACK+STOP, иначе ACK и ждём.
+    // Для длины 1 сразу NACK+STOP, иначе ACK и ждём.
     void prepareReadAck() noexcept {
         if (rx_pos_ + 1u >= rx_len_) {
             I2C1->CR1 &= ~I2C_CR1_ACK;      // это последний байт
@@ -571,13 +511,8 @@ private:
         return (mode_ == Mode::Read || mode_ == Mode::WriteRead) ? rx_pos_ : tx_pos_;
     }
 
-    /// Включить прерывания так, как требует стратегия.
-    ///
-    ///   Polling — не включаем ничего: флаги читает pollOnIrq();
-    ///   Async   — события, ошибки и буфер (TXE/RXNE);
-    ///   Dma     — события и ошибки, но НЕ буфер: байты возит DMA, а
-    ///             прерывание TXE/RXNE читало бы DR параллельно с ним
-    ///             и «съедало» байты.
+    // Polling — ничего; Async — события, ошибки и буфер; Dma — события и
+    // ошибки, но не буфер (TXE/RXNE читал бы DR параллельно с DMA).
     void enableInterrupts() noexcept {
         switch (strategy_) {
             case async::Strategy::Polling:
@@ -596,8 +531,7 @@ private:
         }
     }
 
-    /// Буферное прерывание (TXE/RXNE) отдельно от событийного: в DMA-режиме
-    /// оно включается только на «хвосте», когда последний байт читает драйвер.
+    // Буферное прерывание в DMA-режиме включается только на последнем байте.
     void enableBufferInterrupt(bool on) noexcept {
         if (strategy_ == async::Strategy::Polling) return;   // опрос и так работает
         if (on) I2C1->CR2 |= I2C_CR2_ITBUFEN;
@@ -607,8 +541,6 @@ private:
     void disableInterrupts() noexcept {
         I2C1->CR2 &= ~(I2C_CR2_ITEVTEN | I2C_CR2_ITERREN | I2C_CR2_ITBUFEN);
     }
-
-    // ─────────────────────────────── DMA ───────────────────────────────
 
     Status startTxDma(Size len) noexcept {
         DmaManager& mgr = DmaManager::instance();
@@ -665,8 +597,8 @@ private:
     void stopTxDma() noexcept {
         I2C1->CR2 &= ~I2C_CR2_DMAEN;
         if (tx_dma_.valid()) {
-            // Гасим канал (EN=0) до освобождения ссылки: канал может
-            // остаться за арбитром, и включённым его оставлять нельзя.
+            // Гасим канал (EN=0) до освобождения ссылки: он может остаться
+            // за арбитром, включённым оставлять нельзя.
             (void)tx_dma_.stop();
             (void)DmaManager::instance().release(tx_dma_);
             tx_dma_ = DmaChannel{};
@@ -687,12 +619,11 @@ private:
         stopRxDma();
     }
 
-    /// Колбэк DMA. Контекст — DmaCallbackContext (см. dma_manager.hpp):
-    /// указатель на драйвер лежит в поле user, а не в самом аргументе.
+    // Контекст — DmaCallbackContext (dma_manager.hpp): драйвер в поле user.
     static void dmaTxCallback(void* ctx) noexcept { forwardDma(ctx); }
     static void dmaRxCallback(void* ctx) noexcept { forwardDma(ctx); }
 
-    /// Опрос интерфейса для probe() в режиме Polling.
+    // Опрос интерфейса для probe() в режиме Polling.
     static void probePoll(async::completion& /*c*/, void* /*arg*/) noexcept {
         instance().pollOnIrq();
     }
@@ -708,14 +639,13 @@ private:
     static uint32_t computeCcr(uint32_t pclk1, Speed speed) noexcept {
         switch (speed) {
             case Speed::Standard100k:
-                // CCR = pclk1 / (2 * f_scl). Для 36 МГц и 100 кГц: 180.
+                // CCR = pclk1 / (2 * f_scl) (36 МГц, 100 кГц -> 180).
                 return pclk1 / 200000u;
             case Speed::Fast400k:
-                // Duty 2:1: CCR = pclk1 / (3 * f_scl). Для 36 МГц: 30.
+                // Duty 2:1: CCR = pclk1 / (3 * f_scl) (36 МГц -> 30).
                 return pclk1 / 1200000u;
             case Speed::FastPlus1M:
-                // STM32F103 в стандартном режиме ограничен 100 кГц, а
-                // 1 МГц не поддерживается: честно сообщаем об этом.
+                // STM32F103 ограничен 100 кГц, 1 МГц не поддерживается.
                 return 0u;
         }
         return 0u;
@@ -746,7 +676,7 @@ private:
 
     DmaChannel tx_dma_{};
     DmaChannel rx_dma_{};
-    /// DMA сообщил о завершении переноса данных.
+    // DMA сообщил о завершении переноса.
     bool dma_done_ = false;
 };
 

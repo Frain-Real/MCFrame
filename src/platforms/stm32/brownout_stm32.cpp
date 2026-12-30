@@ -1,4 +1,3 @@
-// PVD для STM32F1.
 #include "../../os/power/brownout.hpp"
 #include "stm32f10x.h"
 
