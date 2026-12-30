@@ -73,6 +73,9 @@ Status Loader::init(const Config& cfg) noexcept {
         // перечитать раскладку (например после смены настроек).
         inited_ = false;
     }
+    // Раскладка могла смениться: метки нужно перечитать по новым смещениям,
+    // в том числе из резервной области метаданных.
+    store_ = ota::SlotStore{};
     if (cfg.storage == nullptr) return Status::InvalidArg;
     if (!cfg.layout.valid()) return Status::InvalidArg;
     if (platform::ops().boot == nullptr) return Status::NotSupported;

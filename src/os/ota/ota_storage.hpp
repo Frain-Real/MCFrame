@@ -888,6 +888,7 @@ public:
         }
 #endif
         used_ = 0u; seq_ = 0u; dirty_ = false;
+        backup_needed_ = false;
         has_[0] = has_[1] = false;
         latest_[0] = latest_[1] = SlotRecord{};
         return Status::Ok;
@@ -941,10 +942,14 @@ private:
         latest_[0] = pl[0]; latest_[1] = pl[1];
         has_[0] = ph[0]; has_[1] = ph[1];
         used_ = pused; seq_ = pseq; dirty_ = pdirty;
+        backup_needed_ = false;
 
-        // Primary пуст/повреждён, а backup содержит снимок последней
-        // успешной компакции — читаем backup. dirty_ = true заставит
-        // следующий store переписать primary.
+        // Backup — снимок компакции, но он может быть устаревшим (очистка
+        // после компакции могла не пройти). Поэтому выбираем не «регион
+        // целиком», а самую свежую запись каждого слота по seq: новые
+        // валидные записи primary не должны теряться из-за старого backup,
+        // а записи, оставшиеся только в backup, не должны теряться при
+        // повреждении primary.
 #if MCFRAME_META_BACKUP
         if (backup_size_ != 0u) {
             uint32_t bused = 0u, bseq = 0u;
@@ -954,17 +959,18 @@ private:
             st = scan_region(storage_, backup_offset_, backup_size_,
                              bl, bh, bused, bseq, bdirty);
             if (st != Status::Ok) return st;
-            const uint8_t pcount = static_cast<uint8_t>(ph[0] + ph[1]);
-            const uint8_t bcount = static_cast<uint8_t>(bh[0] + bh[1]);
-            // Backup — снимок последней компакции. Если primary пуст,
-            // повреждён или содержит меньше записей, rewrite оборвался
-            // посередине (успела записаться только часть снимка).
-            if (bcount != 0u && (pdirty || pcount == 0u || bcount > pcount)) {
-                latest_[0] = bl[0]; latest_[1] = bl[1];
-                has_[0] = bh[0]; has_[1] = bh[1];
-                if (bseq > seq_) seq_ = bseq;
-                dirty_ = true;
+            if (bseq > seq_) seq_ = bseq;
+            // Есть ли запись, которой в primary нет: такую backup обязан
+            // сохранить до успешной записи primary.
+            for (uint8_t s = 0u; s < 2u; ++s) {
+                if (!bh[s]) continue;
+                if (!ph[s] || bl[s].seq > pl[s].seq) {
+                    latest_[s] = bl[s];
+                    has_[s] = true;
+                    backup_needed_ = true;
+                }
             }
+            if (pdirty || backup_needed_) dirty_ = true;
             (void)bused; (void)bdirty;
         }
 #endif
@@ -995,9 +1001,12 @@ private:
         keep[1] = latest_[1];
 
         // Сначала backup. Если запись backup не удалась, primary ещё цел —
-        // стирать его нельзя.
+        // стирать его нельзя. Исключение — когда часть актуальных записей
+        // есть ТОЛЬКО в backup: перезапись backup до primary уничтожила бы
+        // единственную копию, поэтому primary строится напрямую, а backup
+        // стирается только после его успешной записи.
 #if MCFRAME_META_BACKUP
-        if (backup_size_ != 0u) {
+        if (backup_size_ != 0u && !backup_needed_) {
             const Status b = write_snapshot(storage_, backup_offset_, backup_size_,
                                             keep, keep_has);
             if (b != Status::Ok) return b;
@@ -1032,6 +1041,7 @@ private:
             (void)storage_->erase(backup_offset_, backup_size_);
         }
 #endif
+        backup_needed_ = false;
         return Status::Ok;
     }
 
@@ -1043,6 +1053,7 @@ private:
     uint32_t   used_ = 0u;
     uint32_t   seq_ = 0u;
     bool       dirty_ = false;
+    bool       backup_needed_ = false;
     bool       has_[2] = {false, false};
     SlotRecord latest_[2]{};
 };

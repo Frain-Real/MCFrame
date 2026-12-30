@@ -101,11 +101,11 @@ void make_body(uint8_t seed) {
 }
 
 /// Положить «образ» в слот: вектор + тело, затем CRC32 всего образа.
-uint32_t place_image(uint8_t slot, uint8_t seed) {
+uint32_t place_image_in(const Layout& layout, uint8_t slot, uint8_t seed) {
     make_body(seed);
 
     uint8_t image[kImageSize];
-    const uint32_t slot_addr = kLayout.slot_offset[slot];
+    const uint32_t slot_addr = layout.slot_offset[slot];
 
     // Начальный SP — как у настоящей прошивки: верх RAM.
     const uint32_t sp = mock_platform::kRamBase + mock_platform::kRamSize;
@@ -118,6 +118,10 @@ uint32_t place_image(uint8_t slot, uint8_t seed) {
 
     F().preload(slot_addr, image, kImageSize);
     return ota::proto::image_crc(image, kImageSize);
+}
+
+uint32_t place_image(uint8_t slot, uint8_t seed) {
+    return place_image_in(kLayout, slot, seed);
 }
 
 /// Записать метку слота (то, что оставило бы приложение или загрузчик).
@@ -142,6 +146,38 @@ void put_record(uint8_t slot, ota::proto::State state, uint32_t crc,
 
 bool read_record(uint8_t slot, ota::SlotRecord& out) {
     return g_store.load(slot, out) == Status::Ok;
+}
+
+/// Записать метку напрямую в заданную область метаданных (как это сделал бы
+/// журнал): нужна, чтобы подготовить первичную область и backup независимо.
+void preload_record(uint32_t at, uint8_t slot, ota::proto::State state,
+                    uint32_t crc, uint32_t seq, uint32_t fw_version = 0u) {
+    ota::SlotRecord rec{};
+    rec.slot = slot;
+    rec.state = static_cast<uint8_t>(state);
+    rec.image_size = kImageSize;
+    rec.image_crc32 = crc;
+    rec.stored_bytes = kImageSize;
+    rec.crc_at_stored = crc;
+    rec.seq = seq;
+    rec.fw_version = fw_version;
+    if (ota::proto::state_is_loadable(state)) rec.flags = ota::kRecFlagCrcOk;
+    uint8_t buf[ota::kSlotRecordSize]{};
+    ota::encode_record(buf, rec);
+    F().preload(at, buf, sizeof buf);
+}
+
+/// Раскладка стенда с резервной областью метаданных (128 КБ Flash).
+Layout backup_layout() {
+    Layout l = kLayout;
+    l.slot_size[0] = 48u * 1024u;
+    l.slot_size[1] = 48u * 1024u;
+    l.slot_offset[1] = l.slot_offset[0] + l.slot_size[0];
+    l.meta_offset = l.slot_offset[1] + l.slot_size[1];
+    l.meta_size = 4u * 1024u;
+    l.meta_backup_offset = l.meta_offset + l.meta_size;
+    l.meta_backup_size = 4u * 1024u;
+    return l;
 }
 
 /// Мир «с нуля»: стёртая Flash, сброшенные модели, загрузчик инициализирован.
@@ -714,6 +750,34 @@ void test_signature_policy() {
           d.slot == 0u);
 }
 
+void test_meta_backup_fallback() {
+#if MCFRAME_META_BACKUP
+    (void)std::puts("метаданные: битый primary -> backup:");
+
+    const Layout lay = backup_layout();
+    Config cfg = make_cfg();
+    cfg.layout = lay;
+    reset_world(cfg);
+
+    const uint32_t crc = place_image_in(lay, 0u, 19u);
+    // Метка есть только в backup, первичная область повреждена.
+    preload_record(lay.meta_backup_offset, 0u, ota::proto::State::Verified,
+                   crc, 7u, 0x00030001u);
+    uint8_t junk[16];
+    std::memset(junk, 0x5A, sizeof junk);
+    F().preload(lay.meta_offset, junk, sizeof junk);
+
+    check("init с раскладкой backup", L().init(cfg) == Status::Ok);
+    Decision d{};
+    check("evaluate", L().evaluate(d) == Status::Ok);
+    check("битый primary -> образ из backup",
+          d.action == Action::Load && d.slot == 0u);
+    check_eq<uint32_t>("версия из backup", L().installed_version(), 0x00030001u);
+#else
+    (void)std::puts("метаданные: backup выключен сборкой");
+#endif
+}
+
 uint8_t g_verifier_ctx = 0u;
 
 bool wiring_verifier(void* ctx, uint8_t /*kind*/, const uint8_t* /*message*/,
@@ -827,6 +891,7 @@ int main() {
     test_unrecorded_image();
     test_layout_guard();
     test_signature_policy();
+    test_meta_backup_fallback();
     test_signature_wiring();
     test_version_wiring();
 

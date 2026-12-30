@@ -88,6 +88,33 @@ private:
     uint32_t allowed_primary_writes_ = 0u;
 };
 
+/// Носитель, у которого запись в backup всегда отказывает: проверяем, что
+/// восстановление primary не стирает единственную годную копию backup.
+class FailBackupWriteStorage final : public ota::Storage {
+public:
+    FailBackupWriteStorage(ota::Storage& inner, uint32_t backup_offset)
+        : inner_(inner), backup_offset_(backup_offset) {}
+    uint32_t capacity() const noexcept override { return inner_.capacity(); }
+    uint32_t page_size() const noexcept override { return inner_.page_size(); }
+    uint32_t write_granularity() const noexcept override {
+        return inner_.write_granularity();
+    }
+    const char* name() const noexcept override { return "fail-backup-write"; }
+    Status erase(uint32_t off, uint32_t len) noexcept override {
+        return inner_.erase(off, len);
+    }
+    Status write(uint32_t off, const void* data, uint32_t len) noexcept override {
+        if (off >= backup_offset_) return Status::HardwareError;
+        return inner_.write(off, data, len);
+    }
+    Status read(uint32_t off, void* data, uint32_t len) noexcept override {
+        return inner_.read(off, data, len);
+    }
+private:
+    ota::Storage& inner_;
+    uint32_t backup_offset_;
+};
+
 constexpr uint32_t kCap = 64u * 1024u;
 uint8_t g_mem[kCap]{};
 
@@ -105,6 +132,13 @@ ota::SlotRecord make_rec_slot(uint8_t slot, uint32_t version) {
     ota::SlotRecord r = make_rec(version);
     r.slot = slot;
     return r;
+}
+
+void put_record_at(ota::MemoryStorage& mem, uint32_t offset,
+                   const ota::SlotRecord& rec) {
+    uint8_t buf[ota::kSlotRecordSize]{};
+    ota::encode_record(buf, rec);
+    (void)mem.write(offset, buf, sizeof buf);
 }
 
 } // namespace
@@ -238,6 +272,98 @@ int main() {
           prs.load(0u, r0) == Status::Ok && r0.fw_version == partial_committed);
     check("partial recovery slot1",
           prs.load(1u, r1) == Status::Ok && r1.fw_version == 300u);
+
+#if MCFRAME_META_BACKUP
+    // ── Битый primary не должен откатывать к устаревшему backup ──
+    {
+        ota::MemoryStorage mem2;
+        mem2.attach(g_mem, sizeof(g_mem), false);
+
+        ota::SlotRecord p0 = make_rec_slot(0u, 10u);
+        p0.seq = 10u;
+        put_record_at(mem2, 0u, p0);
+        ota::SlotRecord p1 = make_rec_slot(1u, 20u);
+        p1.seq = 11u;
+        put_record_at(mem2, ota::kSlotRecordSize, p1);
+        ota::SlotRecord p0new = make_rec_slot(0u, 30u);
+        p0new.seq = 12u;
+        put_record_at(mem2, 2u * ota::kSlotRecordSize, p0new);
+
+        // Backup остался от прошлой компакции и старше записей primary.
+        ota::SlotRecord b0 = make_rec_slot(0u, 5u);
+        b0.seq = 5u;
+        put_record_at(mem2, 16u * 1024u, b0);
+        ota::SlotRecord b1 = make_rec_slot(1u, 15u);
+        b1.seq = 6u;
+        put_record_at(mem2, 16u * 1024u + ota::kSlotRecordSize, b1);
+
+        // Хвост primary повреждён обрывом append.
+        const uint8_t bad[4] = {0xDEu, 0xADu, 0xBEu, 0xEFu};
+        (void)mem2.write(3u * ota::kSlotRecordSize, bad, sizeof bad);
+
+        ota::SlotStore stale;
+        check("stale backup init",
+              stale.init(&mem2, 0u, 16u * 1024u, 16u * 1024u,
+                         16u * 1024u) == Status::Ok);
+        ota::SlotRecord s0{}, s1{};
+        check("новая запись primary не потеряна",
+              stale.load(0u, s0) == Status::Ok && s0.fw_version == 30u);
+        check("второй слот не откатился к старому backup",
+              stale.load(1u, s1) == Status::Ok && s1.fw_version == 20u);
+    }
+
+    // ── Primary пуст: backup обязан подставить обе записи ──
+    {
+        ota::MemoryStorage mem3;
+        mem3.attach(g_mem, sizeof(g_mem), false);
+        ota::SlotRecord b0 = make_rec_slot(0u, 77u);
+        b0.seq = 7u;
+        put_record_at(mem3, 16u * 1024u, b0);
+        ota::SlotRecord b1 = make_rec_slot(1u, 88u);
+        b1.seq = 8u;
+        put_record_at(mem3, 16u * 1024u + ota::kSlotRecordSize, b1);
+
+        ota::SlotStore fallback;
+        check("empty primary fallback init",
+              fallback.init(&mem3, 0u, 16u * 1024u, 16u * 1024u,
+                            16u * 1024u) == Status::Ok);
+        ota::SlotRecord f0{}, f1{};
+        check("fallback slot0 из backup",
+              fallback.load(0u, f0) == Status::Ok && f0.fw_version == 77u);
+        check("fallback slot1 из backup",
+              fallback.load(1u, f1) == Status::Ok && f1.fw_version == 88u);
+    }
+
+    // ── Восстановление primary не смеет стирать единственную копию backup ──
+    {
+        ota::MemoryStorage mem4;
+        mem4.attach(g_mem, sizeof(g_mem), false);
+
+        ota::SlotRecord p0 = make_rec_slot(0u, 10u);
+        p0.seq = 10u;
+        put_record_at(mem4, 0u, p0);
+        ota::SlotRecord b0 = make_rec_slot(0u, 10u);
+        b0.seq = 10u;
+        put_record_at(mem4, 16u * 1024u, b0);
+        ota::SlotRecord b1 = make_rec_slot(1u, 20u);
+        b1.seq = 10u;
+        put_record_at(mem4, 16u * 1024u + ota::kSlotRecordSize, b1);
+
+        FailBackupWriteStorage fail_backup(mem4, 16u * 1024u);
+        ota::SlotStore recover;
+        check("recovery init",
+              recover.init(&fail_backup, 0u, 16u * 1024u, 16u * 1024u,
+                           16u * 1024u) == Status::Ok);
+        ota::SlotRecord add = make_rec_slot(0u, 40u);
+        check("запись после восстановления проходит",
+              recover.store(0u, add) == Status::Ok);
+        ota::SlotRecord r0{}, r1{};
+        check("slot0 после восстановления",
+              recover.load(0u, r0) == Status::Ok && r0.fw_version == 40u);
+        check("slot1 из backup пережил восстановление",
+              recover.load(1u, r1) == Status::Ok && r1.fw_version == 20u);
+    }
+#endif
 
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
