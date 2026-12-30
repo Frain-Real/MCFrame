@@ -260,10 +260,22 @@ public:
         RccModel* self = const_cast<RccModel*>(this);
         return self->onRegRead(kCfgr) & RCC_CFGR_SWS;
     }
-    uint32_t cfgr() const noexcept { return val_[kCfgr]; }
-    uint32_t cr() const noexcept { return val_[kCr]; }
-    uint32_t bdcr() const noexcept { return val_[kBdcr]; }
-    uint32_t csr() const noexcept { return val_[kCsr]; }
+    uint32_t cfgr() const noexcept {
+        RccModel* self = const_cast<RccModel*>(this);
+        return self->onRegRead(kCfgr);
+    }
+    uint32_t cr() const noexcept {
+        RccModel* self = const_cast<RccModel*>(this);
+        return self->onRegRead(kCr);
+    }
+    uint32_t bdcr() const noexcept {
+        RccModel* self = const_cast<RccModel*>(this);
+        return self->onRegRead(kBdcr);
+    }
+    uint32_t csr() const noexcept {
+        RccModel* self = const_cast<RccModel*>(this);
+        return self->onRegRead(kCsr);
+    }
 
     bool lse_present = true;
     bool lsi_present = true;
