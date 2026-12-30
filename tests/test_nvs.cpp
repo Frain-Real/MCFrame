@@ -41,6 +41,32 @@ private:
     uint32_t fail_after_ = 0xFFFFFFFFu;
 };
 
+/// Носитель-обёртка, считающий begin()/end(): проверяет, что неудачный
+/// init() не оставляет носитель открытым.
+class TrackStorage final : public ota::Storage {
+public:
+    explicit TrackStorage(ota::Storage& inner) noexcept : inner_(inner) {}
+    Status begin() noexcept override { ++begins_; return Status::Ok; }
+    void end() noexcept override { ++ends_; }
+    uint32_t capacity() const noexcept override { return inner_.capacity(); }
+    uint32_t page_size() const noexcept override { return inner_.page_size(); }
+    uint32_t write_granularity() const noexcept override { return inner_.write_granularity(); }
+    const char* name() const noexcept override { return "track"; }
+    Status erase(uint32_t off, uint32_t len) noexcept override { return inner_.erase(off, len); }
+    Status write(uint32_t off, const void* data, uint32_t len) noexcept override {
+        return inner_.write(off, data, len);
+    }
+    Status read(uint32_t off, void* data, uint32_t len) noexcept override {
+        return inner_.read(off, data, len);
+    }
+    uint32_t begins() const noexcept { return begins_; }
+    uint32_t ends() const noexcept { return ends_; }
+private:
+    ota::Storage& inner_;
+    uint32_t begins_ = 0u;
+    uint32_t ends_ = 0u;
+};
+
 constexpr uint32_t kBank = 4096u;
 uint8_t g_mem[2u * kBank]{};
 uint8_t g_mem2[2u * kBank]{};
@@ -947,6 +973,26 @@ int main() {
         check("sector reinit", s2.init({&sector, 16u * 1024u}) == Status::Ok);
         check("sector persists", s2.contains("f4"));
         s2.deinit();
+    }
+
+    // Провал init() после успешного begin() обязан отпустить носитель.
+    {
+        uint8_t track_mem[2u * kBank]{};
+        ota::MemoryStorage inner;
+        inner.attach(track_mem, sizeof(track_mem), false);
+        TrackStorage track(inner);
+        nvs::Store bad;
+        check("failed init: too large bank rejected",
+              bad.init({&track, 6000u}) == Status::InvalidArg);
+        check("failed init: storage begin called", track.begins() == 1u);
+        check("failed init: storage end called", track.ends() == 1u);
+        check("failed init: no keys visible", bad.key_count() == 0u);
+        // Успешный init()/deinit() — ровно один begin и один end на цикл.
+        nvs::Store good;
+        check("good init", good.init({&track, kBank}) == Status::Ok);
+        check("good init: begin/end balanced", track.begins() == 2u && track.ends() == 1u);
+        good.deinit();
+        check("good deinit: end called", track.ends() == 2u);
     }
 
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,

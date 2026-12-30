@@ -419,7 +419,16 @@ Status Store::init(const Config& cfg) noexcept {
     storage_ = cfg.storage;
     cipher_  = cfg.cipher;
     const Status b = storage_->begin();
-    if (b != Status::Ok) return b;
+    if (b != Status::Ok) {
+        storage_ = nullptr;   // begin() не состоялся: end() звать нечего
+        return b;
+    }
+    // Любой отказ ниже обязан отпустить носитель (end): иначе успешный
+    // begin() оставлял бы Flash разблокированной на всё время работы.
+    const auto fail = [this](Status s) noexcept -> Status {
+        deinit();
+        return s;
+    };
     page_ = storage_->page_size();
     if (page_ == 0u) page_ = 1u;
     gran_ = storage_->write_granularity();
@@ -429,9 +438,9 @@ Status Store::init(const Config& cfg) noexcept {
     if ((bank_size_ % page_) != 0u) {
         bank_size_ = ((bank_size_ + page_ - 1u) / page_) * page_;
     }
-    if (bank_size_ * 2u > storage_->capacity()) return Status::InvalidArg;
+    if (bank_size_ * 2u > storage_->capacity()) return fail(Status::InvalidArg);
     if (bank_size_ < (kBankHeaderSize + kRecordHeaderSize + 64u)) {
-        return Status::InvalidArg;
+        return fail(Status::InvalidArg);
     }
 
     initialized_ = false;
@@ -454,7 +463,7 @@ Status Store::init(const Config& cfg) noexcept {
         // отформатирует NVS здесь. Миграция односторонняя (см. nvs.hpp).
         schema_ = (cfg.schema_version == 0u) ? 1u : cfg.schema_version;
         const Status st = format();
-        if (st != Status::Ok) return st;
+        if (st != Status::Ok) return fail(st);
         initialized_ = true;
         return Status::Ok;
     }
@@ -473,11 +482,11 @@ Status Store::init(const Config& cfg) noexcept {
     // зашифрованный журнал (или в второй банк под видом зашифрованного).
     if (active_format_ == kFormatVersion &&
         (active_flags & kBankFlagEncrypted) != 0u && cipher_ == nullptr) {
-        return Status::NotSupported;
+        return fail(Status::NotSupported);
     }
 
     const Status s = scan();
-    if (s != Status::Ok) return s;
+    if (s != Status::Ok) return fail(s);
 
     // Старый формат: переписываем в текущий, сохраняя значения.
     bool legacy_blocked = false;
@@ -487,7 +496,7 @@ Status Store::init(const Config& cfg) noexcept {
     } else if (active_format_ == 2u) {
         bool readable = false;
         const Status p = probe_legacy_v2(readable);
-        if (p != Status::Ok) return p;
+        if (p != Status::Ok) return fail(p);
         if (readable) {
             needs_compact_ = true;
         } else {
@@ -502,11 +511,11 @@ Status Store::init(const Config& cfg) noexcept {
     }
 
     if (cfg.schema_version != 0u) {
-        if (schema_ > cfg.schema_version) return Status::NotSupported;
+        if (schema_ > cfg.schema_version) return fail(Status::NotSupported);
         if (schema_ < cfg.schema_version) {
-            if (cfg.migrate == nullptr) return Status::NotSupported;
+            if (cfg.migrate == nullptr) return fail(Status::NotSupported);
             const Status m = cfg.migrate(cfg.migrate_ctx, schema_, cfg.schema_version);
-            if (m != Status::Ok) return m;
+            if (m != Status::Ok) return fail(m);
             schema_ = cfg.schema_version;
             needs_compact_ = true;
         }
@@ -514,7 +523,7 @@ Status Store::init(const Config& cfg) noexcept {
 
     if (needs_compact_) {
         const Status c = compact();
-        if (c != Status::Ok) return c;
+        if (c != Status::Ok) return fail(c);
     }
     initialized_ = true;
     return Status::Ok;

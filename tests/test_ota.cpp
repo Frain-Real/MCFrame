@@ -134,6 +134,22 @@ struct MemoryWire : Wire {
     Transport& transport() override { return tr; }
 };
 
+/// Интерфейс, чей begin() отказывает: нужен, чтобы проверить, что неудачный
+/// init() сервиса закрывает уже открытый носитель (снова взводит LOCK Flash).
+struct FailingBeginTransport : Transport {
+    Status begin() noexcept override { return Status::HardwareError; }
+    Status read(void* /*buffer*/, Size /*capacity*/, Size& bytes_read,
+                uint32_t /*timeout_ms*/) noexcept override {
+        bytes_read = 0u;
+        return Status::Timeout;
+    }
+    Status write(const void* /*data*/, Size /*len*/, uint32_t /*timeout_ms*/) noexcept override {
+        return Status::HardwareError;
+    }
+    proto::Iface iface() const noexcept override { return proto::Iface::Memory; }
+    const char* name() const noexcept override { return "failing-begin"; }
+};
+
 /// UART как провод: запросы кладутся в приёмник mock-UART, ответы читаются из
 /// его передатчика. Ничего «протокольного» здесь нет — только байты.
 struct UartWire : Wire {
@@ -551,6 +567,31 @@ void test_info_and_layout() {
                        host.last_info().image_limit, kSlotASize);
     check_eq<uint32_t>("INFO: смещение слота A",
                        host.last_info().slot_offset[0], kSlotAOffset);
+}
+
+/// Отказ init() после успешного begin() носителя не должен оставлять Flash
+/// разблокированной (и вообще оставлять сервис полуинициализированным).
+void test_init_failure_releases_storage() {
+    (void)std::puts("отказ init(): носитель закрывается (LOCK взведён):");
+    MemoryWire& wire = g_wire;
+    reset_world(wire);
+
+    static FailingBeginTransport failing;
+    Config cfg = make_config(&wire);
+    cfg.transport = &failing;
+    check("до init() Flash защищена", F().locked());
+    const Status st = S().init(cfg);
+    check_eq<uint32_t>("отказ транспорта -> HardwareError", static_cast<uint32_t>(st),
+                       static_cast<uint32_t>(Status::HardwareError));
+    check("после отказа init() Flash снова защищена", F().locked());
+    check("сервис не инициализирован", !S().initialized());
+
+    // Контроль: успешный init() разблокирует носитель, shutdown() блокирует.
+    check("успешный init()", S().init(make_config(&wire)) == Status::Ok);
+    check("во время работы Flash разблокирована", !F().locked());
+    S().shutdown();
+    check("shutdown() снова защищает Flash", F().locked());
+    reset_world(wire);
 }
 
 // ─────────────────────── 2. Полный цикл: приём и проверка ──────────────────
@@ -2170,6 +2211,7 @@ void test_anti_rollback() {
 
 const Scene kScenes[] = {
     {"info",      &test_info_and_layout},
+    {"initfail",  &test_init_failure_releases_storage},
     {"happy",     &test_happy_path},
     {"repeats",   &test_repeats_and_gaps},
     {"verify",    &test_verify_failures},

@@ -121,20 +121,30 @@ Status Service::init(const Config& cfg) noexcept {
     }
 
     cfg_ = cfg;
-    storage_ = cfg_.storage;      // shutdown() закрывает носитель через это поле
+
+    // Любой отказ init() обязан вернуть носитель и интерфейс в исходное
+    // состояние: иначе успешный begin() носителя остался бы без end(), то
+    // есть Flash — разблокированной (защита от записи снята) на всё время
+    // работы приложения. Ранние проверки до begin() тоже убирают за собой
+    // транспорт/сессию, но end() у ещё не открытого носителя не зовут.
+    // (storage_ присваивается только непосредственно перед begin()).
+    const auto fail = [this](Status s) noexcept -> Status {
+        shutdown();
+        return s;
+    };
 
     // Состояние сессии — с чистого листа: иначе кадр, пришедший вне сессии,
     // опирался бы на слот/размеры/CRC ПРЕДЫДУЩЕЙ передачи.
     reset_session_state();
 
     const uint32_t page = cfg_.storage->page_size();
-    if (page == 0u) return Status::NotSupported;   // метаданным нужны страницы
+    if (page == 0u) return fail(Status::NotSupported);   // метаданным нужны страницы
 
     // Раскладка: метаданные не пересекаются со слотами, образ влезает в слот.
     const LayoutCheck lc = check_layout(*cfg_.storage, cfg_.meta_offset,
                                        cfg_.meta_size, cfg_.slot_offset,
                                        cfg_.slot_capacity);
-    if (!lc.ok) return lc.status;
+    if (!lc.ok) return fail(lc.status);
     page_        = page;
     image_limit_ = lc.image_limit;
 
@@ -146,7 +156,7 @@ Status Service::init(const Config& cfg) noexcept {
     // разойтись между двумя образами (см. ota_storage.hpp).
     Status st = slots_.init(cfg_.storage, cfg_.meta_offset, cfg_.meta_size,
                             cfg_.meta_backup_offset, cfg_.meta_backup_size);
-    if (st != Status::Ok) return st;
+    if (st != Status::Ok) return fail(st);
 
     // Интерфейс приёма: nullptr означает «интерфейса нет» — это законный
     // режим (образ лежит в носителе), и он должен быть явным.
@@ -165,18 +175,18 @@ Status Service::init(const Config& cfg) noexcept {
 
     // Нижняя граница: ответ (Response) обязан влезать в кадр, иначе устройство
     // станет «немым» — не сможет отправить даже отказ.
-    if (want < proto::kResponseSize) return Status::InvalidArg;
+    if (want < proto::kResponseSize) return fail(Status::InvalidArg);
 
     // Грануля программирования носителя: сервис обязан писать кратными
     // порциями (см. stage_bytes). Больше 8 байт — это уже не NOR-flash, а
     // что-то, чего модуль не моделирует.
     const uint32_t gran = cfg_.storage->write_granularity();
-    if (gran == 0u || gran > sizeof(pending_)) return Status::NotSupported;
+    if (gran == 0u || gran > sizeof(pending_)) return fail(Status::NotSupported);
     write_gran_ = static_cast<uint8_t>(gran);
 
     decoder_.init(rx_frame_, sizeof(rx_frame_), want);
     max_payload_ = decoder_.max_payload();
-    if (max_payload_ < proto::kResponseSize) return Status::InvalidArg;
+    if (max_payload_ < proto::kResponseSize) return fail(Status::InvalidArg);
 
     // Счётчики декодера при init() обнуляются, поэтому и «уже учтённое»
     // сервисом надо обнулить: иначе первая же ошибка после перенастройки
@@ -184,12 +194,18 @@ Status Service::init(const Config& cfg) noexcept {
     skipped_seen_ = 0u;
     faults_seen_  = 0u;
 
-    st = cfg_.storage->begin();
-    if (st != Status::Ok && st != Status::NotSupported) return st;
+    storage_ = cfg_.storage;      // shutdown() закрывает носитель через это поле
+    st = storage_->begin();
+    if (st != Status::Ok && st != Status::NotSupported) {
+        // begin() не состоялся — end() звать нечего (носитель сам остался
+        // в исходном состоянии), а поле storage_ не должно пережить отказ.
+        storage_ = nullptr;
+        return fail(st);
+    }
 
     st = transport_->begin();
     if (st != Status::Ok && st != Status::NotSupported && st != Status::Unavailable) {
-        return st;
+        return fail(st);
     }
 
     // Состояние: если в активном слоте лежит незавершённая запись, о ней надо
