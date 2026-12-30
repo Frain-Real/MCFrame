@@ -475,9 +475,14 @@ Status Loader::rollback_internal(uint8_t failed_slot) noexcept {
     // нельзя, иначе откат вернул бы именно ту прошивку, которая не даёт
     // устройству стартовать.
     ota::SlotRecord failed{};
-    if (read_record(failed_slot, failed) == Status::Ok) {
-        ota::record_mark_failed(failed, 3u);
-        (void)write_record(failed_slot, failed);
+    const Status frd = read_record(failed_slot, failed);
+    if (frd != Status::Ok) return frd;
+    ota::record_mark_failed(failed, 3u);
+    const Status fwr = write_record(failed_slot, failed);
+    if (fwr != Status::Ok) {
+        // Не смогли записать Failed — не отдаём управление дальше: иначе
+        // прежний слот (Activated) мог бы быть выбран снова после отката.
+        return fwr;
     }
 
     // Кандидат на откат — другой слот, если он годен. Подтверждённый (Running)

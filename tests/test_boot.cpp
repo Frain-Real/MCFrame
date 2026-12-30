@@ -81,6 +81,37 @@ Loader& L() { return Loader::instance(); }
 mock_platform::FlashModel& F() { return mock_platform::flash_model(); }
 mock_platform::BootModel&  B() { return mock_platform::boot_model(); }
 
+/// Носитель с отказом записи на заданном вызове — для проверки обработки
+/// ошибок записи меток загрузчиком.
+class FaultStorage : public ota::Storage {
+public:
+    explicit FaultStorage(ota::Storage& inner) noexcept : inner_(inner) {}
+    void fail_write(uint32_t number) noexcept { fail_at_ = number; writes_ = 0u; }
+    void clear_fail() noexcept { fail_at_ = 0u; }
+    Status begin() noexcept override { return inner_.begin(); }
+    void end() noexcept override { inner_.end(); }
+    uint32_t capacity() const noexcept override { return inner_.capacity(); }
+    uint32_t page_size() const noexcept override { return inner_.page_size(); }
+    uint32_t write_granularity() const noexcept override { return inner_.write_granularity(); }
+    Status erase(uint32_t offset, uint32_t len) noexcept override {
+        return inner_.erase(offset, len);
+    }
+    Status write(uint32_t offset, const void* data, uint32_t len) noexcept override {
+        ++writes_;
+        if (fail_at_ != 0u && writes_ == fail_at_) return Status::HardwareError;
+        return inner_.write(offset, data, len);
+    }
+    Status read(uint32_t offset, void* data, uint32_t len) noexcept override {
+        return inner_.read(offset, data, len);
+    }
+    const char* name() const noexcept override { return inner_.name(); }
+
+private:
+    ota::Storage& inner_;
+    uint32_t writes_ = 0u;
+    uint32_t fail_at_ = 0u;
+};
+
 // ─────────────────────────── «Образ прошивки» ──────────────────────────────
 //
 // Настоящий образ начинается с таблицы векторов: первое слово — начальный SP,
@@ -428,6 +459,48 @@ void test_trial_and_rollback() {
     }
     check("попытки исчерпаны в одиночном слоте",
           exhausted.reason == Reason::NoRollback && exhausted.action == Action::Stay);
+}
+
+// ── 4b. Отказ записи Failed при откате ─────────────────────────────────────
+
+void test_rollback_write_failure() {
+    (void)std::puts("откат: ошибка записи Failed не пускает сломанный слот:");
+
+    Config cfg = make_cfg(0u, /*max_attempts*/ 1u);
+    FaultStorage fault(g_flash);
+    cfg.storage = &fault;
+    reset_world(cfg);
+
+    const uint32_t crc_a = place_image(0u, 12u);
+    const uint32_t crc_b = place_image(1u, 13u);
+    put_record(0u, ota::proto::State::Running, crc_a);
+    put_record(1u, ota::proto::State::Activated, crc_b);
+
+    Decision d1{};
+    check("первая загрузка", L().evaluate(d1) == Status::Ok);
+    check("грузим пробный слот", d1.action == Action::Load && d1.slot == 1u && d1.trial);
+
+    // Опыт исчерпан на втором evaluate: запись попытки проходит (вызов 2),
+    // а запись Failed сломанного слота — третий вызов записи — отказывает.
+    fault.fail_write(3u);
+    const uint32_t rb_before = L().stats().rollbacks;
+    Decision d2{};
+    check("evaluate при отказе записи Failed", L().evaluate(d2) == Status::Ok);
+    check("управление не отдано сломанному слоту",
+          d2.action == Action::Stay && d2.reason == Reason::NoRollback);
+    check("сломанный слот не выбран", d2.slot != 1u);
+    check_eq<uint32_t>("откат засчитан", L().stats().rollbacks - rb_before, 1u);
+
+    // После восстановления записи сломанный слот помечается Failed, и
+    // выбирается прежний рабочий слот.
+    fault.clear_fail();
+    Decision d3{};
+    check("повторный evaluate после восстановления", L().evaluate(d3) == Status::Ok);
+    check("выбран прежний слот", d3.action == Action::Load && d3.slot == 0u);
+    ota::SlotRecord rec{};
+    (void)read_record(1u, rec);
+    check("сломанный слот помечен Failed",
+          !ota::proto::state_is_loadable(static_cast<ota::proto::State>(rec.state)));
 }
 
 // ─────────────── 5. Как приложение узнаёт свой слот и подтверждает загрузку ──
@@ -1126,6 +1199,7 @@ int main() {
     test_image_damaged_after_verify();
     test_attempts_note_fallback();
     test_trial_and_rollback();
+    test_rollback_write_failure();
     test_app_side();
     test_single_trial_count();
     test_window_and_hash();
