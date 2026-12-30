@@ -49,6 +49,7 @@ struct Peer {
     bool udp_done = false;
     bool rst_on_syn = false;
     bool no_synack = false;
+    bool rst_on_poll = false;
     uint16_t syn_window = 0u;
     uint32_t peer_ack = 0u;
     uint32_t host_seq = 0u;
@@ -93,7 +94,14 @@ struct Peer {
     }
 
     void pump() {
-        if (hal == nullptr || hal->ep_ != 0x83u || hal->len_ < 44u + 42u) return;
+        if (hal == nullptr) return;
+        if (rst_on_poll) {
+            rst_on_poll = false;
+            send_tcp(0x04u, host_seq, nullptr, 0u);
+            hal->len_ = 0u;
+            return;
+        }
+        if (hal->ep_ != 0x83u || hal->len_ < 44u + 42u) return;
         const uint8_t* f = hal->buf_ + 44u;          // RNDIS packet header
         const Size flen = hal->len_ - 44u;
         (void)flen;
@@ -474,6 +482,20 @@ int main() {
     check("tcp connect timeout closes socket", c1 != nullptr && !c1->open());
     peer.no_synack = false;
     if (c1 != nullptr) c1->close();
+
+    // --- RST while recv() waits returns Unavailable ---
+    net::Socket* c2 = nullptr;
+    check("tcp7 create", f.create(net::Protocol::Tcp, c2) == Status::Ok && c2 != nullptr);
+    peer.synack_done = false;
+    check("tcp7 connect", c2 != nullptr && c2->connect(remote, 50u) == Status::Ok);
+    peer.host_seq = 0x5001u;
+    peer.rst_on_poll = true;
+    Size r2 = 7u;
+    uint8_t rb2[4]{};
+    check("tcp recv rst unavailable",
+          c2 != nullptr && c2->recv(rb2, sizeof(rb2), r2, 50u) == Status::Unavailable && r2 == 0u);
+    check("tcp rst during recv closes socket", c2 != nullptr && !c2->open());
+    if (c2 != nullptr) c2->close();
 
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");

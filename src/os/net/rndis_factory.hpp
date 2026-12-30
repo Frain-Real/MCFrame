@@ -529,6 +529,7 @@ inline Status RndisSocket::recv(void* data, Size cap, Size& received,
     const uint64_t start = timed ? config::OsTimer::NowMs() : 0u;
     for (uint32_t i = 0u; i < 5000u; ++i) {
         (void)owner_->poll();
+        if (!open_) return Status::Unavailable;       // RST/закрытие во время ожидания
         if (rx_pos_ < rx_len_) {
             Size n = rx_len_ - rx_pos_; if (n > cap) n = cap;
             for (Size k = 0u; k < n; ++k) static_cast<uint8_t*>(data)[k] = rx_[rx_pos_ + k];
