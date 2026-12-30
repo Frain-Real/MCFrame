@@ -513,6 +513,51 @@ void test_work_queue() {
 #endif
 }
 
+void test_work_queue_task_table_exhausted() {
+    (void)std::puts("work queue / exhausted task table:");
+
+    using embed::Status;
+    using embed::WorkQueue;
+    using embed::scheduler;
+    using embed::task;
+
+    scheduler& s = scheduler::instance();
+
+    // Занимаем все слоты учёта задач (idle, main и воркеры предыдущих тестов уже там).
+    static task fillers[embed::kMaxTrackedTasks + 1u];
+    static uint32_t filler_stacks[embed::kMaxTrackedTasks + 1u][96];
+    embed::Size filled = 0u;
+    for (embed::Size i = 0u; i < embed::kMaxTrackedTasks + 1u; ++i) {
+        fillers[i].reset();
+        if (fillers[i].init(&body, nullptr, "fill", 96u, 5u) != Status::Ok) break;
+        if (!s.add_task(&fillers[i], filler_stacks[i], 96u)) break;
+        ++filled;
+    }
+    check("таблица задач заполнена", filled > 0u);
+
+    static WorkQueue<2> wq;
+    static uint32_t stack[96];
+    check("start при переполненной таблице — NoMemory",
+          wq.start("fail_wq", stack, 96u, 5u) == Status::NoMemory);
+    check("очередь не помечена запущенной", !wq.started());
+    check("воркер не готов", !wq.worker_task()->is_ready());
+
+    // Освобождаем один слот учёта — повторный start() обязан пройти.
+    check("снять задачу-заполнитель", s.remove_task(&fillers[filled - 1u]) == Status::Ok);
+    check("повторный start после отказа",
+          wq.start("fail_wq", stack, 96u, 5u) == Status::Ok);
+    check("очередь запущена", wq.started());
+    check("воркер в ready", wq.worker_task()->is_ready() || wq.worker_task()->is_running());
+
+    // Уборка: воркер очереди и оставшиеся заполнители.
+    check("снять воркера", s.remove_task(wq.worker_task()) == Status::Ok);
+    for (embed::Size i = 0u; i < filled; ++i) {
+        if (i == (filled - 1u)) continue;
+        (void)s.remove_task(&fillers[i]);
+    }
+    check("остались main и idle", s.task_count() <= 2u);
+}
+
 struct OutCtx {
     char  buf[4096] = {};
     embed::Size len = 0u;
@@ -1004,6 +1049,7 @@ int main() {
     test_mailbox();
     test_event_flags();
     test_work_queue();
+    test_work_queue_task_table_exhausted();
     test_deferred_timer();
     test_log_shell();
     test_optional_shell_commands();

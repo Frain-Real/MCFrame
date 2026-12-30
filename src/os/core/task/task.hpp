@@ -166,6 +166,16 @@ namespace embed {
         void set_running() noexcept { state_ = task_state::running; }
         void set_done()    noexcept { state_ = task_state::done; }
 
+        /// Откат неудачного add_task(): вернуть состояние и SP, сняв признаки старта.
+        void restore_state(task_state previous, uint32_t* previous_sp) noexcept {
+            state_          = previous;
+            sp_             = previous_sp;
+            delay_ticks_    = 0u;
+            timed_out_      = false;
+            deadline_armed_ = false;
+            wake_pending_   = false;
+        }
+
         void suspend() noexcept {
             if (state_ == task_state::running) state_ = task_state::suspended;
         }

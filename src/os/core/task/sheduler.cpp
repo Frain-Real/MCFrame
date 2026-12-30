@@ -81,14 +81,33 @@ bool scheduler::add_task(TaskHandler t, uint32_t* stack, Size stack_words,
 
     if (g_memory_manager.task_stack_init(t, stack, stack_words) == nullptr) return false;
 
-    // Идемпотентно: задача могла быть переведена в ready (t.start()) до регистрации.
-    if (!t->is_ready() && !t->start()) return false;
+    const task_state previous_state = t->state();
+    uint32_t* const previous_sp = t->load_sp();
+    bool started_here = false;
 
-    if (!all_tasks_.add(t)) return false;
+    // Идемпотентно: задача могла быть переведена в ready (t.start()) до регистрации.
+    if (!t->is_ready()) {
+        if (!t->start()) {
+            g_memory_manager.task_unregister(t);
+            t->restore_state(previous_state, previous_sp);
+            return false;
+        }
+        started_here = true;
+    }
+
+    // Любой отказ после регистрации стека откатывает и учёт, и состояние задачи:
+    // иначе TCB остаётся ready без очереди и повторный add_task()/init() невозможен.
+    if (!all_tasks_.add(t)) {
+        g_memory_manager.task_unregister(t);
+        if (started_here) t->restore_state(previous_state, previous_sp);
+        return false;
+    }
 
     const uint32_t core = (core_id < core_count_) ? core_id : find_least_loaded_core();
     if (!ready_push(cores_[core], t)) {
         all_tasks_.remove(t);
+        g_memory_manager.task_unregister(t);
+        if (started_here) t->restore_state(previous_state, previous_sp);
         return false;
     }
     return true;

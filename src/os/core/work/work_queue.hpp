@@ -68,10 +68,17 @@ public:
         if (started_) return Status::AlreadyExists;
         if (stack == nullptr || stack_words == 0u) return Status::InvalidArg;
 
+        // Повторная попытка после отказа add_task() не должна упираться в Busy:
+        // сбрасываем TCB (он ещё не принадлежит планировщику), затем настраиваем.
+        worker_.reset();
+
         Status st = worker_.init(&trampoline, this, name, stack_words, priority);
         if (st != Status::Ok) return st;
 
         if (!scheduler::instance().add_task(&worker_, stack, stack_words)) {
+            // add_task() откатывает стек и состояние; воркер остаётся idle и
+            // очередь не помечена запущенной, поэтому start() можно повторить.
+            worker_.reset();
             return Status::NoMemory;
         }
         started_ = true;
