@@ -34,6 +34,31 @@ private:
     uint8_t data_[kBlock * kBlocks]{};
 };
 
+/// Носитель без поддержки стирания (поведение BlockDevice::erase по умолчанию).
+/// littlefs обязан отказать, а не «стереть» перезаписью 0xFF: на NOR это порча.
+class NoEraseDisk final : public fs::BlockDevice {
+public:
+    NoEraseDisk() { std::memset(data_, 0xFF, sizeof(data_)); }
+    uint32_t block_count() const noexcept override { return kBlocks; }
+    uint32_t block_size() const noexcept override { return kBlock; }
+    Status read(uint32_t lba, void* out, uint32_t count) noexcept override {
+        if (lba >= kBlocks || count > kBlocks - lba) return Status::InvalidArg;
+        std::memcpy(out, data_ + lba * kBlock, count * kBlock);
+        return Status::Ok;
+    }
+    Status write(uint32_t lba, const void* in, uint32_t count) noexcept override {
+        if (lba >= kBlocks || count > kBlocks - lba) return Status::InvalidArg;
+        ++writes;
+        std::memcpy(data_ + lba * kBlock, in, count * kBlock);
+        return Status::Ok;
+    }
+    uint32_t writes = 0u;
+    static constexpr uint32_t kBlock = 512u;
+    static constexpr uint32_t kBlocks = 8u;
+private:
+    uint8_t data_[kBlock * kBlocks]{};
+};
+
 int total = 0, failed = 0;
 void check(const char* what, bool ok) {
     ++total;
@@ -71,6 +96,15 @@ int main() {
     check("persist after remount", lfs.read_file("/dir/hello.txt", out, sizeof(out), got) ==
           Status::NotFound);
     lfs.unmount();
+
+    // Носитель без erase: форматирование обязано завершиться ошибкой, а не
+    // молчаливо «стереть» 0xFF-перезаписью.
+    NoEraseDisk no_erase;
+    fs::LittleFs<512> lfs_noerase;
+    check("format без erase -> ошибка", lfs_noerase.format(no_erase) != Status::Ok);
+    check("без erase: 0xFF-перезаписи не было",
+          no_erase.writes == 0u && !lfs_noerase.mounted());
+
     std::printf("%d/%d проверок пройдено%s\n", total - failed, total,
                 failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
     return failed == 0 ? 0 : 1;

@@ -176,11 +176,11 @@ private:
         if (self == nullptr || block >= self->cfg_.block_count) return LFS_ERR_INVAL;
         const Status er = self->device()->erase(static_cast<uint32_t>(block), 1u);
         if (er == Status::Ok) return 0;
-        if (er != Status::NotSupported) return LFS_ERR_IO;
-        // Fallback для SD/RAM — перезапись 0xFF; для NOR нужен реальный erase().
-        for (lfs_size_t i = 0u; i < BlockSize; ++i) self->tmp_[i] = 0xFFu;
-        return self->device()->write(static_cast<uint32_t>(block), self->tmp_, 1u)
-            == Status::Ok ? 0 : LFS_ERR_IO;
+        // Молчаливой перезаписи 0xFF больше нет: на NOR это не стирание, а
+        // порча (программировать уже запрограммированные ячейки нельзя), а
+        // определить тип носителя по BlockDevice невозможно. Носитель обязан
+        // реализовать erase(); SD/RAM-реализации это делают.
+        return LFS_ERR_IO;
     }
 
     static int sync_cb(const struct lfs_config* c) noexcept {
