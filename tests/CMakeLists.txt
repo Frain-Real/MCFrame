@@ -5,6 +5,18 @@ if(NOT MCU_TARGET STREQUAL "mock")
     return()
 endif()
 
+# libFuzzer-цели — отдельная явно запрошенная опция MCFRAME_FUZZ, не тесты
+# ctest. Всё остальное в этом файле — тесты: при -DBUILD_TESTING=OFF
+# не создаётся ни одна тестовая цель (и внешний потребитель не получает
+# лишние mc_tests_* цели).
+if(MCFRAME_FUZZ)
+    add_subdirectory(fuzz)
+endif()
+
+if(NOT BUILD_TESTING)
+    return()
+endif()
+
 add_executable(mc_tests test_os.cpp)
 target_link_libraries(mc_tests PRIVATE MCFrame::MCFrame)
 target_include_directories(mc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -306,7 +318,6 @@ target_include_directories(mc_tests_boot PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/platforms/${MCU_TARGET})
 
-if(BUILD_TESTING)
     add_test(NAME core_selftest COMMAND mc_tests)
     set_tests_properties(core_selftest PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL")
@@ -418,11 +429,6 @@ if(BUILD_TESTING)
         FAIL_REGULAR_EXPRESSION "FAIL")
     set_tests_properties(stm32_periph PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL")
-endif()
-
-if(MCFRAME_FUZZ)
-    add_subdirectory(fuzz)
-endif()
 
 add_executable(mc_tests_rndis test_rndis_factory.cpp)
 target_link_libraries(mc_tests_rndis PRIVATE MCFrame::MCFrame)

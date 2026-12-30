@@ -93,6 +93,27 @@ jobs:
       - name: Check target matrix
         run: python3 tools/target_plan.py --check
 
+  no-tests:
+    name: build-testing-off
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure with BUILD_TESTING=OFF
+        run: |
+          cmake -S . -B .build/no-tests -DMCU_TARGET=mock \
+            -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF
+
+      - name: No test targets are defined
+        run: |
+          cmake --build .build/no-tests --target help > /tmp/targets.txt
+          if grep -q 'mc_tests' /tmp/targets.txt; then
+            echo "test targets were defined with BUILD_TESTING=OFF:" >&2
+            grep 'mc_tests' /tmp/targets.txt >&2
+            exit 1
+          fi
+          cmake --build .build/no-tests -j2
+
   stm32-phase2:
     name: ${{ matrix.target }}-phase2
     runs-on: ubuntu-24.04
