@@ -144,7 +144,7 @@ private:
         }
         offset_ += out_len;
         size_ = offset_;
-        state_ = State::DfuIdle;
+        state_ = State::DnloadSync;
         status_code_ = 0u;
         return Status::Ok;
     }

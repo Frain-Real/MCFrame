@@ -206,9 +206,10 @@ void test_dfu() {
     const uint8_t image[] = {1u, 2u, 3u, 4u};
     check("DNLOAD", dev.setup(mk(0x21, 1, 0, 0, 4), image, sizeof(image)) == Status::Ok);
     check("size", dfu.size() == 4u);
+    check("DNLOAD state", dfu.state() == usb::dfu::Dfu::State::DnloadSync);
     check("GETSTATE",
           dev.setup(mk(0xA1, 5, 0, 0, 1)) == Status::Ok && hal.ep0_len == 1u &&
-          hal.ep0[0] == static_cast<uint8_t>(usb::dfu::Dfu::State::DfuIdle));
+          hal.ep0[0] == static_cast<uint8_t>(usb::dfu::Dfu::State::DnloadSync));
     check("GETSTATUS",
           dev.setup(mk(0xA1, 3, 0, 0, 6)) == Status::Ok && hal.ep0_len == 6u);
     check("UPLOAD",
