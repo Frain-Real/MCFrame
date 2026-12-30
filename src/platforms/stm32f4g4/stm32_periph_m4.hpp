@@ -211,6 +211,30 @@ inline void nvic_irq_disable(uint32_t irq) noexcept {
 
 // ─────────────────────────────── UART ───────────────────────────────
 
+inline uint32_t usart_status(USART_TypeDef* u) noexcept {
+#if defined(MCFRAME_SOC_STM32G4)
+    return u->ISR;
+#else
+    return u->SR;
+#endif
+}
+
+inline uint32_t usart_read_data(USART_TypeDef* u) noexcept {
+#if defined(MCFRAME_SOC_STM32G4)
+    return u->RDR;
+#else
+    return u->DR;
+#endif
+}
+
+inline void usart_write_data(USART_TypeDef* u, uint32_t value) noexcept {
+#if defined(MCFRAME_SOC_STM32G4)
+    u->TDR = value;
+#else
+    u->DR = value;
+#endif
+}
+
 template <uint8_t Instance>
 struct UartTraits;
 
@@ -312,16 +336,16 @@ public:
         const uint64_t deadline = deadline_for(timeout);
 
         uint32_t spin = 0u;
-        while ((u->SR & USART_SR_RXNE) == 0u) {
+        while ((usart_status(u) & USART_SR_RXNE) == 0u) {
             if (wait_expired(deadline, spin)) return Status::Timeout;
         }
-        out[bytes_read++] = static_cast<uint8_t>(u->DR);
+        out[bytes_read++] = static_cast<uint8_t>(usart_read_data(u));
 
         // Дренаж уже принятых байтов: shell/протоколу нужна вся пачка, а не
         // один байт на вызов.
         while (bytes_read < capacity) {
-            if ((u->SR & USART_SR_RXNE) == 0u) break;
-            out[bytes_read++] = static_cast<uint8_t>(u->DR);
+            if ((usart_status(u) & USART_SR_RXNE) == 0u) break;
+            out[bytes_read++] = static_cast<uint8_t>(usart_read_data(u));
         }
         return Status::Ok;
     }
@@ -336,14 +360,14 @@ public:
 
         for (Size i = 0u; i < len; ++i) {
             uint32_t spin = 0u;
-            while ((u->SR & USART_SR_TXE) == 0u) {
+            while ((usart_status(u) & USART_SR_TXE) == 0u) {
                 if (wait_expired(deadline, spin)) return Status::Timeout;
             }
-            u->DR = in[i];
+            usart_write_data(u, in[i]);
             ++written;
         }
         uint32_t spin = 0u;
-        while ((u->SR & USART_SR_TC) == 0u) {
+        while ((usart_status(u) & USART_SR_TC) == 0u) {
             if (wait_expired(deadline, spin)) return Status::Timeout;
         }
         return Status::Ok;

@@ -3,6 +3,13 @@
 #include "stm32m4_min.h"
 #include "stm32_periph_m4.hpp"
 
+// Хелперы доступа к USART должны компилироваться для обеих карт.
+[[maybe_unused]] int usart_helpers_compile_check(USART_TypeDef* u) noexcept {
+    embed::stm32::usart_write_data(u, 0x55u);
+    return static_cast<int>(embed::stm32::usart_status(u) |
+                            embed::stm32::usart_read_data(u));
+}
+
 #include <cstddef>
 #include <cstdio>
 
@@ -44,6 +51,20 @@ static_assert(RCC_AHB2ENR_GPIOCEN == (1u << 2), "G4 GPIOCEN AHB2 bit");
 static_assert(RCC_AHB2ENR_GPIODEN == (1u << 3), "G4 GPIODEN AHB2 bit");
 static_assert(RCC_AHB2ENR_GPIOEEN == (1u << 4), "G4 GPIOEEN AHB2 bit");
 static_assert(embed::stm32::kGpioOnAhb2, "G4 GPIO clocked through AHB2ENR");
+static_assert(offsetof(USART_TypeDef, CR1) == 0x00, "G4 USART CR1");
+static_assert(offsetof(USART_TypeDef, CR2) == 0x04, "G4 USART CR2");
+static_assert(offsetof(USART_TypeDef, CR3) == 0x08, "G4 USART CR3");
+static_assert(offsetof(USART_TypeDef, BRR) == 0x0C, "G4 USART BRR");
+static_assert(offsetof(USART_TypeDef, GTPR) == 0x10, "G4 USART GTPR");
+static_assert(offsetof(USART_TypeDef, RTOR) == 0x14, "G4 USART RTOR");
+static_assert(offsetof(USART_TypeDef, RQR) == 0x18, "G4 USART RQR");
+static_assert(offsetof(USART_TypeDef, ISR) == 0x1C, "G4 USART ISR");
+static_assert(offsetof(USART_TypeDef, ICR) == 0x20, "G4 USART ICR");
+static_assert(offsetof(USART_TypeDef, RDR) == 0x24, "G4 USART RDR");
+static_assert(offsetof(USART_TypeDef, TDR) == 0x28, "G4 USART TDR");
+static_assert(offsetof(USART_TypeDef, PRESC) == 0x2C, "G4 USART PRESC");
+static_assert(sizeof(USART_TypeDef) == 0x30, "G4 USART size");
+static_assert(USART_CR1_UE == (1u << 0), "G4 UE bit 0");
 #else
 static_assert(offsetof(SCB_Type, VTOR) == 0x08, "SCB VTOR");
 static_assert(offsetof(RTC_TypeDef, TR) == 0x00, "RTC TR");
@@ -69,6 +90,15 @@ static_assert(offsetof(SYSCFG_TypeDef, EXTICR) == 0x08, "F4 SYSCFG EXTICR");
 static_assert(RCC_APB2ENR_SYSCFGEN == (1u << 14), "F4 SYSCFGEN bit");
 static_assert(RCC_APB2ENR_USART1EN == (1u << 4), "F4 USART1EN bit");
 static_assert(!embed::stm32::kGpioOnAhb2, "F4 GPIO clocked through AHB1ENR");
+static_assert(offsetof(USART_TypeDef, SR) == 0x00, "F4 USART SR");
+static_assert(offsetof(USART_TypeDef, DR) == 0x04, "F4 USART DR");
+static_assert(offsetof(USART_TypeDef, BRR) == 0x08, "F4 USART BRR");
+static_assert(offsetof(USART_TypeDef, CR1) == 0x0C, "F4 USART CR1");
+static_assert(offsetof(USART_TypeDef, CR2) == 0x10, "F4 USART CR2");
+static_assert(offsetof(USART_TypeDef, CR3) == 0x14, "F4 USART CR3");
+static_assert(offsetof(USART_TypeDef, GTPR) == 0x18, "F4 USART GTPR");
+static_assert(sizeof(USART_TypeDef) == 0x1C, "F4 USART size");
+static_assert(USART_CR1_UE == (1u << 13), "F4 UE bit 13");
 #endif
 
 int main() {

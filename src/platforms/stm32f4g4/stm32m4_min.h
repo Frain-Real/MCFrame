@@ -178,6 +178,25 @@ typedef struct {
 } RCC_TypeDef;
 #endif
 
+#if defined(MCFRAME_SOC_STM32G4)
+// G4 (RM0440): USART v3 — CR1..PRESC, статус в ISR (0x1C), данные в
+// RDR/TDR (0x24/0x28). Совместимые имена полей F4 здесь не годятся:
+// у F4 CR1 на 0x0C, а у G4 на 0x00.
+typedef struct {
+    volatile uint32_t CR1;
+    volatile uint32_t CR2;
+    volatile uint32_t CR3;
+    volatile uint32_t BRR;
+    volatile uint32_t GTPR;
+    volatile uint32_t RTOR;
+    volatile uint32_t RQR;
+    volatile uint32_t ISR;
+    volatile uint32_t ICR;
+    volatile uint32_t RDR;
+    volatile uint32_t TDR;
+    volatile uint32_t PRESC;
+} USART_TypeDef;
+#else
 typedef struct {
     volatile uint32_t SR;
     volatile uint32_t DR;
@@ -187,6 +206,7 @@ typedef struct {
     volatile uint32_t CR3;
     volatile uint32_t GTPR;
 } USART_TypeDef;
+#endif
 
 #if defined(MCFRAME_SOC_STM32G4)
 // G4 (RM0440): два блока линий; RTC wakeup (линия 20) живёт в блоке 1.
@@ -735,7 +755,8 @@ constexpr uint32_t RCC_APB2ENR_ADC1EN  = 1u << 8;
 constexpr uint32_t RCC_AHB2ENR_ADC12EN = 1u << 13;
 #endif
 
-// USART: биты SR/CR1/CR2/CR3 (одинаковы у F4 и G4).
+// USART: биты SR/ISR и CR1/CR2/CR3 одинаковы у F4 и G4; отличается только
+// позиция UE (у G4 CR1 bit 0, у F4 bit 13) и раскладка регистров.
 constexpr uint32_t USART_SR_FE   = 1u << 1;
 constexpr uint32_t USART_SR_NE   = 1u << 2;
 constexpr uint32_t USART_SR_ORE  = 1u << 3;
@@ -751,7 +772,11 @@ constexpr uint32_t USART_CR1_TCIE   = 1u << 6;
 constexpr uint32_t USART_CR1_TXEIE  = 1u << 7;
 constexpr uint32_t USART_CR1_PS     = 1u << 9;
 constexpr uint32_t USART_CR1_PCE    = 1u << 10;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t USART_CR1_UE     = 1u << 0;
+#else
 constexpr uint32_t USART_CR1_UE     = 1u << 13;
+#endif
 constexpr uint32_t USART_CR2_STOP   = 3u << 12;
 constexpr uint32_t USART_CR3_RTSE   = 1u << 8;
 constexpr uint32_t USART_CR3_CTSE   = 1u << 9;
