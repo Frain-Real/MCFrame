@@ -9,6 +9,13 @@ add_executable(mc_tests test_os.cpp)
 target_link_libraries(mc_tests PRIVATE MCFrame::MCFrame)
 target_include_directories(mc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
+# Глобальный аллокатор: заголовок блока и realloc обязаны брать одно смещение
+# (kHeapHeader). Тест вызывает ядро аллокатора напрямую: подменить malloc
+# в ASan-сборке нельзя — ASan вызывает его до main().
+add_executable(mc_tests_memory test_memory.cpp)
+target_link_libraries(mc_tests_memory PRIVATE MCFrame::MCFrame)
+target_include_directories(mc_tests_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
 add_executable(mc_tests_async test_async.cpp)
 target_link_libraries(mc_tests_async PRIVATE MCFrame::MCFrame)
 target_include_directories(mc_tests_async PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -280,6 +287,10 @@ target_include_directories(mc_tests_boot PRIVATE
 if(BUILD_TESTING)
     add_test(NAME core_selftest COMMAND mc_tests)
     set_tests_properties(core_selftest PROPERTIES
+        FAIL_REGULAR_EXPRESSION "FAIL")
+
+    add_test(NAME memory_allocator COMMAND mc_tests_memory)
+    set_tests_properties(memory_allocator PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL")
 
     add_test(NAME async_io COMMAND mc_tests_async)
