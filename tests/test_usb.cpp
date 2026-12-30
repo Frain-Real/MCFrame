@@ -914,7 +914,12 @@ void test_msc() {
     cbw2[8] = 36; cbw2[9] = 0; cbw2[10] = 0; cbw2[11] = 0;
     hal.writes = 0u;
     check("INQUIRY", msc.handle_cbw(cbw2, sizeof(cbw2), hal) == Status::Ok);
-    check("INQUIRY data", hal.writes >= 2u);
+    check("INQUIRY data", hal.writes >= 2u && hal.prev_len == 36u &&
+          hal.prev[0] == 0x00u && hal.prev[1] == 0x80u && hal.prev[2] == 0x04u &&
+          hal.prev[3] == 0x02u && hal.prev[4] == 31u &&
+          std::memcmp(hal.prev + 8u, "MCFrame ", 8u) == 0 &&
+          std::memcmp(hal.prev + 16u, "MSC Storage     ", 16u) == 0 &&
+          std::memcmp(hal.prev + 32u, "1.00", 4u) == 0);
 
     uint8_t cbw_rc16[31]{};
     std::memcpy(cbw_rc16, cbw2, sizeof(cbw2));

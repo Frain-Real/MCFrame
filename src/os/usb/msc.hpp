@@ -246,10 +246,13 @@ private:
         7u, 5u, kEpIn, 2u, 64u, 0u, 0u
     };
 
+    // SCSI INQUIRY (36 байт): byte2=версия (SPC-2), byte3=формат ответа,
+    // byte4=длина доп. данных (31), vendor 8 байт, product 16 байт, revision 4.
     static constexpr uint8_t inquiry_[36] = {
-        0x00u, 0x80u, 0x00u, 0x01u, 31u, 0u, 0u, 0u,
-        'M','C','F','r','a','m','e',' ','M','S','C',' ',' ',' ',' ',' ',
-        '1','.','0','0',' ',' ',' ',' '
+        0x00u, 0x80u, 0x04u, 0x02u, 31u, 0u, 0u, 0u,
+        'M','C','F','r','a','m','e',' ',
+        'M','S','C',' ','S','t','o','r','a','g','e',' ',' ',' ',' ',' ',
+        '1','.','0','0'
     };
 
     BlockDevice* dev_ = nullptr;
