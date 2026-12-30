@@ -93,13 +93,17 @@ public:
     uint32_t last_write = 0xFFFFFFFFu;
     uint32_t last_count = 0u;
     uint8_t last_byte = 0u;
+    uint32_t read_calls = 0u;
+    uint32_t write_calls = 0u;
     uint16_t block_size() const noexcept override { return 512u; }
     Status read_block(uint32_t lba, void* dst, uint32_t count) noexcept override {
+        ++read_calls;
         if (lba + count > block_count()) return Status::InvalidArg;
         std::memset(dst, static_cast<int>(lba & 0xFFu), count * 512u);
         return Status::Ok;
     }
     Status write_block(uint32_t lba, const void* src, uint32_t count) noexcept override {
+        ++write_calls;
         if (lba + count > block_count()) return Status::InvalidArg;
         last_write = lba;
         last_count = count;
@@ -411,6 +415,28 @@ void test_msc() {
     cbw_w[8] = 0x00; cbw_w[9] = 0x02;
     check("WRITE10", msc.handle_cbw(cbw_w, sizeof(cbw_w), hal, wr, sizeof(wr)) == Status::Ok &&
           block.last_write == 2u && block.last_count == 1u && block.last_byte == 0x5Au);
+
+    uint8_t cbw_rovf[31]{};
+    std::memcpy(cbw_rovf, cbw, sizeof(cbw));
+    cbw_rovf[17] = 0xFF; cbw_rovf[18] = 0xFF;
+    cbw_rovf[19] = 0xFF; cbw_rovf[20] = 0xFF;   // LBA 0xFFFFFFFF
+    cbw_rovf[22] = 0; cbw_rovf[23] = 1;         // 1 блок
+    const uint32_t reads_before = block.read_calls;
+    hal.writes = 0u;
+    check("READ10 lba+n overflow rejected",
+          msc.handle_cbw(cbw_rovf, sizeof(cbw_rovf), hal) == Status::InvalidArg &&
+          block.read_calls == reads_before && msc.last_status() == 1u &&
+          hal.writes == 1u);
+
+    uint8_t cbw_wovf[31]{};
+    std::memcpy(cbw_wovf, cbw_w, sizeof(cbw_w));
+    cbw_wovf[17] = 0xFF; cbw_wovf[18] = 0xFF;
+    cbw_wovf[19] = 0xFF; cbw_wovf[20] = 0xFF;
+    cbw_wovf[22] = 0; cbw_wovf[23] = 1;
+    const uint32_t writes_before = block.write_calls;
+    check("WRITE10 lba+n overflow rejected",
+          msc.handle_cbw(cbw_wovf, sizeof(cbw_wovf), hal, wr, sizeof(wr)) == Status::InvalidArg &&
+          block.write_calls == writes_before && msc.last_status() == 1u);
 
     uint8_t cbw2[31]{};
     std::memcpy(cbw2, cbw, sizeof(cbw));
