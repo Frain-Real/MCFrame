@@ -279,7 +279,10 @@ public:
             uint16_t free_size = 0u;
             Status st = core_->read16(W5500Core::kSock(idx_), 0x0020u, free_size);
             if (st != Status::Ok) return st;
-            if (free_size == 0u) return (off > 0u) ? Status::Ok : Status::Busy;
+            if (free_size == 0u) {
+                sent = off;
+                return (off > 0u) ? Status::Ok : Status::Busy;
+            }
             Size n = len - off;
             if (n > free_size) n = free_size;
             if (n > 2048u) n = 2048u;

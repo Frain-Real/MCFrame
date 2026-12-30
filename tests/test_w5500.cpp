@@ -18,6 +18,12 @@ void check(const char* what, bool ok) {
 
 class FakeW5500Spi final : public hal::ISpi {
 public:
+    FakeW5500Spi() noexcept {
+        for (uint8_t s = 0u; s < 8u; ++s) {
+            tx_free_[s] = 2048u;
+            tx_free_after_send_[s] = 2048u;
+        }
+    }
     Status configure(const hal::SpiConfig&) noexcept override { return Status::Ok; }
     Status lock(Timeout) noexcept override { locked = true; return Status::Ok; }
     void unlock() noexcept override { locked = false; }
@@ -56,8 +62,8 @@ public:
                     delayed_active_[s] = false;
                 }
             }
-            if (addr == 0x0020u) return 0x00u;  // TX_FSR low = 2048? separate
-            if (addr == 0x0021u) return 0x08u;
+            if (addr == 0x0020u) return static_cast<uint8_t>(tx_free_[s]);
+            if (addr == 0x0021u) return static_cast<uint8_t>(tx_free_[s] >> 8);
             if (addr == 0x0003u) return sr_[s];
             if (addr <= 0x2Fu) return sock_[s][addr];
         }
@@ -77,7 +83,11 @@ public:
                 else if (v == 0x02u) sr_[s] = 0x14u; // LISTEN
                 else if (v == 0x04u) sr_[s] = 0x17u; // CONNECT -> ESTABLISHED
                 else if (v == 0x10u) sr_[s] = 0x00u; // CLOSE
-                else if (v == 0x20u) { ++sends_; sock_[s][0x02] |= 0x20u; }
+                else if (v == 0x20u) {
+                    ++sends_;
+                    sock_[s][0x02] |= 0x20u;
+                    tx_free_[s] = tx_free_after_send_[s];
+                }
                 else if (v == 0x40u) {              // RECV: RSR уменьшается
                     sock_[s][0x0026] = 0u;
                     sock_[s][0x0027] = 0u;
@@ -89,6 +99,12 @@ public:
     }
 
     void set_state(uint8_t s, uint8_t v) noexcept { if (s < 8u) sr_[s] = v; }
+    void set_tx_free(uint16_t n) noexcept {
+        for (uint8_t s = 0u; s < 8u; ++s) tx_free_[s] = n;
+    }
+    void set_tx_free_after_send(uint16_t n) noexcept {
+        for (uint8_t s = 0u; s < 8u; ++s) tx_free_after_send_[s] = n;
+    }
     /// Данные появятся после `after_polls` пустых опросов RSR.
     void arm_rx(uint8_t s, uint32_t after_polls, const void* data, Size n) noexcept {
         if (s >= 8u || data == nullptr || n > sizeof(rx_mem_[s]) || n > 0xFFFFu) return;
@@ -110,6 +126,8 @@ private:
     uint16_t delayed_len_[8]{};
     uint32_t delayed_polls_[8]{};
     bool delayed_active_[8]{};
+    uint16_t tx_free_[8]{};
+    uint16_t tx_free_after_send_[8]{};
     uint32_t sends_ = 0u;
     uint32_t tx_bytes_ = 0u;
 };
@@ -181,6 +199,30 @@ int main() {
     check("second socket", net.create(net::Protocol::Tcp, second) == Status::Ok &&
           second != nullptr && second != server);
     if (second != nullptr) second->close();
+    if (server != nullptr) server->close();
+
+    // B13: при частичной записи send() обязан вернуть фактические байты.
+    net::Socket* partial = nullptr;
+    check("partial socket create",
+          net.create(net::Protocol::Tcp, partial) == Status::Ok && partial != nullptr);
+    net::Endpoint ep2{};
+    ep2.addr[0] = 10u; ep2.addr[1] = 0u; ep2.addr[2] = 0u; ep2.addr[3] = 9u;
+    ep2.port = 9000u;
+    check("partial connect",
+          partial != nullptr && partial->connect(ep2, 100u) == Status::Ok);
+    spi.set_tx_free(64u);
+    spi.set_tx_free_after_send(0u);
+    uint8_t chunk[128]{};
+    for (Size i = 0u; i < sizeof(chunk); ++i) chunk[i] = static_cast<uint8_t>(i);
+    Size sent = 999u;
+    const Status pst = (partial != nullptr)
+        ? partial->send(chunk, sizeof(chunk), sent) : Status::Unavailable;
+    check("partial send returns Ok", pst == Status::Ok);
+    check("partial send reports actual bytes", sent == 64u);
+    check("partial send keeps socket open", partial != nullptr && partial->open());
+    if (partial != nullptr) partial->close();
+    spi.set_tx_free(2048u);
+    spi.set_tx_free_after_send(2048u);
 
 
     // DNS parser: A-record с compression pointer.
