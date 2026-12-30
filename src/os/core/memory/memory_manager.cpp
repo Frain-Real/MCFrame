@@ -234,11 +234,13 @@ embed::Size embed::memory_manager::task_stack_free(TaskHandler t) noexcept {
     task_slot* info = find_slot(t);
     if (!info) return 0;
 
-    // Стек растёт ВНИЗ: идём от вершины к дну и считаем нетронутые слова.
+    // Стек растёт ВНИЗ, нетронутые слова лежат над стражем (stack[0]).
     constexpr uint32_t kFill = 0xA5A5A5A5u;
-    Size i = info->stack_words;
-    while (i > 0u && info->stack_base[i - 1u] == kFill) --i;
-    return i;
+    Size free_words = 0;
+    for (Size i = 1u; i < info->stack_words && info->stack_base[i] == kFill; ++i) {
+        ++free_words;
+    }
+    return free_words;
 }
 
 embed::Size embed::memory_manager::task_stack_high_water(TaskHandler t) noexcept {
@@ -267,13 +269,14 @@ void embed::memory_manager::task_reset_high_water(TaskHandler t) noexcept {
     Lock lock;
     task_slot* info = find_slot(t);
     if (info == nullptr) return;
-    info->high_water = info->stack_words;
+    info->high_water = (info->stack_words > 0u) ? (info->stack_words - 1u) : 0u;
 }
 
 void embed::memory_manager::reset_all_high_water() noexcept {
     Lock lock;
     for (Size i = 0; i < kMaxTrackedTasks; ++i) {
-        slots_[i].high_water = slots_[i].stack_words;
+        slots_[i].high_water =
+            (slots_[i].stack_words > 0u) ? (slots_[i].stack_words - 1u) : 0u;
     }
 }
 
@@ -335,7 +338,7 @@ uint32_t* embed::memory_manager::task_stack_init(TaskHandler t, uint32_t* stack,
     info->task        = t;
     info->stack_base  = stack;
     info->stack_words = words;
-    info->high_water  = words;
+    info->high_water  = words - 1u;     // страж (stack[0]) не считается свободным
     t->set_stack_base(stack);
 
     uint32_t* sp = stack + words;
@@ -361,7 +364,8 @@ void embed::memory_manager::task_unregister(TaskHandler t) noexcept {
     // Регион пула остаётся на учёте: его возвращает stack_free() с вершины (LIFO).
     if (is_pool_region(slot->stack_base, slot->stack_words)) {
         slot->task       = nullptr;
-        slot->high_water = slot->stack_words;
+        slot->high_water =
+            (slot->stack_words > 0u) ? (slot->stack_words - 1u) : 0u;
         return;
     }
 
@@ -389,7 +393,7 @@ uint32_t* embed::memory_manager::stack_alloc(Size words) noexcept {
     info->task        = nullptr;
     info->stack_base  = base;
     info->stack_words = words;
-    info->high_water  = words;
+    info->high_water  = (words > 0u) ? (words - 1u) : 0u;
     return base;
 }
 

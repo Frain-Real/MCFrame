@@ -525,6 +525,52 @@ void test_stack_pool() {
           g_memory_manager.stack_free(g_s1) == Status::NotFound);
 }
 
+// Диагностика стека: страж в stack[0] не должен считаться ни свободным, ни занятым.
+void test_stack_diagnostics() {
+    (void)std::puts("stack diagnostics:");
+    using embed::g_memory_manager;
+    using embed::Size;
+    using embed::Status;
+    using embed::task;
+
+    static task t;
+    static uint32_t stack[48];
+    t.reset();
+    check("t.init() == Ok", t.init(&entry, nullptr, "diag", 48u, 0u) == Status::Ok);
+    check("task_stack_init() == Ok",
+          g_memory_manager.task_stack_init(&t, stack, 48u) != nullptr);
+
+    // Mock-кадр занимает 4 слова у вершины, страж — stack[0]: свободно 48 - 4 - 1.
+    check_eq<unsigned long long>("свободных слов после init кадра",
+          g_memory_manager.task_stack_free(&t), 43ull);
+    g_memory_manager.update_all_high_water();
+    check_eq<unsigned long long>("high_water после init кадра",
+          g_memory_manager.task_stack_high_water(&t), 43ull);
+
+    // Углубили стек на два слова — свободных слов стало меньше.
+    stack[43] = 0x11111111u;
+    stack[42] = 0x22222222u;
+    check_eq<unsigned long long>("свободных слов после роста стека",
+          g_memory_manager.task_stack_free(&t), 41ull);
+    g_memory_manager.update_all_high_water();
+    check_eq<unsigned long long>("high_water запомнил минимум",
+          g_memory_manager.task_stack_high_water(&t), 41ull);
+
+    // Пустой стек (только страж): свободно words - 1, а не 1.
+    for (Size i = 1u; i < 48u; ++i) stack[i] = 0xA5A5A5A5u;
+    check_eq<unsigned long long>("пустой стек: свободно words - 1",
+          g_memory_manager.task_stack_free(&t), 47ull);
+    g_memory_manager.task_reset_high_water(&t);
+    check_eq<unsigned long long>("сброшенный high_water не учитывает страж",
+          g_memory_manager.task_stack_high_water(&t), 47ull);
+    g_memory_manager.update_all_high_water();
+    check_eq<unsigned long long>("high_water пустого стека == words - 1",
+          g_memory_manager.task_stack_high_water(&t), 47ull);
+    check("страж цел", !g_memory_manager.task_stack_overflow(&t));
+
+    g_memory_manager.task_unregister(&t);
+}
+
 // Сон -> тик -> пробуждение: прежде задача могла уйти в sleep_list и не вернуться.
 void test_min_stack_words() {
     (void)std::puts("minimum stack words:");
@@ -1046,6 +1092,7 @@ int main() {
     test_heap_coalesce();
     test_scheduler();
     test_stack_pool();
+    test_stack_diagnostics();
     test_min_stack_words();
     test_sleep_wake();
     test_wake_before_block();
