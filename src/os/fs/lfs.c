@@ -9,7 +9,6 @@
 #include "lfs_util.h"
 
 
-// some constants used throughout the code
 #define LFS_BLOCK_NULL ((lfs_block_t)-1)
 #define LFS_BLOCK_INLINE ((lfs_block_t)-2)
 
@@ -26,17 +25,15 @@ enum {
 };
 
 
-/// Caching block device operations ///
 
 static inline void lfs_cache_drop(lfs_t *lfs, lfs_cache_t *rcache) {
-    // do not zero, cheaper if cache is readonly or only going to be
-    // written with identical data (during relocates)
+    // Не обнуляем: кэш только читается или перезаписывается тем же (relocate).
     (void)lfs;
     rcache->block = LFS_BLOCK_NULL;
 }
 
 static inline void lfs_cache_zero(lfs_t *lfs, lfs_cache_t *pcache) {
-    // zero to avoid information leak
+    // Нули, чтобы не раскрыть данные.
     memset(pcache->buffer, 0xff, lfs->cfg->cache_size);
     pcache->block = LFS_BLOCK_NULL;
 }
@@ -57,7 +54,6 @@ static int lfs_bd_read(lfs_t *lfs,
         if (pcache && block == pcache->block &&
                 off < pcache->off + pcache->size) {
             if (off >= pcache->off) {
-                // is already in pcache?
                 diff = lfs_min(diff, pcache->size - (off-pcache->off));
                 memcpy(data, &pcache->buffer[off-pcache->off], diff);
 
@@ -67,14 +63,12 @@ static int lfs_bd_read(lfs_t *lfs,
                 continue;
             }
 
-            // pcache takes priority
             diff = lfs_min(diff, pcache->off-off);
         }
 
         if (block == rcache->block &&
                 off < rcache->off + rcache->size) {
             if (off >= rcache->off) {
-                // is already in rcache?
                 diff = lfs_min(diff, rcache->size - (off-rcache->off));
                 memcpy(data, &rcache->buffer[off-rcache->off], diff);
 
@@ -84,13 +78,11 @@ static int lfs_bd_read(lfs_t *lfs,
                 continue;
             }
 
-            // rcache takes priority
             diff = lfs_min(diff, rcache->off-off);
         }
 
         if (size >= hint && off % lfs->cfg->read_size == 0 &&
                 size >= lfs->cfg->read_size) {
-            // bypass cache?
             diff = lfs_aligndown(diff, lfs->cfg->read_size);
             int err = lfs->cfg->read(lfs->cfg, block, off, data, diff);
             LFS_ASSERT(err <= 0);
@@ -104,7 +96,6 @@ static int lfs_bd_read(lfs_t *lfs,
             continue;
         }
 
-        // load to cache, first condition can no longer fail
         LFS_ASSERT(!lfs->block_count || block < lfs->block_count);
         rcache->block = block;
         rcache->off = lfs_aligndown(off, lfs->cfg->read_size);
@@ -187,7 +178,6 @@ static int lfs_bd_flush(lfs_t *lfs,
         }
 
         if (validate) {
-            // check data on disk
             lfs_cache_drop(lfs, rcache);
             int res = lfs_bd_cmp(lfs,
                     NULL, rcache, diff,
@@ -237,7 +227,6 @@ static int lfs_bd_prog(lfs_t *lfs,
         if (block == pcache->block &&
                 off >= pcache->off &&
                 off < pcache->off + lfs->cfg->cache_size) {
-            // already fits in pcache?
             lfs_size_t diff = lfs_min(size,
                     lfs->cfg->cache_size - (off-pcache->off));
             memcpy(&pcache->buffer[off-pcache->off], data, diff);
@@ -248,7 +237,6 @@ static int lfs_bd_prog(lfs_t *lfs,
 
             pcache->size = lfs_max(pcache->size, off - pcache->off);
             if (pcache->size == lfs->cfg->cache_size) {
-                // eagerly flush out pcache if we fill up
                 int err = lfs_bd_flush(lfs, pcache, rcache, validate);
                 if (err) {
                     return err;
@@ -258,11 +246,9 @@ static int lfs_bd_prog(lfs_t *lfs,
             continue;
         }
 
-        // pcache must have been flushed, either by programming an
-        // entire block or manually flushing the pcache
+        // pcache уже сброшен (целым блоком или вручную).
         LFS_ASSERT(pcache->block == LFS_BLOCK_NULL);
 
-        // prepare pcache, first condition can no longer fail
         pcache->block = block;
         pcache->off = lfs_aligndown(off, lfs->cfg->prog_size);
         pcache->size = 0;
@@ -282,9 +268,7 @@ static int lfs_bd_erase(lfs_t *lfs, lfs_block_t block) {
 #endif
 
 
-/// Small type-level utilities ///
 
-// some operations on paths
 static inline lfs_size_t lfs_path_namelen(const char *path) {
     return (lfs_size_t)strcspn(path, "/");
 }
@@ -298,7 +282,6 @@ static inline bool lfs_path_isdir(const char *path) {
     return path[lfs_path_namelen(path)] != '\0';
 }
 
-// operations on block pairs
 static inline void lfs_pair_swap(lfs_block_t pair[2]) {
     lfs_block_t t = pair[0];
     pair[0] = pair[1];
@@ -335,7 +318,6 @@ static inline void lfs_pair_tole32(lfs_block_t pair[2]) {
 }
 #endif
 
-// operations on 32-bit entry tags
 typedef uint32_t lfs_tag_t;
 typedef int32_t lfs_stag_t;
 
@@ -388,7 +370,6 @@ static inline lfs_size_t lfs_tag_dsize(lfs_tag_t tag) {
     return sizeof(tag) + lfs_tag_size(tag + lfs_tag_isdelete(tag));
 }
 
-// operations on attributes in attribute lists
 struct lfs_mattr {
     lfs_tag_t tag;
     const void *buffer;
@@ -403,7 +384,6 @@ struct lfs_diskoff {
     (struct lfs_mattr[]){__VA_ARGS__}, \
     sizeof((struct lfs_mattr[]){__VA_ARGS__}) / sizeof(struct lfs_mattr)
 
-// operations on global state
 static inline void lfs_gstate_xor(lfs_gstate_t *a, const lfs_gstate_t *b) {
     a->tag ^= b->tag;
     a->pair[0] ^= b->pair[0];
@@ -453,7 +433,7 @@ static inline void lfs_gstate_tole32(lfs_gstate_t *a) {
 }
 #endif
 
-// operations on forward-CRCs used to track erased state
+// Операции над forward-CRC (отслеживание стёртого состояния).
 struct lfs_fcrc {
     lfs_size_t size;
     uint32_t crc;
@@ -471,7 +451,6 @@ static void lfs_fcrc_tole32(struct lfs_fcrc *fcrc) {
 }
 #endif
 
-// other endianness operations
 static void lfs_ctz_fromle32(struct lfs_ctz *ctz) {
     ctz->head = lfs_fromle32(ctz->head);
     ctz->size = lfs_fromle32(ctz->size);
@@ -531,7 +510,6 @@ static void lfs_mlist_append(lfs_t *lfs, struct lfs_mlist *mlist) {
     lfs->mlist = mlist;
 }
 
-// some other filesystem operations
 static uint32_t lfs_fs_disk_version(lfs_t *lfs) {
     (void)lfs;
 #ifdef LFS_MULTIVERSION
@@ -554,7 +532,6 @@ static uint16_t lfs_fs_disk_version_minor(lfs_t *lfs) {
 }
 
 
-/// Internal operations predeclared here ///
 #ifndef LFS_READONLY
 static int lfs_dir_commit(lfs_t *lfs, lfs_mdir_t *dir,
         const struct lfs_mattr *attrs, int attrcount);
@@ -605,18 +582,13 @@ static int lfs_deinit(lfs_t *lfs);
 static int lfs_unmount_(lfs_t *lfs);
 
 
-/// Block allocator ///
 
-// allocations should call this when all allocated blocks are committed to
-// the filesystem
-//
-// after a checkpoint, the block allocator may realloc any untracked blocks
+// Вызывать после фиксации аллокаций: после checkpoint неотслеживаемые блоки можно переиспользовать.
 static void lfs_alloc_ckpoint(lfs_t *lfs) {
     lfs->lookahead.ckpoint = lfs->block_count;
 }
 
-// drop the lookahead buffer, this is done during mounting and failed
-// traversals in order to avoid invalid lookahead state
+// Сброс lookahead при монтировании и после неудачного обхода.
 static void lfs_alloc_drop(lfs_t *lfs) {
     lfs->lookahead.size = 0;
     lfs->lookahead.next = 0;
@@ -639,10 +611,7 @@ static int lfs_alloc_lookahead(void *p, lfs_block_t block) {
 
 #ifndef LFS_READONLY
 static int lfs_alloc_scan(lfs_t *lfs) {
-    // move lookahead buffer to the first unused block
-    //
-    // note we limit the lookahead buffer to at most the amount of blocks
-    // checkpointed, this prevents the math in lfs_alloc from underflowing
+// Lookahead не больше блоков checkpoint, иначе lfs_alloc уходит в underflow.
     lfs->lookahead.start = (lfs->lookahead.start + lfs->lookahead.next) 
             % lfs->block_count;
     lfs->lookahead.next = 0;
@@ -650,7 +619,6 @@ static int lfs_alloc_scan(lfs_t *lfs) {
             8*lfs->cfg->lookahead_size,
             lfs->lookahead.ckpoint);
 
-    // find mask of free blocks from tree
     memset(lfs->lookahead.buffer, 0, lfs->cfg->lookahead_size);
     int err = lfs_fs_traverse_(lfs, lfs_alloc_lookahead, lfs, true);
     if (err) {
@@ -665,16 +633,13 @@ static int lfs_alloc_scan(lfs_t *lfs) {
 #ifndef LFS_READONLY
 static int lfs_alloc(lfs_t *lfs, lfs_block_t *block) {
     while (true) {
-        // scan our lookahead buffer for free blocks
         while (lfs->lookahead.next < lfs->lookahead.size) {
             if (!(lfs->lookahead.buffer[lfs->lookahead.next / 8]
                     & (1U << (lfs->lookahead.next % 8)))) {
-                // found a free block
                 *block = (lfs->lookahead.start + lfs->lookahead.next)
                         % lfs->block_count;
 
-                // eagerly find next free block to maximize how many blocks
-                // lfs_alloc_ckpoint makes available for scanning
+                // Сразу искать следующий свободный, чтобы checkpoint дал больше блоков.
                 while (true) {
                     lfs->lookahead.next += 1;
                     lfs->lookahead.ckpoint -= 1;
@@ -691,13 +656,7 @@ static int lfs_alloc(lfs_t *lfs, lfs_block_t *block) {
             lfs->lookahead.ckpoint -= 1;
         }
 
-        // In order to keep our block allocator from spinning forever when our
-        // filesystem is full, we mark points where there are no in-flight
-        // allocations with a checkpoint before starting a set of allocations.
-        //
-        // If we've looked at all blocks since the last checkpoint, we report
-        // the filesystem as out of storage.
-        //
+        // Если с последнего checkpoint просмотрены все блоки — места нет (защита от вечного цикла).
         if (lfs->lookahead.ckpoint <= 0) {
             LFS_ERROR("No more free space 0x%"PRIx32,
                     (lfs->lookahead.start + lfs->lookahead.next)
@@ -705,8 +664,6 @@ static int lfs_alloc(lfs_t *lfs, lfs_block_t *block) {
             return LFS_ERR_NOSPC;
         }
 
-        // No blocks in our lookahead buffer, we need to scan the filesystem for
-        // unused blocks in the next lookahead window.
         int err = lfs_alloc_scan(lfs);
         if(err) {
             return err;
@@ -715,7 +672,6 @@ static int lfs_alloc(lfs_t *lfs, lfs_block_t *block) {
 }
 #endif
 
-/// Metadata pair and directory operations ///
 static lfs_stag_t lfs_dir_getslice(lfs_t *lfs, const lfs_mdir_t *dir,
         lfs_tag_t gmask, lfs_tag_t gtag,
         lfs_off_t goff, void *gbuffer, lfs_size_t gsize) {
@@ -723,7 +679,6 @@ static lfs_stag_t lfs_dir_getslice(lfs_t *lfs, const lfs_mdir_t *dir,
     lfs_tag_t ntag = dir->etag;
     lfs_stag_t gdiff = 0;
 
-    // synthetic moves
     if (lfs_gstate_hasmovehere(&lfs->gdisk, dir->pair) &&
             lfs_tag_id(gmask) != 0) {
         if (lfs_tag_id(lfs->gdisk.tag) == lfs_tag_id(gtag)) {
@@ -733,7 +688,6 @@ static lfs_stag_t lfs_dir_getslice(lfs_t *lfs, const lfs_mdir_t *dir,
         }
     }
 
-    // iterate over dir block backwards (for faster lookups)
     while (off >= sizeof(lfs_tag_t) + lfs_tag_dsize(ntag)) {
         off -= lfs_tag_dsize(ntag);
         lfs_tag_t tag = ntag;
@@ -752,11 +706,9 @@ static lfs_stag_t lfs_dir_getslice(lfs_t *lfs, const lfs_mdir_t *dir,
                 lfs_tag_id(tag) <= lfs_tag_id(gtag - gdiff)) {
             if (tag == (LFS_MKTAG(LFS_TYPE_CREATE, 0, 0) |
                     (LFS_MKTAG(0, 0x3ff, 0) & (gtag - gdiff)))) {
-                // found where we were created
                 return LFS_ERR_NOENT;
             }
 
-            // move around splices
             gdiff += LFS_MKTAG(0, lfs_tag_splice(tag), 0);
         }
 
@@ -805,7 +757,6 @@ static int lfs_dir_getread(lfs_t *lfs, const lfs_mdir_t *dir,
         if (pcache && pcache->block == LFS_BLOCK_INLINE &&
                 off < pcache->off + pcache->size) {
             if (off >= pcache->off) {
-                // is already in pcache?
                 diff = lfs_min(diff, pcache->size - (off-pcache->off));
                 memcpy(data, &pcache->buffer[off-pcache->off], diff);
 
@@ -815,14 +766,12 @@ static int lfs_dir_getread(lfs_t *lfs, const lfs_mdir_t *dir,
                 continue;
             }
 
-            // pcache takes priority
             diff = lfs_min(diff, pcache->off-off);
         }
 
         if (rcache->block == LFS_BLOCK_INLINE &&
                 off < rcache->off + rcache->size) {
             if (off >= rcache->off) {
-                // is already in rcache?
                 diff = lfs_min(diff, rcache->size - (off-rcache->off));
                 memcpy(data, &rcache->buffer[off-rcache->off], diff);
 
@@ -833,7 +782,6 @@ static int lfs_dir_getread(lfs_t *lfs, const lfs_mdir_t *dir,
             }
         }
 
-        // load to cache, first condition can no longer fail
         rcache->block = LFS_BLOCK_INLINE;
         rcache->off = lfs_aligndown(off, lfs->cfg->read_size);
         rcache->size = lfs_min(lfs_alignup(off+hint, lfs->cfg->read_size),
@@ -854,12 +802,10 @@ static int lfs_dir_traverse_filter(void *p,
     lfs_tag_t *filtertag = p;
     (void)buffer;
 
-    // which mask depends on unique bit in tag structure
     uint32_t mask = (tag & LFS_MKTAG(0x100, 0, 0))
             ? LFS_MKTAG(0x7ff, 0x3ff, 0)
             : LFS_MKTAG(0x700, 0x3ff, 0);
 
-    // check for redundancy
     if ((mask & tag) == (mask & *filtertag) ||
             lfs_tag_isdelete(*filtertag) ||
             (LFS_MKTAG(0x7ff, 0x3ff, 0) & tag) == (
@@ -869,7 +815,6 @@ static int lfs_dir_traverse_filter(void *p,
         return true;
     }
 
-    // check if we need to adjust for created/deleted tags
     if (lfs_tag_type1(tag) == LFS_TYPE_SPLICE &&
             lfs_tag_id(tag) <= lfs_tag_id(*filtertag)) {
         *filtertag += LFS_MKTAG(0, lfs_tag_splice(tag), 0);
@@ -880,12 +825,7 @@ static int lfs_dir_traverse_filter(void *p,
 #endif
 
 #ifndef LFS_READONLY
-// maximum recursive depth of lfs_dir_traverse, the deepest call:
-//
-// traverse with commit
-// '-> traverse with move
-//     '-> traverse with filter
-//
+// Максимальная глубина рекурсии lfs_dir_traverse: commit -> move -> filter.
 #define LFS_DIR_TRAVERSE_DEPTH 3
 
 struct lfs_dir_traverse {
@@ -915,13 +855,11 @@ static int lfs_dir_traverse(lfs_t *lfs,
         lfs_tag_t tmask, lfs_tag_t ttag,
         uint16_t begin, uint16_t end, int16_t diff,
         int (*cb)(void *data, lfs_tag_t tag, const void *buffer), void *data) {
-    // This function in inherently recursive, but bounded. To allow tool-based
-    // analysis without unnecessary code-cost we use an explicit stack
+    // Рекурсия ограничена; используем явный стек.
     struct lfs_dir_traverse stack[LFS_DIR_TRAVERSE_DEPTH-1];
     unsigned sp = 0;
     int res;
 
-    // iterate over directory and attrs
     lfs_tag_t tag;
     const void *buffer;
     struct lfs_diskoff disk = {0};
@@ -947,12 +885,10 @@ static int lfs_dir_traverse(lfs_t *lfs,
                 attrs += 1;
                 attrcount -= 1;
             } else {
-                // finished traversal, pop from stack?
                 res = 0;
                 break;
             }
 
-            // do we need to filter?
             lfs_tag_t mask = LFS_MKTAG(0x7ff, 0, 0);
             if ((mask & tmask & tag) != (mask & tmask & ttag)) {
                 continue;
@@ -960,8 +896,6 @@ static int lfs_dir_traverse(lfs_t *lfs,
 
             if (lfs_tag_id(tmask) != 0) {
                 LFS_ASSERT(sp < LFS_DIR_TRAVERSE_DEPTH);
-                // recurse, scan for duplicates, and update tag based on
-                // creates/deletes
                 stack[sp] = (struct lfs_dir_traverse){
                     .dir        = dir,
                     .off        = off,
@@ -993,37 +927,18 @@ static int lfs_dir_traverse(lfs_t *lfs,
         }
 
 popped:
-        // in filter range?
         if (lfs_tag_id(tmask) != 0 &&
                 !(lfs_tag_id(tag) >= begin && lfs_tag_id(tag) < end)) {
             continue;
         }
 
-        // handle special cases for mcu-side operations
         if (lfs_tag_type3(tag) == LFS_FROM_NOOP) {
-            // do nothing
         } else if (lfs_tag_type3(tag) == LFS_FROM_MOVE) {
-            // Without this condition, lfs_dir_traverse can exhibit an
-            // extremely expensive O(n^3) of nested loops when renaming.
-            // This happens because lfs_dir_traverse tries to filter tags by
-            // the tags in the source directory, triggering a second
-            // lfs_dir_traverse with its own filter operation.
-            //
-            // traverse with commit
-            // '-> traverse with filter
-            //     '-> traverse with move
-            //         '-> traverse with filter
-            //
-            // However we don't actually care about filtering the second set of
-            // tags, since duplicate tags have no effect when filtering.
-            //
-            // This check skips this unnecessary recursive filtering explicitly,
-            // reducing this runtime from O(n^3) to O(n^2).
+            // Без этой проверки rename даёт O(n^3); дубликаты при фильтрации не важны, достаточно O(n^2).
             if (cb == lfs_dir_traverse_filter) {
                 continue;
             }
 
-            // recurse into move
             stack[sp] = (struct lfs_dir_traverse){
                 .dir        = dir,
                 .off        = off,
@@ -1079,8 +994,6 @@ popped:
     }
 
     if (sp > 0) {
-        // pop from the stack and return, fortunately all pops share
-        // a destination
         dir         = stack[sp-1].dir;
         off         = stack[sp-1].off;
         ptag        = stack[sp-1].ptag;
@@ -1108,18 +1021,14 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
         lfs_mdir_t *dir, const lfs_block_t pair[2],
         lfs_tag_t fmask, lfs_tag_t ftag, uint16_t *id,
         int (*cb)(void *data, lfs_tag_t tag, const void *buffer), void *data) {
-    // we can find tag very efficiently during a fetch, since we're already
-    // scanning the entire directory
     lfs_stag_t besttag = -1;
 
-    // if either block address is invalid we return LFS_ERR_CORRUPT here,
-    // otherwise later writes to the pair could fail
+    // Невалидный адрес пары -> LFS_ERR_CORRUPT, иначе будущие записи могут упасть.
     if (lfs->block_count 
             && (pair[0] >= lfs->block_count || pair[1] >= lfs->block_count)) {
         return LFS_ERR_CORRUPT;
     }
 
-    // find the block with the most recent revision
     uint32_t revs[2] = {0, 0};
     int r = 0;
     for (int i = 0; i < 2; i++) {
@@ -1142,7 +1051,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
     dir->rev = revs[(r+0)%2];
     dir->off = 0; // nonzero = found some commits
 
-    // now scan tags to fetch the actual dir and find possible match
     for (int i = 0; i < 2; i++) {
         lfs_off_t off = 0;
         lfs_tag_t ptag = 0xffffffff;
@@ -1152,7 +1060,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
         bool tempsplit = false;
         lfs_stag_t tempbesttag = besttag;
 
-        // assume not erased until proven otherwise
         bool maybeerased = false;
         bool hasfcrc = false;
         struct lfs_fcrc fcrc;
@@ -1162,7 +1069,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
         dir->rev = lfs_fromle32(dir->rev);
 
         while (true) {
-            // extract next tag
             lfs_tag_t tag;
             off += lfs_tag_dsize(ptag);
             int err = lfs_bd_read(lfs,
@@ -1170,7 +1076,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
                     dir->pair[0], off, &tag, sizeof(tag));
             if (err) {
                 if (err == LFS_ERR_CORRUPT) {
-                    // can't continue?
                     break;
                 }
                 return err;
@@ -1179,12 +1084,10 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
             crc = lfs_crc(crc, &tag, sizeof(tag));
             tag = lfs_frombe32(tag) ^ ptag;
 
-            // next commit not yet programmed?
             if (!lfs_tag_isvalid(tag)) {
-                // we only might be erased if the last tag was a crc
+                // Считаем стёртым только если последний тег — crc.
                 maybeerased = (lfs_tag_type2(ptag) == LFS_TYPE_CCRC);
                 break;
-            // out of range?
             } else if (off + lfs_tag_dsize(tag) > lfs->cfg->block_size) {
                 break;
             }
@@ -1192,7 +1095,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
             ptag = tag;
 
             if (lfs_tag_type2(tag) == LFS_TYPE_CCRC) {
-                // check the crc attr
                 uint32_t dcrc;
                 err = lfs_bd_read(lfs,
                         NULL, &lfs->rcache, lfs->cfg->block_size,
@@ -1209,16 +1111,11 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
                     break;
                 }
 
-                // reset the next bit if we need to
                 ptag ^= (lfs_tag_t)(lfs_tag_chunk(tag) & 1U) << 31;
 
-                // toss our crc into the filesystem seed for
-                // pseudorandom numbers, note we use another crc here
-                // as a collection function because it is sufficiently
-                // random and convenient
+                // CRC в seed даёт дешёвые псевдослучайные числа.
                 lfs->seed = lfs_crc(lfs->seed, &crc, sizeof(crc));
 
-                // update with what's found so far
                 besttag = tempbesttag;
                 dir->off = off + lfs_tag_dsize(tag);
                 dir->etag = ptag;
@@ -1227,12 +1124,10 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
                 dir->tail[1] = temptail[1];
                 dir->split = tempsplit;
 
-                // reset crc, hasfcrc
                 crc = 0xffffffff;
                 continue;
             }
 
-            // crc the entry first, hopefully leaving it in the cache
             err = lfs_bd_crc(lfs,
                     NULL, &lfs->rcache, lfs->cfg->block_size,
                     dir->pair[0], off+sizeof(tag),
@@ -1244,9 +1139,7 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
                 return err;
             }
 
-            // directory modification tags?
             if (lfs_tag_type1(tag) == LFS_TYPE_NAME) {
-                // increase count of files if necessary
                 if (lfs_tag_id(tag) >= tempcount) {
                     tempcount = lfs_tag_id(tag) + 1;
                 }
@@ -1289,7 +1182,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
                 hasfcrc = true;
             }
 
-            // found a match for our fetcher?
             if ((fmask & tag) == (fmask & ftag)) {
                 LFS_ASSERT(cb != NULL);
                 int res = cb(data, tag, &(struct lfs_diskoff){
@@ -1302,47 +1194,35 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
                 }
 
                 if (res == LFS_CMP_EQ) {
-                    // found a match
                     tempbesttag = tag;
                 } else if ((LFS_MKTAG(0x7ff, 0x3ff, 0) & tag) ==
                         (LFS_MKTAG(0x7ff, 0x3ff, 0) & tempbesttag)) {
-                    // found an identical tag, but contents didn't match
-                    // this must mean that our besttag has been overwritten
+                    // Идентичный тег с другим содержимым -> besttag перезаписан.
                     tempbesttag = -1;
                 } else if (res == LFS_CMP_GT &&
                         lfs_tag_id(tag) <= lfs_tag_id(tempbesttag)) {
-                    // found a greater match, keep track to keep things sorted
                     tempbesttag = tag | 0x80000000;
                 }
             }
         }
 
-        // found no valid commits?
         if (dir->off == 0) {
-            // try the other block?
             lfs_pair_swap(dir->pair);
             dir->rev = revs[(r+1)%2];
             continue;
         }
 
-        // did we end on a valid commit? we may have an erased block
         dir->erased = false;
         if (maybeerased && dir->off % lfs->cfg->prog_size == 0) {
         #ifdef LFS_MULTIVERSION
-            // note versions < lfs2.1 did not have fcrc tags, if
-            // we're < lfs2.1 treat missing fcrc as erased data
-            //
-            // we don't strictly need to do this, but otherwise writing
-            // to lfs2.0 disks becomes very inefficient
+            // В lfs < 2.1 нет fcrc: отсутствие трактуем как стёртое, иначе запись на lfs2.0 неэффективна.
             if (lfs_fs_disk_version(lfs) < 0x00020001) {
                 dir->erased = true;
 
             } else
         #endif
             if (hasfcrc) {
-                // check for an fcrc matching the next prog's erased state, if
-                // this failed most likely a previous prog was interrupted, we
-                // need a new erase
+                // fcrc должен совпасть с ожидаемым состоянием; иначе прошлая запись прервана — нужен erase.
                 uint32_t fcrc_ = 0xffffffff;
                 int err = lfs_bd_crc(lfs,
                         NULL, &lfs->rcache, lfs->cfg->block_size,
@@ -1351,12 +1231,10 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
                     return err;
                 }
 
-                // found beginning of erased part?
                 dir->erased = (fcrc_ == fcrc.crc);
             }
         }
 
-        // synthetic move
         if (lfs_gstate_hasmovehere(&lfs->gdisk, dir->pair)) {
             if (lfs_tag_id(lfs->gdisk.tag) == lfs_tag_id(besttag)) {
                 besttag |= 0x80000000;
@@ -1366,7 +1244,6 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
             }
         }
 
-        // found tag? or found best id?
         if (id) {
             *id = lfs_min(lfs_tag_id(besttag), dir->count);
         }
@@ -1387,8 +1264,7 @@ static lfs_stag_t lfs_dir_fetchmatch(lfs_t *lfs,
 
 static int lfs_dir_fetch(lfs_t *lfs,
         lfs_mdir_t *dir, const lfs_block_t pair[2]) {
-    // note, mask=-1, tag=-1 can never match a tag since this
-    // pattern has the invalid bit set
+    // mask=-1, tag=-1 не совпадёт: выставлен invalid-бит.
     return (int)lfs_dir_fetchmatch(lfs, dir, pair,
             (lfs_tag_t)-1, (lfs_tag_t)-1, NULL, NULL, NULL);
 }
@@ -1403,7 +1279,6 @@ static int lfs_dir_getgstate(lfs_t *lfs, const lfs_mdir_t *dir,
     }
 
     if (res != LFS_ERR_NOENT) {
-        // xor together to find resulting gstate
         lfs_gstate_fromle32(&temp);
         lfs_gstate_xor(gstate, &temp);
     }
@@ -1414,7 +1289,6 @@ static int lfs_dir_getgstate(lfs_t *lfs, const lfs_mdir_t *dir,
 static int lfs_dir_getinfo(lfs_t *lfs, lfs_mdir_t *dir,
         uint16_t id, struct lfs_info *info) {
     if (id == 0x3ff) {
-        // special case for root
         strcpy(info->name, "/");
         info->type = LFS_TYPE_DIR;
         return 0;
@@ -1457,7 +1331,6 @@ static int lfs_dir_find_match(void *data,
     lfs_t *lfs = name->lfs;
     const struct lfs_diskoff *disk = buffer;
 
-    // compare with disk
     lfs_size_t diff = lfs_min(name->size, lfs_tag_size(tag));
     int res = lfs_bd_cmp(lfs,
             NULL, &lfs->rcache, diff,
@@ -1466,56 +1339,43 @@ static int lfs_dir_find_match(void *data,
         return res;
     }
 
-    // only equal if our size is still the same
     if (name->size != lfs_tag_size(tag)) {
         return (name->size < lfs_tag_size(tag)) ? LFS_CMP_LT : LFS_CMP_GT;
     }
 
-    // found a match!
     return LFS_CMP_EQ;
 }
 
-// lfs_dir_find tries to set path and id even if file is not found
-//
-// returns:
-// - 0                  if file is found
-// - LFS_ERR_NOENT      if file or parent is not found
-// - LFS_ERR_NOTDIR     if parent is not a dir
+// lfs_dir_find: 0 — найдено, LFS_ERR_NOENT — нет файла/родителя,
+// LFS_ERR_NOTDIR — родитель не каталог; path/id заполняются и при ошибке.
 static lfs_stag_t lfs_dir_find(lfs_t *lfs, lfs_mdir_t *dir,
         const char **path, uint16_t *id) {
-    // we reduce path to a single name if we can find it
     const char *name = *path;
 
-    // default to root dir
     lfs_stag_t tag = LFS_MKTAG(LFS_TYPE_DIR, 0x3ff, 0);
     dir->tail[0] = lfs->root[0];
     dir->tail[1] = lfs->root[1];
 
-    // empty paths are not allowed
     if (*name == '\0') {
         return LFS_ERR_INVAL;
     }
 
     while (true) {
 nextname:
-        // skip slashes if we're a directory
         if (lfs_tag_type3(tag) == LFS_TYPE_DIR) {
             name += strspn(name, "/");
         }
         lfs_size_t namelen = (lfs_size_t)strcspn(name, "/");
 
-        // skip '.'
         if (namelen == 1 && memcmp(name, ".", 1) == 0) {
             name += namelen;
             goto nextname;
         }
 
-        // error on unmatched '..', trying to go above root?
         if (namelen == 2 && memcmp(name, "..", 2) == 0) {
             return LFS_ERR_INVAL;
         }
 
-        // skip if matched by '..' in name
         const char *suffix = name + namelen;
         lfs_size_t sufflen;
         int depth = 1;
@@ -1527,7 +1387,6 @@ nextname:
             }
 
             if (sufflen == 1 && memcmp(suffix, ".", 1) == 0) {
-                // noop
             } else if (sufflen == 2 && memcmp(suffix, "..", 2) == 0) {
                 depth -= 1;
                 if (depth == 0) {
@@ -1541,20 +1400,16 @@ nextname:
             suffix += sufflen;
         }
 
-        // found path
         if (*name == '\0') {
             return tag;
         }
 
-        // update what we've found so far
         *path = name;
 
-        // only continue if we're a directory
         if (lfs_tag_type3(tag) != LFS_TYPE_DIR) {
             return LFS_ERR_NOTDIR;
         }
 
-        // grab the entry data
         if (lfs_tag_id(tag) != 0x3ff) {
             lfs_stag_t res = lfs_dir_get(lfs, dir, LFS_MKTAG(0x700, 0x3ff, 0),
                     LFS_MKTAG(LFS_TYPE_STRUCT, lfs_tag_id(tag), 8), dir->tail);
@@ -1564,7 +1419,6 @@ nextname:
             lfs_pair_fromle32(dir->tail);
         }
 
-        // find entry matching name
         while (true) {
             tag = lfs_dir_fetchmatch(lfs, dir, dir->tail,
                     LFS_MKTAG(0x780, 0, 0),
@@ -1585,12 +1439,10 @@ nextname:
             }
         }
 
-        // to next name
         name += namelen;
     }
 }
 
-// commit logic
 struct lfs_commit {
     lfs_block_t block;
     lfs_off_t off;
@@ -1621,13 +1473,11 @@ static int lfs_dir_commitprog(lfs_t *lfs, struct lfs_commit *commit,
 #ifndef LFS_READONLY
 static int lfs_dir_commitattr(lfs_t *lfs, struct lfs_commit *commit,
         lfs_tag_t tag, const void *buffer) {
-    // check if we fit
     lfs_size_t dsize = lfs_tag_dsize(tag);
     if (commit->off + dsize > commit->end) {
         return LFS_ERR_NOSPC;
     }
 
-    // write out tag
     lfs_tag_t ntag = lfs_tobe32((tag & 0x7fffffff) ^ commit->ptag);
     int err = lfs_dir_commitprog(lfs, commit, &ntag, sizeof(ntag));
     if (err) {
@@ -1635,16 +1485,13 @@ static int lfs_dir_commitattr(lfs_t *lfs, struct lfs_commit *commit,
     }
 
     if (!(tag & 0x80000000)) {
-        // from memory
         err = lfs_dir_commitprog(lfs, commit, buffer, dsize-sizeof(tag));
         if (err) {
             return err;
         }
     } else {
-        // from disk
         const struct lfs_diskoff *disk = buffer;
         for (lfs_off_t i = 0; i < dsize-sizeof(tag); i++) {
-            // rely on caching to make this efficient
             uint8_t dat;
             err = lfs_bd_read(lfs,
                     NULL, &lfs->rcache, dsize-sizeof(tag)-i,
@@ -1668,11 +1515,7 @@ static int lfs_dir_commitattr(lfs_t *lfs, struct lfs_commit *commit,
 #ifndef LFS_READONLY
 
 static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
-    // align to program units
-    //
-    // this gets a bit complex as we have two types of crcs:
-    // - 5-word crc with fcrc to check following prog (middle of block)
-    // - 2-word crc with no following prog (end of block)
+    // Два вида crc: 5 слов с fcrc (середина блока) и 2 слова без него (конец блока).
     const lfs_off_t end = lfs_alignup(
             lfs_min(commit->off + 5*sizeof(uint32_t), lfs->cfg->block_size),
             lfs->cfg->prog_size);
@@ -1680,23 +1523,18 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
     lfs_off_t off1 = 0;
     uint32_t crc1 = 0;
 
-    // create crc tags to fill up remainder of commit, note that
-    // padding is not crced, which lets fetches skip padding but
-    // makes committing a bit more complicated
+    // Padding не CRC-ится: fetch его пропускает, но commit усложняется.
     while (commit->off < end) {
         lfs_off_t noff = (
                 lfs_min(end - (commit->off+sizeof(lfs_tag_t)), 0x3fe)
                 + (commit->off+sizeof(lfs_tag_t)));
-        // too large for crc tag? need padding commits
         if (noff < end) {
             noff = lfs_min(noff, end - 5*sizeof(uint32_t));
         }
 
-        // space for fcrc?
         uint8_t eperturb = (uint8_t)-1;
         if (noff >= end && noff <= lfs->cfg->block_size - lfs->cfg->prog_size) {
-            // first read the leading byte, this always contains a bit
-            // we can perturb to avoid writes that don't change the fcrc
+            // Первый байт содержит бит, который можно менять, чтобы fcrc изменился.
             int err = lfs_bd_read(lfs,
                     NULL, &lfs->rcache, lfs->cfg->prog_size,
                     commit->block, noff, &eperturb, 1);
@@ -1705,15 +1543,11 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
             }
 
         #ifdef LFS_MULTIVERSION
-            // unfortunately fcrcs break mdir fetching < lfs2.1, so only write
-            // these if we're a >= lfs2.1 filesystem
+            // fcrc ломает fetch на <2.1 — писать только для >=2.1.
             if (lfs_fs_disk_version(lfs) <= 0x00020000) {
-                // don't write fcrc
             } else
         #endif
             {
-                // find the expected fcrc, don't bother avoiding a reread
-                // of the eperturb, it should still be in our cache
                 struct lfs_fcrc fcrc = {
                     .size = lfs->cfg->prog_size,
                     .crc = 0xffffffff
@@ -1735,7 +1569,6 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
             }
         }
 
-        // build commit crc
         struct {
             lfs_tag_t tag;
             uint32_t crc;
@@ -1754,22 +1587,17 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
             return err;
         }
 
-        // keep track of non-padding checksum to verify
         if (off1 == 0) {
             off1 = commit->off + sizeof(lfs_tag_t);
             crc1 = commit->crc;
         }
 
         commit->off = noff;
-        // perturb valid bit?
         commit->ptag = ntag ^ ((lfs_tag_t)(0x80 & ~eperturb) << 24);
-        // reset crc for next commit
         commit->crc = 0xffffffff;
 
-        // manually flush here since we don't prog the padding, this confuses
-        // the caching layer
+        // Padding не программируется — вручную сбрасываем кэш.
         if (noff >= end || noff >= lfs->pcache.off + lfs->cfg->cache_size) {
-            // flush buffers
             int err = lfs_bd_sync(lfs, &lfs->pcache, &lfs->rcache, false);
             if (err) {
                 return err;
@@ -1777,10 +1605,7 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
         }
     }
 
-    // successful commit, check checksums to make sure
-    //
-    // note that we don't need to check padding commits, worst
-    // case if they are corrupted we would have had to compact anyways
+    // Проверяем crc только не-padding коммитов; битый padding всё равно поведёт к компактированию.
     lfs_off_t off = commit->begin;
     uint32_t crc = 0xffffffff;
     int err = lfs_bd_crc(lfs,
@@ -1790,13 +1615,11 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
         return err;
     }
 
-    // check non-padding commits against known crc
     if (crc != crc1) {
         return LFS_ERR_CORRUPT;
     }
 
-    // make sure to check crc in case we happen to pick
-    // up an unrelated crc (frozen block?)
+    // Проверять crc, чтобы не принять чужой crc из «замороженного» блока.
     err = lfs_bd_crc(lfs,
             NULL, &lfs->rcache, sizeof(uint32_t),
             commit->block, off1, sizeof(uint32_t), &crc);
@@ -1814,7 +1637,6 @@ static int lfs_dir_commitcrc(lfs_t *lfs, struct lfs_commit *commit) {
 
 #ifndef LFS_READONLY
 static int lfs_dir_alloc(lfs_t *lfs, lfs_mdir_t *dir) {
-    // allocate pair of dir blocks (backwards, so we write block 1 first)
     for (int i = 0; i < 2; i++) {
         int err = lfs_alloc(lfs, &dir->pair[(i+1)%2]);
         if (err) {
@@ -1822,11 +1644,9 @@ static int lfs_dir_alloc(lfs_t *lfs, lfs_mdir_t *dir) {
         }
     }
 
-    // zero for reproducibility in case initial block is unreadable
     dir->rev = 0;
 
-    // rather than clobbering one of the blocks we just pretend
-    // the revision may be valid
+    // Не затираем блок, а считаем ревизию валидной.
     int err = lfs_bd_read(lfs,
             NULL, &lfs->rcache, sizeof(dir->rev),
             dir->pair[0], 0, &dir->rev, sizeof(dir->rev));
@@ -1835,14 +1655,11 @@ static int lfs_dir_alloc(lfs_t *lfs, lfs_mdir_t *dir) {
         return err;
     }
 
-    // to make sure we don't immediately evict, align the new revision count
-    // to our block_cycles modulus, see lfs_dir_compact for why our modulus
-    // is tweaked this way
+    // Выровнять новую ревизию по (block_cycles+1)|1, иначе немедленное вытеснение.
     if (lfs->cfg->block_cycles > 0) {
         dir->rev = lfs_alignup(dir->rev, ((lfs->cfg->block_cycles+1)|1));
     }
 
-    // set defaults
     dir->off = sizeof(dir->rev);
     dir->etag = 0xffffffff;
     dir->count = 0;
@@ -1851,20 +1668,17 @@ static int lfs_dir_alloc(lfs_t *lfs, lfs_mdir_t *dir) {
     dir->erased = false;
     dir->split = false;
 
-    // don't write out yet, let caller take care of that
     return 0;
 }
 #endif
 
 #ifndef LFS_READONLY
 static int lfs_dir_drop(lfs_t *lfs, lfs_mdir_t *dir, lfs_mdir_t *tail) {
-    // steal state
     int err = lfs_dir_getgstate(lfs, tail, &lfs->gdelta);
     if (err) {
         return err;
     }
 
-    // steal tail
     lfs_pair_tole32(tail->tail);
     err = lfs_dir_commit(lfs, dir, LFS_MKATTRS(
             {LFS_MKTAG(LFS_TYPE_TAIL + tail->split, 0x3ff, 8), tail->tail}));
@@ -1881,7 +1695,6 @@ static int lfs_dir_drop(lfs_t *lfs, lfs_mdir_t *dir, lfs_mdir_t *tail) {
 static int lfs_dir_split(lfs_t *lfs,
         lfs_mdir_t *dir, const struct lfs_mattr *attrs, int attrcount,
         lfs_mdir_t *source, uint16_t split, uint16_t end) {
-    // create tail metadata pair
     lfs_mdir_t tail;
     int err = lfs_dir_alloc(lfs, &tail);
     if (err) {
@@ -1892,7 +1705,7 @@ static int lfs_dir_split(lfs_t *lfs,
     tail.tail[0] = dir->tail[0];
     tail.tail[1] = dir->tail[1];
 
-    // note we don't care about LFS_OK_RELOCATED
+    // LFS_OK_RELOCATED здесь не важен.
     int res = lfs_dir_compact(lfs, &tail, attrs, attrcount, source, split, end);
     if (res < 0) {
         return res;
@@ -1902,7 +1715,6 @@ static int lfs_dir_split(lfs_t *lfs,
     dir->tail[1] = tail.pair[1];
     dir->split = true;
 
-    // update root if needed
     if (lfs_pair_cmp(dir->pair, lfs->root) == 0 && split == 0) {
         lfs->root[0] = tail.pair[0];
         lfs->root[1] = tail.pair[1];
@@ -1938,12 +1750,7 @@ static int lfs_dir_commit_commit(void *p, lfs_tag_t tag, const void *buffer) {
 
 #ifndef LFS_READONLY
 static bool lfs_dir_needsrelocation(lfs_t *lfs, lfs_mdir_t *dir) {
-    // If our revision count == n * block_cycles, we should force a relocation,
-    // this is how littlefs wear-levels at the metadata-pair level. Note that we
-    // actually use (block_cycles+1)|1, this is to avoid two corner cases:
-    // 1. block_cycles = 1, which would prevent relocations from terminating
-    // 2. block_cycles = 2n, which, due to aliasing, would only ever relocate
-    //    one metadata block in the pair, effectively making this useless
+    // Wear-leveling пары: при ревизии == n*block_cycles форсировать перенос (модуль (block_cycles+1)|1).
     return (lfs->cfg->block_cycles > 0
             && ((dir->rev + 1) % ((lfs->cfg->block_cycles+1)|1) == 0));
 }
@@ -1953,19 +1760,12 @@ static bool lfs_dir_needsrelocation(lfs_t *lfs, lfs_mdir_t *dir) {
 static int lfs_dir_compact(lfs_t *lfs,
         lfs_mdir_t *dir, const struct lfs_mattr *attrs, int attrcount,
         lfs_mdir_t *source, uint16_t begin, uint16_t end) {
-    // save some state in case block is bad
     bool relocated = false;
     bool tired = lfs_dir_needsrelocation(lfs, dir);
 
-    // increment revision count
     dir->rev += 1;
 
-    // do not proactively relocate blocks during migrations, this
-    // can cause a number of failure states such: clobbering the
-    // v1 superblock if we relocate root, and invalidating directory
-    // pointers if we relocate the head of a directory. On top of
-    // this, relocations increase the overall complexity of
-    // lfs_migration, which is already a delicate operation.
+    // При миграции не переносить блоки: иначе можно затереть v1 superblock или указатели каталогов.
 #ifdef LFS_MIGRATE
     if (lfs->lfs1) {
         tired = false;
@@ -1973,14 +1773,11 @@ static int lfs_dir_compact(lfs_t *lfs,
 #endif
 
     if (tired && lfs_pair_cmp(dir->pair, (const lfs_block_t[2]){0, 1}) != 0) {
-        // we're writing too much, time to relocate
         goto relocate;
     }
 
-    // begin loop to commit compaction to blocks until a compact sticks
     while (true) {
         {
-            // setup commit state
             struct lfs_commit commit = {
                 .block = dir->pair[1],
                 .off = 0,
@@ -1992,7 +1789,6 @@ static int lfs_dir_compact(lfs_t *lfs,
                     lfs->cfg->metadata_max : lfs->cfg->block_size) - 8,
             };
 
-            // erase block to write to
             int err = lfs_bd_erase(lfs, dir->pair[1]);
             if (err) {
                 if (err == LFS_ERR_CORRUPT) {
@@ -2001,7 +1797,6 @@ static int lfs_dir_compact(lfs_t *lfs,
                 return err;
             }
 
-            // write out header
             dir->rev = lfs_tole32(dir->rev);
             err = lfs_dir_commitprog(lfs, &commit,
                     &dir->rev, sizeof(dir->rev));
@@ -2013,7 +1808,6 @@ static int lfs_dir_compact(lfs_t *lfs,
                 return err;
             }
 
-            // traverse the directory, this time writing out all unique tags
             err = lfs_dir_traverse(lfs,
                     source, 0, 0xffffffff, attrs, attrcount,
                     LFS_MKTAG(0x400, 0x3ff, 0),
@@ -2028,7 +1822,6 @@ static int lfs_dir_compact(lfs_t *lfs,
                 return err;
             }
 
-            // commit tail, which may be new after last size check
             if (!lfs_pair_isnull(dir->tail)) {
                 lfs_pair_tole32(dir->tail);
                 err = lfs_dir_commitattr(lfs, &commit,
@@ -2043,7 +1836,6 @@ static int lfs_dir_compact(lfs_t *lfs,
                 }
             }
 
-            // bring over gstate?
             lfs_gstate_t delta = {0};
             if (!relocated) {
                 lfs_gstate_xor(&delta, &lfs->gdisk);
@@ -2070,7 +1862,6 @@ static int lfs_dir_compact(lfs_t *lfs,
                 }
             }
 
-            // complete commit with crc
             err = lfs_dir_commitcrc(lfs, &commit);
             if (err) {
                 if (err == LFS_ERR_CORRUPT) {
@@ -2079,13 +1870,11 @@ static int lfs_dir_compact(lfs_t *lfs,
                 return err;
             }
 
-            // successful compaction, swap dir pair to indicate most recent
             LFS_ASSERT(commit.off % lfs->cfg->prog_size == 0);
             lfs_pair_swap(dir->pair);
             dir->count = end - begin;
             dir->off = commit.off;
             dir->etag = commit.ptag;
-            // update gstate
             lfs->gdelta = (lfs_gstate_t){0};
             if (!relocated) {
                 lfs->gdisk = lfs->gstate;
@@ -2094,21 +1883,20 @@ static int lfs_dir_compact(lfs_t *lfs,
         break;
 
 relocate:
-        // commit was corrupted, drop caches and prepare to relocate block
+        // Коммит повреждён — сбросить кэши и переносить блок.
         relocated = true;
         lfs_cache_drop(lfs, &lfs->pcache);
         if (!tired) {
             LFS_DEBUG("Bad block at 0x%"PRIx32, dir->pair[1]);
         }
 
-        // can't relocate superblock, filesystem is now frozen
+        // Superblock перенести нельзя — ФС заморожена.
         if (lfs_pair_cmp(dir->pair, (const lfs_block_t[2]){0, 1}) == 0) {
             LFS_WARN("Superblock 0x%"PRIx32" has become unwritable",
                     dir->pair[1]);
             return LFS_ERR_NOSPC;
         }
 
-        // relocate half of pair
         int err = lfs_alloc(lfs, &dir->pair[1]);
         if (err && (err != LFS_ERR_NOSPC || !tired)) {
             return err;
@@ -2127,12 +1915,7 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
         const struct lfs_mattr *attrs, int attrcount,
         lfs_mdir_t *source, uint16_t begin, uint16_t end) {
     while (true) {
-        // find size of first split, we do this by halving the split until
-        // the metadata is guaranteed to fit
-        //
-        // Note that this isn't a true binary search, we never increase the
-        // split size. This may result in poorly distributed metadata but isn't
-        // worth the extra code size or performance hit to fix.
+        // Первую половину ищем делением пополам (не бинарный поиск; деградация приемлема).
         lfs_size_t split = begin;
         while (end - split > 1) {
             lfs_size_t size = 0;
@@ -2146,17 +1929,7 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
                 return err;
             }
 
-            // space is complicated, we need room for:
-            //
-            // - tail:         4+2*4 = 12 bytes
-            // - gstate:       4+3*4 = 16 bytes
-            // - move delete:  4     = 4 bytes
-            // - crc:          4+4   = 8 bytes
-            //                 total = 40 bytes
-            //
-            // And we cap at half a block to avoid degenerate cases with
-            // nearly-full metadata blocks.
-            //
+            // Нужно 40 байт (tail 12, gstate 16, move delete 4, crc 8); не больше половины блока.
             lfs_size_t metadata_max = (lfs->cfg->metadata_max)
                     ? lfs->cfg->metadata_max
                     : lfs->cfg->block_size;
@@ -2173,11 +1946,9 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
         }
 
         if (split == begin) {
-            // no split needed
             break;
         }
 
-        // split into two metadata pairs and continue
         int err = lfs_dir_split(lfs, dir, attrs, attrcount,
                 source, split, end);
         if (err && err != LFS_ERR_NOSPC) {
@@ -2185,8 +1956,6 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
         }
 
         if (err) {
-            // we can't allocate a new block, try to compact with degraded
-            // performance
             LFS_WARN("Unable to split {0x%"PRIx32", 0x%"PRIx32"}",
                     dir->pair[0], dir->pair[1]);
             break;
@@ -2197,17 +1966,12 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
 
     if (lfs_dir_needsrelocation(lfs, dir)
             && lfs_pair_cmp(dir->pair, (const lfs_block_t[2]){0, 1}) == 0) {
-        // oh no! we're writing too much to the superblock,
-        // should we expand?
         lfs_ssize_t size = lfs_fs_size_(lfs);
         if (size < 0) {
             return size;
         }
 
-        // littlefs cannot reclaim expanded superblocks, so expand cautiously
-        //
-        // if our filesystem is more than ~88% full, don't expand, this is
-        // somewhat arbitrary
+        // Расширенный superblock не сжать: не расширяем при заполнении > ~88%.
         if (lfs->block_count - size > lfs->block_count/8) {
             LFS_DEBUG("Expanding superblock at rev %"PRIu32, dir->rev);
             int err = lfs_dir_split(lfs, dir, attrs, attrcount,
@@ -2217,11 +1981,8 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
             }
 
             if (err) {
-                // welp, we tried, if we ran out of space there's not much
-                // we can do, we'll error later if we've become frozen
                 LFS_WARN("Unable to expand superblock");
             } else {
-                // duplicate the superblock entry into the new superblock
                 end = 1;
             }
         }
@@ -2238,7 +1999,6 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
         lfs_mdir_t *pdir) {
     int state = 0;
 
-    // calculate changes to the directory
     bool hasdelete = false;
     for (int i = 0; i < attrcount; i++) {
         if (lfs_tag_type3(attrs[i].tag) == LFS_TYPE_CREATE) {
@@ -2255,7 +2015,6 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
         }
     }
 
-    // should we actually drop the directory block?
     if (hasdelete && dir->count == 0) {
         LFS_ASSERT(pdir);
         int err = lfs_fs_pred(lfs, dir->pair, pdir);
@@ -2270,7 +2029,6 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
     }
 
     if (dir->erased && dir->count < 0xff) {
-        // try to commit
         struct lfs_commit commit = {
             .block = dir->pair[0],
             .off = dir->off,
@@ -2282,7 +2040,6 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
                 lfs->cfg->metadata_max : lfs->cfg->block_size) - 8,
         };
 
-        // traverse attrs that need to be written out
         lfs_pair_tole32(dir->tail);
         int err = lfs_dir_traverse(lfs,
                 dir, dir->off, dir->etag, attrs, attrcount,
@@ -2297,7 +2054,6 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
             return err;
         }
 
-        // commit any global diffs if we have any
         lfs_gstate_t delta = {0};
         lfs_gstate_xor(&delta, &lfs->gstate);
         lfs_gstate_xor(&delta, &lfs->gdisk);
@@ -2321,7 +2077,6 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
             }
         }
 
-        // finalize commit with the crc
         err = lfs_dir_commitcrc(lfs, &commit);
         if (err) {
             if (err == LFS_ERR_NOSPC || err == LFS_ERR_CORRUPT) {
@@ -2330,11 +2085,9 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
             return err;
         }
 
-        // successful commit, update dir
         LFS_ASSERT(commit.off % lfs->cfg->prog_size == 0);
         dir->off = commit.off;
         dir->etag = commit.ptag;
-        // and update gstate
         lfs->gdisk = lfs->gstate;
         lfs->gdelta = (lfs_gstate_t){0};
 
@@ -2342,7 +2095,6 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
     }
 
 compact:
-    // fall back to compaction
     lfs_cache_drop(lfs, &lfs->pcache);
 
     state = lfs_dir_splittingcompact(lfs, dir, attrs, attrcount,
@@ -2354,13 +2106,7 @@ compact:
     goto fixmlist;
 
 fixmlist:;
-    // this complicated bit of logic is for fixing up any active
-    // metadata-pairs that we may have affected
-    //
-    // note we have to make two passes since the mdir passed to
-    // lfs_dir_commit could also be in this list, and even then
-    // we need to copy the pair so they don't get clobbered if we refetch
-    // our mdir.
+    // Два прохода по mlist: mdir может быть в списке; пару копируем, чтобы refetch не затёр её.
     lfs_block_t oldpair[2] = {pair[0], pair[1]};
     for (struct lfs_mlist *d = lfs->mlist; d; d = d->next) {
         if (lfs_pair_cmp(d->m.pair, oldpair) == 0) {
@@ -2389,7 +2135,6 @@ fixmlist:;
             }
 
             while (d->id >= d->m.count && d->m.split) {
-                // we split and id is on tail now
                 if (lfs_pair_cmp(d->m.tail, lfs->root) != 0) {
                     d->id -= d->m.count;
                 }
@@ -2408,8 +2153,7 @@ fixmlist:;
 #ifndef LFS_READONLY
 static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
         const struct lfs_mattr *attrs, int attrcount) {
-    // check for any inline files that aren't RAM backed and
-    // forcefully evict them, needed for filesystem consistency
+    // Вытеснять не RAM-backed inline-файлы ради согласованности ФС.
     for (lfs_file_t *f = (lfs_file_t*)lfs->mlist; f; f = f->next) {
         if (dir != &f->m && lfs_pair_cmp(f->m.pair, dir->pair) == 0 &&
                 f->type == LFS_TYPE_REG && (f->flags & LFS_F_INLINE) &&
@@ -2435,25 +2179,20 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
         return state;
     }
 
-    // update if we're not in mlist, note we may have already been
-    // updated if we are in mlist
+    // Обновить, если не в mlist; если в mlist — могло уже обновиться.
     if (lfs_pair_cmp(dir->pair, lpair) == 0) {
         *dir = ldir;
     }
 
-    // commit was successful, but may require other changes in the
-    // filesystem, these would normally be tail recursive, but we have
-    // flattened them here avoid unbounded stack usage
+    // Решение может требовать drop/relocate/steal; развёрнуто итеративно, чтобы не растить стек.
 
-    // need to drop?
     if (state == LFS_OK_DROPPED) {
-        // steal state
         int err = lfs_dir_getgstate(lfs, dir, &lfs->gdelta);
         if (err) {
             return err;
         }
 
-        // steal tail, note that this can't create a recursive drop
+        // steal tail не создаёт рекурсивного drop.
         lpair[0] = pdir.pair[0];
         lpair[1] = pdir.pair[1];
         lfs_pair_tole32(dir->tail);
@@ -2469,7 +2208,6 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
         ldir = pdir;
     }
 
-    // need to relocate?
     bool orphans = false;
     while (state == LFS_OK_RELOCATED) {
         LFS_DEBUG("Relocating {0x%"PRIx32", 0x%"PRIx32"} "
@@ -2477,13 +2215,11 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
                 lpair[0], lpair[1], ldir.pair[0], ldir.pair[1]);
         state = 0;
 
-        // update internal root
         if (lfs_pair_cmp(lpair, lfs->root) == 0) {
             lfs->root[0] = ldir.pair[0];
             lfs->root[1] = ldir.pair[1];
         }
 
-        // update internally tracked dirs
         for (struct lfs_mlist *d = lfs->mlist; d; d = d->next) {
             if (lfs_pair_cmp(lpair, d->m.pair) == 0) {
                 d->m.pair[0] = ldir.pair[0];
@@ -2497,7 +2233,6 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
             }
         }
 
-        // find parent
         lfs_stag_t tag = lfs_fs_parent(lfs, lpair, &pdir);
         if (tag < 0 && tag != LFS_ERR_NOENT) {
             return tag;
@@ -2505,15 +2240,13 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
 
         bool hasparent = (tag != LFS_ERR_NOENT);
         if (tag != LFS_ERR_NOENT) {
-            // note that if we have a parent, we must have a pred, so this will
-            // always create an orphan
+            // С родителем всегда есть pred — получится orphan.
             int err = lfs_fs_preporphans(lfs, +1);
             if (err) {
                 return err;
             }
 
-            // fix pending move in this pair? this looks like an optimization but
-            // is in fact _required_ since relocating may outdate the move.
+            // Перенос pending move обязателен: relocate может устарить move.
             uint16_t moveid = 0x3ff;
             if (lfs_gstate_hasmovehere(&lfs->gstate, pdir.pair)) {
                 moveid = lfs_tag_id(lfs->gstate.tag);
@@ -2547,25 +2280,22 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
             }
         }
 
-        // find pred
         int err = lfs_fs_pred(lfs, lpair, &pdir);
         if (err && err != LFS_ERR_NOENT) {
             return err;
         }
         LFS_ASSERT(!(hasparent && err == LFS_ERR_NOENT));
 
-        // if we can't find dir, it must be new
+        // Каталога нет — считаем его новым.
         if (err != LFS_ERR_NOENT) {
             if (lfs_gstate_hasorphans(&lfs->gstate)) {
-                // next step, clean up orphans
                 err = lfs_fs_preporphans(lfs, -(int8_t)hasparent);
                 if (err) {
                     return err;
                 }
             }
 
-            // fix pending move in this pair? this looks like an optimization
-            // but is in fact _required_ since relocating may outdate the move.
+            // Перенос pending move обязателен: relocate может устарить move.
             uint16_t moveid = 0x3ff;
             if (lfs_gstate_hasmovehere(&lfs->gstate, pdir.pair)) {
                 moveid = lfs_tag_id(lfs->gstate.tag);
@@ -2575,7 +2305,7 @@ static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
                 lfs_fs_prepmove(lfs, 0x3ff, NULL);
             }
 
-            // replace bad pair, either we clean up desync, or no desync occured
+            // Заменить плохую пару: либо чистим desync, либо desync не было.
             lpair[0] = pdir.pair[0];
             lpair[1] = pdir.pair[1];
             lfs_pair_tole32(ldir.pair);
@@ -2607,9 +2337,7 @@ static int lfs_dir_commit(lfs_t *lfs, lfs_mdir_t *dir,
     }
 
     if (orphans) {
-        // make sure we've removed all orphans, this is a noop if there
-        // are none, but if we had nested blocks failures we may have
-        // created some
+        // Убрать orphan'ы после вложенных сбоев (иначе noop).
         int err = lfs_fs_deorphan(lfs, false);
         if (err) {
             return err;
@@ -2621,10 +2349,9 @@ static int lfs_dir_commit(lfs_t *lfs, lfs_mdir_t *dir,
 #endif
 
 
-/// Top level directory operations ///
 #ifndef LFS_READONLY
 static int lfs_mkdir_(lfs_t *lfs, const char *path) {
-    // deorphan if we haven't yet, needed at most once after poweron
+    // deorphan один раз после poweron.
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
@@ -2638,13 +2365,11 @@ static int lfs_mkdir_(lfs_t *lfs, const char *path) {
         return (err < 0) ? err : LFS_ERR_EXIST;
     }
 
-    // check that name fits
     lfs_size_t nlen = lfs_path_namelen(path);
     if (nlen > lfs->name_max) {
         return LFS_ERR_NAMETOOLONG;
     }
 
-    // build up new directory
     lfs_alloc_ckpoint(lfs);
     lfs_mdir_t dir;
     err = lfs_dir_alloc(lfs, &dir);
@@ -2652,7 +2377,6 @@ static int lfs_mkdir_(lfs_t *lfs, const char *path) {
         return err;
     }
 
-    // find end of list
     lfs_mdir_t pred = cwd.m;
     while (pred.split) {
         err = lfs_dir_fetch(lfs, &pred, pred.tail);
@@ -2661,7 +2385,6 @@ static int lfs_mkdir_(lfs_t *lfs, const char *path) {
         }
     }
 
-    // setup dir
     lfs_pair_tole32(pred.tail);
     err = lfs_dir_commit(lfs, &dir, LFS_MKATTRS(
             {LFS_MKTAG(LFS_TYPE_SOFTTAIL, 0x3ff, 8), pred.tail}));
@@ -2670,18 +2393,13 @@ static int lfs_mkdir_(lfs_t *lfs, const char *path) {
         return err;
     }
 
-    // current block not end of list?
     if (cwd.m.split) {
-        // update tails, this creates a desync
         err = lfs_fs_preporphans(lfs, +1);
         if (err) {
             return err;
         }
 
-        // it's possible our predecessor has to be relocated, and if
-        // our parent is our predecessor's predecessor, this could have
-        // caused our parent to go out of date, fortunately we can hook
-        // ourselves into littlefs to catch this
+        // Родитель предшественника может устареть при relocate; ловим через mlist.
         cwd.type = 0;
         cwd.id = 0;
         lfs->mlist = &cwd;
@@ -2702,7 +2420,6 @@ static int lfs_mkdir_(lfs_t *lfs, const char *path) {
         }
     }
 
-    // now insert into our parent block
     lfs_pair_tole32(dir.pair);
     err = lfs_dir_commit(lfs, &cwd.m, LFS_MKATTRS(
             {LFS_MKTAG(LFS_TYPE_CREATE, id, 0), NULL},
@@ -2731,11 +2448,9 @@ static int lfs_dir_open_(lfs_t *lfs, lfs_dir_t *dir, const char *path) {
 
     lfs_block_t pair[2];
     if (lfs_tag_id(tag) == 0x3ff) {
-        // handle root dir separately
         pair[0] = lfs->root[0];
         pair[1] = lfs->root[1];
     } else {
-        // get dir pair from parent
         lfs_stag_t res = lfs_dir_get(lfs, &dir->m, LFS_MKTAG(0x700, 0x3ff, 0),
                 LFS_MKTAG(LFS_TYPE_STRUCT, lfs_tag_id(tag), 8), pair);
         if (res < 0) {
@@ -2744,19 +2459,16 @@ static int lfs_dir_open_(lfs_t *lfs, lfs_dir_t *dir, const char *path) {
         lfs_pair_fromle32(pair);
     }
 
-    // fetch first pair
     int err = lfs_dir_fetch(lfs, &dir->m, pair);
     if (err) {
         return err;
     }
 
-    // setup entry
     dir->head[0] = dir->m.pair[0];
     dir->head[1] = dir->m.pair[1];
     dir->id = 0;
     dir->pos = 0;
 
-    // add to list of mdirs
     dir->type = LFS_TYPE_DIR;
     lfs_mlist_append(lfs, (struct lfs_mlist *)dir);
 
@@ -2764,7 +2476,6 @@ static int lfs_dir_open_(lfs_t *lfs, lfs_dir_t *dir, const char *path) {
 }
 
 static int lfs_dir_close_(lfs_t *lfs, lfs_dir_t *dir) {
-    // remove from list of mdirs
     lfs_mlist_remove(lfs, (struct lfs_mlist *)dir);
 
     return 0;
@@ -2773,7 +2484,6 @@ static int lfs_dir_close_(lfs_t *lfs, lfs_dir_t *dir) {
 static int lfs_dir_read_(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info) {
     memset(info, 0, sizeof(*info));
 
-    // special offset for '.' and '..'
     if (dir->pos == 0) {
         info->type = LFS_TYPE_DIR;
         strcpy(info->name, ".");
@@ -2816,17 +2526,14 @@ static int lfs_dir_read_(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info) {
 }
 
 static int lfs_dir_seek_(lfs_t *lfs, lfs_dir_t *dir, lfs_off_t off) {
-    // simply walk from head dir
     int err = lfs_dir_rewind_(lfs, dir);
     if (err) {
         return err;
     }
 
-    // first two for ./..
     dir->pos = lfs_min(2, off);
     off -= dir->pos;
 
-    // skip superblock entry
     dir->id = (off > 0 && lfs_pair_cmp(dir->head, lfs->root) == 0);
 
     while (off > 0) {
@@ -2858,7 +2565,6 @@ static lfs_soff_t lfs_dir_tell_(lfs_t *lfs, lfs_dir_t *dir) {
 }
 
 static int lfs_dir_rewind_(lfs_t *lfs, lfs_dir_t *dir) {
-    // reload the head dir
     int err = lfs_dir_fetch(lfs, &dir->m, dir->head);
     if (err) {
         return err;
@@ -2870,7 +2576,6 @@ static int lfs_dir_rewind_(lfs_t *lfs, lfs_dir_t *dir) {
 }
 
 
-/// File index list operations ///
 static int lfs_ctz_index(lfs_t *lfs, lfs_off_t *off) {
     lfs_off_t size = *off;
     lfs_off_t b = lfs->cfg->block_size - 2*4;
@@ -2924,7 +2629,6 @@ static int lfs_ctz_extend(lfs_t *lfs,
         lfs_block_t head, lfs_size_t size,
         lfs_block_t *block, lfs_off_t *off) {
     while (true) {
-        // go ahead and grab a block
         lfs_block_t nblock;
         int err = lfs_alloc(lfs, &nblock);
         if (err) {
@@ -2950,7 +2654,6 @@ static int lfs_ctz_extend(lfs_t *lfs,
             lfs_off_t index = lfs_ctz_index(lfs, &noff);
             noff = noff + 1;
 
-            // just copy out the last block if it is incomplete
             if (noff != lfs->cfg->block_size) {
                 for (lfs_off_t i = 0; i < noff; i++) {
                     uint8_t data;
@@ -2977,7 +2680,6 @@ static int lfs_ctz_extend(lfs_t *lfs,
                 return 0;
             }
 
-            // append block
             index += 1;
             lfs_size_t skips = lfs_ctz(index) + 1;
             lfs_block_t nhead = head;
@@ -3012,7 +2714,6 @@ static int lfs_ctz_extend(lfs_t *lfs,
 relocate:
         LFS_DEBUG("Bad block at 0x%"PRIx32, nblock);
 
-        // just clear cache and try a new block
         lfs_cache_drop(lfs, pcache);
     }
 }
@@ -3062,12 +2763,11 @@ static int lfs_ctz_traverse(lfs_t *lfs,
 }
 
 
-/// Top level file operations ///
 static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
         const char *path, int flags,
         const struct lfs_file_config *cfg) {
 #ifndef LFS_READONLY
-    // deorphan if we haven't yet, needed at most once after poweron
+    // deorphan один раз после poweron.
     if ((flags & LFS_O_WRONLY) == LFS_O_WRONLY) {
         int err = lfs_fs_forceconsistency(lfs);
         if (err) {
@@ -3078,7 +2778,6 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
     LFS_ASSERT((flags & LFS_O_RDONLY) == LFS_O_RDONLY);
 #endif
 
-    // setup simple file details
     int err;
     file->cfg = cfg;
     file->flags = flags;
@@ -3086,14 +2785,12 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
     file->off = 0;
     file->cache.buffer = NULL;
 
-    // allocate entry for file if it doesn't exist
     lfs_stag_t tag = lfs_dir_find(lfs, &file->m, &path, &file->id);
     if (tag < 0 && !(tag == LFS_ERR_NOENT && lfs_path_islast(path))) {
         err = tag;
         goto cleanup;
     }
 
-    // get id, add to list of mdirs to catch update changes
     file->type = LFS_TYPE_REG;
     lfs_mlist_append(lfs, (struct lfs_mlist *)file);
 
@@ -3108,27 +2805,23 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
             goto cleanup;
         }
 
-        // don't allow trailing slashes
         if (lfs_path_isdir(path)) {
             err = LFS_ERR_NOTDIR;
             goto cleanup;
         }
 
-        // check that name fits
         lfs_size_t nlen = lfs_path_namelen(path);
         if (nlen > lfs->name_max) {
             err = LFS_ERR_NAMETOOLONG;
             goto cleanup;
         }
 
-        // get next slot and create entry to remember name
         err = lfs_dir_commit(lfs, &file->m, LFS_MKATTRS(
                 {LFS_MKTAG(LFS_TYPE_CREATE, file->id, 0), NULL},
                 {LFS_MKTAG(LFS_TYPE_REG, file->id, nlen), path},
                 {LFS_MKTAG(LFS_TYPE_INLINESTRUCT, file->id, 0), NULL}));
 
-        // it may happen that the file name doesn't fit in the metadata blocks, e.g., a 256 byte file name will
-        // not fit in a 128 byte block.
+        // Имя может не влезть в метаданные (256 байт в блок 128).
         err = (err == LFS_ERR_NOSPC) ? LFS_ERR_NAMETOOLONG : err;
         if (err) {
             goto cleanup;
@@ -3144,12 +2837,10 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
         goto cleanup;
 #ifndef LFS_READONLY
     } else if (flags & LFS_O_TRUNC) {
-        // truncate if requested
         tag = LFS_MKTAG(LFS_TYPE_INLINESTRUCT, file->id, 0);
         file->flags |= LFS_F_DIRTY;
 #endif
     } else {
-        // try to load what's on disk, if it's inlined we'll fix it later
         tag = lfs_dir_get(lfs, &file->m, LFS_MKTAG(0x700, 0x3ff, 0),
                 LFS_MKTAG(LFS_TYPE_STRUCT, file->id, 8), &file->ctz);
         if (tag < 0) {
@@ -3159,9 +2850,7 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
         lfs_ctz_fromle32(&file->ctz);
     }
 
-    // fetch attrs
     for (unsigned i = 0; i < file->cfg->attr_count; i++) {
-        // if opened for read / read-write operations
         if ((file->flags & LFS_O_RDONLY) == LFS_O_RDONLY) {
             lfs_stag_t res = lfs_dir_get(lfs, &file->m,
                     LFS_MKTAG(0x7ff, 0x3ff, 0),
@@ -3175,7 +2864,6 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
         }
 
 #ifndef LFS_READONLY
-        // if opened for write / read-write operations
         if ((file->flags & LFS_O_WRONLY) == LFS_O_WRONLY) {
             if (file->cfg->attrs[i].size > lfs->attr_max) {
                 err = LFS_ERR_NOSPC;
@@ -3187,7 +2875,6 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
 #endif
     }
 
-    // allocate buffer if needed
     if (file->cfg->buffer) {
         file->cache.buffer = file->cfg->buffer;
     } else {
@@ -3198,11 +2885,10 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
         }
     }
 
-    // zero to avoid information leak
+    // Нули, чтобы не раскрыть данные.
     lfs_cache_zero(lfs, &file->cache);
 
     if (lfs_tag_type3(tag) == LFS_TYPE_INLINESTRUCT) {
-        // load inline files
         file->ctz.head = LFS_BLOCK_INLINE;
         file->ctz.size = lfs_tag_size(tag);
         file->flags |= LFS_F_INLINE;
@@ -3210,7 +2896,6 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
         file->cache.off = 0;
         file->cache.size = lfs->cfg->cache_size;
 
-        // don't always read (may be new/trunc file)
         if (file->ctz.size > 0) {
             lfs_stag_t res = lfs_dir_get(lfs, &file->m,
                     LFS_MKTAG(0x700, 0x3ff, 0),
@@ -3227,7 +2912,6 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
     return 0;
 
 cleanup:
-    // clean up lingering resources
 #ifndef LFS_READONLY
     file->flags |= LFS_F_ERRED;
 #endif
@@ -3247,16 +2931,14 @@ static int lfs_file_open_(lfs_t *lfs, lfs_file_t *file,
 static int lfs_file_close_(lfs_t *lfs, lfs_file_t *file) {
     int err = 0;
 #ifndef LFS_READONLY
-    // it's not safe to do anything if our file errored
+    // После ошибки файла ничего делать нельзя.
     if (!(file->flags & LFS_F_ERRED)) {
         err = lfs_file_sync_(lfs, file);
     }
 #endif
 
-    // remove from list of mdirs
     lfs_mlist_remove(lfs, (struct lfs_mlist*)file);
 
-    // clean up memory
     if (!file->cfg->buffer) {
         lfs_free(file->cache.buffer);
     }
@@ -3268,7 +2950,6 @@ static int lfs_file_close_(lfs_t *lfs, lfs_file_t *file) {
 #ifndef LFS_READONLY
 static int lfs_file_relocate(lfs_t *lfs, lfs_file_t *file) {
     while (true) {
-        // just relocate what exists into new block
         lfs_block_t nblock;
         int err = lfs_alloc(lfs, &nblock);
         if (err) {
@@ -3283,12 +2964,10 @@ static int lfs_file_relocate(lfs_t *lfs, lfs_file_t *file) {
             return err;
         }
 
-        // either read from dirty cache or disk
         for (lfs_off_t i = 0; i < file->off; i++) {
             uint8_t data;
             if (file->flags & LFS_F_INLINE) {
                 err = lfs_dir_getread(lfs, &file->m,
-                        // note we evict inline files before they can be dirty
                         NULL, &file->cache, file->off-i,
                         LFS_MKTAG(0xfff, 0x1ff, 0),
                         LFS_MKTAG(LFS_TYPE_INLINESTRUCT, file->id, 0),
@@ -3316,7 +2995,6 @@ static int lfs_file_relocate(lfs_t *lfs, lfs_file_t *file) {
             }
         }
 
-        // copy over new state of file
         memcpy(file->cache.buffer, lfs->pcache.buffer, lfs->cfg->cache_size);
         file->cache.block = lfs->pcache.block;
         file->cache.off = lfs->pcache.off;
@@ -3330,7 +3008,6 @@ static int lfs_file_relocate(lfs_t *lfs, lfs_file_t *file) {
 relocate:
         LFS_DEBUG("Bad block at 0x%"PRIx32, nblock);
 
-        // just clear cache and try a new block
         lfs_cache_drop(lfs, &lfs->pcache);
     }
 }
@@ -3363,7 +3040,6 @@ static int lfs_file_flush(lfs_t *lfs, lfs_file_t *file) {
         lfs_off_t pos = file->pos;
 
         if (!(file->flags & LFS_F_INLINE)) {
-            // copy over anything after current branch
             lfs_file_t orig = {
                 .ctz.head = file->ctz.head,
                 .ctz.size = file->ctz.size,
@@ -3374,8 +3050,6 @@ static int lfs_file_flush(lfs_t *lfs, lfs_file_t *file) {
             lfs_cache_drop(lfs, &lfs->rcache);
 
             while (file->pos < file->ctz.size) {
-                // copy over a byte at a time, leave it up to caching
-                // to make this efficient
                 uint8_t data;
                 lfs_ssize_t res = lfs_file_flushedread(lfs, &orig, &data, 1);
                 if (res < 0) {
@@ -3387,14 +3061,12 @@ static int lfs_file_flush(lfs_t *lfs, lfs_file_t *file) {
                     return res;
                 }
 
-                // keep our reference to the rcache in sync
                 if (lfs->rcache.block != LFS_BLOCK_NULL) {
                     lfs_cache_drop(lfs, &orig.cache);
                     lfs_cache_drop(lfs, &lfs->rcache);
                 }
             }
 
-            // write out what we have
             while (true) {
                 int err = lfs_bd_flush(lfs, &file->cache, &lfs->rcache, true);
                 if (err) {
@@ -3417,7 +3089,6 @@ relocate:
             file->pos = lfs_max(file->pos, file->ctz.size);
         }
 
-        // actual file updates
         file->ctz.head = file->block;
         file->ctz.size = file->pos;
         file->flags &= ~LFS_F_WRITING;
@@ -3440,8 +3111,7 @@ static int lfs_file_sync_(lfs_t *lfs, lfs_file_t *file) {
 
     if ((file->flags & LFS_F_DIRTY) &&
             !lfs_pair_isnull(file->m.pair)) {
-        // before we commit metadata, we need sync the disk to make sure
-        // data writes don't complete after metadata writes
+        // sync до коммита метаданных: данные не должны завершиться позже метаданных.
         if (!(file->flags & LFS_F_INLINE)) {
             err = lfs_bd_sync(lfs, &lfs->pcache, &lfs->rcache, false);
             if (err) {
@@ -3449,27 +3119,23 @@ static int lfs_file_sync_(lfs_t *lfs, lfs_file_t *file) {
             }
         }
 
-        // update dir entry
         uint16_t type;
         const void *buffer;
         lfs_size_t size;
         struct lfs_ctz ctz;
         if (file->flags & LFS_F_INLINE) {
-            // inline the whole file
             type = LFS_TYPE_INLINESTRUCT;
             buffer = file->cache.buffer;
             size = file->ctz.size;
         } else {
-            // update the ctz reference
             type = LFS_TYPE_CTZSTRUCT;
-            // copy ctz so alloc will work during a relocate
+            // Копия ctz, чтобы аллокатор работал при relocate.
             ctz = file->ctz;
             lfs_ctz_tole32(&ctz);
             buffer = &ctz;
             size = sizeof(ctz);
         }
 
-        // commit file data and attributes
         err = lfs_dir_commit(lfs, &file->m, LFS_MKATTRS(
                 {LFS_MKTAG(type, file->id, size), buffer},
                 {LFS_MKTAG(LFS_FROM_USERATTRS, file->id,
@@ -3482,7 +3148,7 @@ static int lfs_file_sync_(lfs_t *lfs, lfs_file_t *file) {
         file->flags &= ~LFS_F_DIRTY;
     }
 
-    // mark any other file handles as dirty + desync
+    // Пометить другие дескрипторы dirty/desync.
     for (lfs_file_t *f = (lfs_file_t*)lfs->mlist; f; f = f->next) {
         if (file != f
                 && f->type == LFS_TYPE_REG
@@ -3503,7 +3169,6 @@ static lfs_ssize_t lfs_file_flushedread(lfs_t *lfs, lfs_file_t *file,
     lfs_size_t nsize = size;
 
     if (file->pos >= file->ctz.size) {
-        // eof if past end
         return 0;
     }
 
@@ -3511,7 +3176,6 @@ static lfs_ssize_t lfs_file_flushedread(lfs_t *lfs, lfs_file_t *file,
     nsize = size;
 
     while (nsize > 0) {
-        // check if we need a new block
         if (!(file->flags & LFS_F_READING) ||
                 file->off == lfs->cfg->block_size) {
             if (!(file->flags & LFS_F_INLINE)) {
@@ -3529,7 +3193,6 @@ static lfs_ssize_t lfs_file_flushedread(lfs_t *lfs, lfs_file_t *file,
             file->flags |= LFS_F_READING;
         }
 
-        // read as much as we can in current block
         lfs_size_t diff = lfs_min(nsize, lfs->cfg->block_size - file->off);
         if (file->flags & LFS_F_INLINE) {
             int err = lfs_dir_getread(lfs, &file->m,
@@ -3564,7 +3227,6 @@ static lfs_ssize_t lfs_file_read_(lfs_t *lfs, lfs_file_t *file,
 
 #ifndef LFS_READONLY
     if (file->flags & LFS_F_WRITING) {
-        // flush out any writes
         int err = lfs_file_flush(lfs, file);
         if (err) {
             return err;
@@ -3584,7 +3246,6 @@ static lfs_ssize_t lfs_file_flushedwrite(lfs_t *lfs, lfs_file_t *file,
 
     if ((file->flags & LFS_F_INLINE) &&
             lfs_max(file->pos+nsize, file->ctz.size) > lfs->inline_max) {
-        // inline file doesn't fit anymore
         int err = lfs_file_outline(lfs, file);
         if (err) {
             file->flags |= LFS_F_ERRED;
@@ -3593,12 +3254,10 @@ static lfs_ssize_t lfs_file_flushedwrite(lfs_t *lfs, lfs_file_t *file,
     }
 
     while (nsize > 0) {
-        // check if we need a new block
         if (!(file->flags & LFS_F_WRITING) ||
                 file->off == lfs->cfg->block_size) {
             if (!(file->flags & LFS_F_INLINE)) {
                 if (!(file->flags & LFS_F_WRITING) && file->pos > 0) {
-                    // find out which block we're extending from
                     int err = lfs_ctz_find(lfs, NULL, &file->cache,
                             file->ctz.head, file->ctz.size,
                             file->pos-1, &file->block, &(lfs_off_t){0});
@@ -3607,11 +3266,9 @@ static lfs_ssize_t lfs_file_flushedwrite(lfs_t *lfs, lfs_file_t *file,
                         return err;
                     }
 
-                    // mark cache as dirty since we may have read data into it
                     lfs_cache_zero(lfs, &file->cache);
                 }
 
-                // extend file with new blocks
                 lfs_alloc_ckpoint(lfs);
                 int err = lfs_ctz_extend(lfs, &file->cache, &lfs->rcache,
                         file->block, file->pos,
@@ -3628,7 +3285,6 @@ static lfs_ssize_t lfs_file_flushedwrite(lfs_t *lfs, lfs_file_t *file,
             file->flags |= LFS_F_WRITING;
         }
 
-        // program as much as we can in current block
         lfs_size_t diff = lfs_min(nsize, lfs->cfg->block_size - file->off);
         while (true) {
             int err = lfs_bd_prog(lfs, &file->cache, &lfs->rcache, true,
@@ -3666,7 +3322,6 @@ static lfs_ssize_t lfs_file_write_(lfs_t *lfs, lfs_file_t *file,
     LFS_ASSERT((file->flags & LFS_O_WRONLY) == LFS_O_WRONLY);
 
     if (file->flags & LFS_F_READING) {
-        // drop any reads
         int err = lfs_file_flush(lfs, file);
         if (err) {
             return err;
@@ -3678,12 +3333,10 @@ static lfs_ssize_t lfs_file_write_(lfs_t *lfs, lfs_file_t *file,
     }
 
     if (file->pos + size > lfs->file_max) {
-        // Larger than file limit?
         return LFS_ERR_FBIG;
     }
 
     if (!(file->flags & LFS_F_WRITING) && file->pos > file->ctz.size) {
-        // fill with zeros
         lfs_off_t pos = file->pos;
         file->pos = file->ctz.size;
 
@@ -3707,10 +3360,7 @@ static lfs_ssize_t lfs_file_write_(lfs_t *lfs, lfs_file_t *file,
 
 static lfs_soff_t lfs_file_seek_(lfs_t *lfs, lfs_file_t *file,
         lfs_soff_t off, int whence) {
-    // find new pos
-    //
-    // fortunately for us, littlefs is limited to 31-bit file sizes, so we
-    // don't have to worry too much about integer overflow
+    // 31-битный размер файла — переполнение не страшно.
     lfs_off_t npos = file->pos;
     if (whence == LFS_SEEK_SET) {
         npos = off;
@@ -3721,17 +3371,14 @@ static lfs_soff_t lfs_file_seek_(lfs_t *lfs, lfs_file_t *file,
     }
 
     if (npos > lfs->file_max) {
-        // file position out of range
         return LFS_ERR_INVAL;
     }
 
     if (file->pos == npos) {
-        // noop - position has not changed
         return npos;
     }
 
-    // if we're only reading and our new offset is still in the file's cache
-    // we can avoid flushing and needing to reread the data
+    // Чтение в пределах кэша — без flush и перечитывания.
     if ((file->flags & LFS_F_READING)
             && file->off != lfs->cfg->block_size) {
         int oindex = lfs_ctz_index(lfs, &(lfs_off_t){file->pos});
@@ -3746,13 +3393,11 @@ static lfs_soff_t lfs_file_seek_(lfs_t *lfs, lfs_file_t *file,
         }
     }
 
-    // write out everything beforehand, may be noop if rdonly
     int err = lfs_file_flush(lfs, file);
     if (err) {
         return err;
     }
 
-    // update pos
     file->pos = npos;
     return npos;
 }
@@ -3768,15 +3413,12 @@ static int lfs_file_truncate_(lfs_t *lfs, lfs_file_t *file, lfs_off_t size) {
     lfs_off_t pos = file->pos;
     lfs_off_t oldsize = lfs_file_size_(lfs, file);
     if (size < oldsize) {
-        // revert to inline file?
         if (size <= lfs->inline_max) {
-            // flush+seek to head
             lfs_soff_t res = lfs_file_seek_(lfs, file, 0, LFS_SEEK_SET);
             if (res < 0) {
                 return (int)res;
             }
 
-            // read our data into rcache temporarily
             lfs_cache_drop(lfs, &lfs->rcache);
             res = lfs_file_flushedread(lfs, file,
                     lfs->rcache.buffer, size);
@@ -3793,13 +3435,12 @@ static int lfs_file_truncate_(lfs_t *lfs, lfs_file_t *file, lfs_off_t size) {
             memcpy(file->cache.buffer, lfs->rcache.buffer, size);
 
         } else {
-            // need to flush since directly changing metadata
+            // Нужен flush: метаданные меняются напрямую.
             int err = lfs_file_flush(lfs, file);
             if (err) {
                 return err;
             }
 
-            // lookup new head in ctz skip list
             err = lfs_ctz_find(lfs, NULL, &file->cache,
                     file->ctz.head, file->ctz.size,
                     size-1, &file->block, &(lfs_off_t){0});
@@ -3807,21 +3448,18 @@ static int lfs_file_truncate_(lfs_t *lfs, lfs_file_t *file, lfs_off_t size) {
                 return err;
             }
 
-            // need to set pos/block/off consistently so seeking back to
-            // the old position does not get confused
+            // pos/block/off согласованно, иначе возврат к старой позиции сломается.
             file->pos = size;
             file->ctz.head = file->block;
             file->ctz.size = size;
             file->flags |= LFS_F_DIRTY | LFS_F_READING;
         }
     } else if (size > oldsize) {
-        // flush+seek if not already at end
         lfs_soff_t res = lfs_file_seek_(lfs, file, 0, LFS_SEEK_END);
         if (res < 0) {
             return (int)res;
         }
 
-        // fill with zeros
         while (file->pos < size) {
             res = lfs_file_write_(lfs, file, &(uint8_t){0}, 1);
             if (res < 0) {
@@ -3830,7 +3468,6 @@ static int lfs_file_truncate_(lfs_t *lfs, lfs_file_t *file, lfs_off_t size) {
         }
     }
 
-    // restore pos
     lfs_soff_t res = lfs_file_seek_(lfs, file, pos, LFS_SEEK_SET);
     if (res < 0) {
       return (int)res;
@@ -3867,7 +3504,6 @@ static lfs_soff_t lfs_file_size_(lfs_t *lfs, lfs_file_t *file) {
 }
 
 
-/// General fs operations ///
 static int lfs_stat_(lfs_t *lfs, const char *path, struct lfs_info *info) {
     lfs_mdir_t cwd;
     lfs_stag_t tag = lfs_dir_find(lfs, &cwd, &path, NULL);
@@ -3875,7 +3511,6 @@ static int lfs_stat_(lfs_t *lfs, const char *path, struct lfs_info *info) {
         return (int)tag;
     }
 
-    // only allow trailing slashes on dirs
     if (strchr(path, '/') != NULL
             && lfs_tag_type3(tag) != LFS_TYPE_DIR) {
         return LFS_ERR_NOTDIR;
@@ -3886,7 +3521,7 @@ static int lfs_stat_(lfs_t *lfs, const char *path, struct lfs_info *info) {
 
 #ifndef LFS_READONLY
 static int lfs_remove_(lfs_t *lfs, const char *path) {
-    // deorphan if we haven't yet, needed at most once after poweron
+    // deorphan один раз после poweron.
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
@@ -3901,7 +3536,7 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
     struct lfs_mlist dir;
     dir.next = lfs->mlist;
     if (lfs_tag_type3(tag) == LFS_TYPE_DIR) {
-        // must be empty before removal
+        // Перед удалением каталог должен быть пуст.
         lfs_block_t pair[2];
         lfs_stag_t res = lfs_dir_get(lfs, &cwd, LFS_MKTAG(0x700, 0x3ff, 0),
                 LFS_MKTAG(LFS_TYPE_STRUCT, lfs_tag_id(tag), 8), pair);
@@ -3919,20 +3554,18 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
             return LFS_ERR_NOTEMPTY;
         }
 
-        // mark fs as orphaned
+        // Пометить ФС как orphaned.
         err = lfs_fs_preporphans(lfs, +1);
         if (err) {
             return err;
         }
 
-        // I know it's crazy but yes, dir can be changed by our parent's
-        // commit (if predecessor is child)
+        // Каталог может измениться от коммита предшественника, если родитель — его потомок.
         dir.type = 0;
         dir.id = 0;
         lfs->mlist = &dir;
     }
 
-    // delete the entry
     err = lfs_dir_commit(lfs, &cwd, LFS_MKATTRS(
             {LFS_MKTAG(LFS_TYPE_DELETE, lfs_tag_id(tag), 0), NULL}));
     if (err) {
@@ -3944,7 +3577,6 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
     if (lfs_gstate_hasorphans(&lfs->gstate)) {
         LFS_ASSERT(lfs_tag_type3(tag) == LFS_TYPE_DIR);
 
-        // fix orphan
         err = lfs_fs_preporphans(lfs, -1);
         if (err) {
             return err;
@@ -3967,20 +3599,18 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
 
 #ifndef LFS_READONLY
 static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
-    // deorphan if we haven't yet, needed at most once after poweron
+    // deorphan один раз после poweron.
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
     }
 
-    // find old entry
     lfs_mdir_t oldcwd;
     lfs_stag_t oldtag = lfs_dir_find(lfs, &oldcwd, &oldpath, NULL);
     if (oldtag < 0 || lfs_tag_id(oldtag) == 0x3ff) {
         return (oldtag < 0) ? (int)oldtag : LFS_ERR_INVAL;
     }
 
-    // find new entry
     lfs_mdir_t newcwd;
     uint16_t newid;
     lfs_stag_t prevtag = lfs_dir_find(lfs, &newcwd, &newpath, &newid);
@@ -3989,28 +3619,23 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         return (prevtag < 0) ? (int)prevtag : LFS_ERR_INVAL;
     }
 
-    // if we're in the same pair there's a few special cases...
     bool samepair = (lfs_pair_cmp(oldcwd.pair, newcwd.pair) == 0);
     uint16_t newoldid = lfs_tag_id(oldtag);
 
     struct lfs_mlist prevdir;
     prevdir.next = lfs->mlist;
     if (prevtag == LFS_ERR_NOENT) {
-        // if we're a file, don't allow trailing slashes
         if (lfs_path_isdir(newpath)
                 && lfs_tag_type3(oldtag) != LFS_TYPE_DIR) {
             return LFS_ERR_NOTDIR;
         }
 
-        // check that name fits
         lfs_size_t nlen = lfs_path_namelen(newpath);
         if (nlen > lfs->name_max) {
             return LFS_ERR_NAMETOOLONG;
         }
 
-        // there is a small chance we are being renamed in the same
-        // directory/ to an id less than our old id, the global update
-        // to handle this is a bit messy
+        // Rename в том же каталоге на меньший id требует глобального обновления.
         if (samepair && newid <= newoldid) {
             newoldid += 1;
         }
@@ -4019,10 +3644,9 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
                 ? LFS_ERR_ISDIR
                 : LFS_ERR_NOTDIR;
     } else if (samepair && newid == newoldid) {
-        // we're renaming to ourselves??
         return 0;
     } else if (lfs_tag_type3(prevtag) == LFS_TYPE_DIR) {
-        // must be empty before removal
+        // Перед удалением каталог должен быть пуст.
         lfs_block_t prevpair[2];
         lfs_stag_t res = lfs_dir_get(lfs, &newcwd, LFS_MKTAG(0x700, 0x3ff, 0),
                 LFS_MKTAG(LFS_TYPE_STRUCT, newid, 8), prevpair);
@@ -4031,7 +3655,7 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         }
         lfs_pair_fromle32(prevpair);
 
-        // must be empty before removal
+        // Перед удалением каталог должен быть пуст.
         err = lfs_dir_fetch(lfs, &prevdir.m, prevpair);
         if (err) {
             return err;
@@ -4041,14 +3665,13 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
             return LFS_ERR_NOTEMPTY;
         }
 
-        // mark fs as orphaned
+        // Пометить ФС как orphaned.
         err = lfs_fs_preporphans(lfs, +1);
         if (err) {
             return err;
         }
 
-        // I know it's crazy but yes, dir can be changed by our parent's
-        // commit (if predecessor is child)
+        // Каталог может измениться от коммита предшественника, если родитель — его потомок.
         prevdir.type = 0;
         prevdir.id = 0;
         lfs->mlist = &prevdir;
@@ -4058,7 +3681,6 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         lfs_fs_prepmove(lfs, newoldid, oldcwd.pair);
     }
 
-    // move over all attributes
     err = lfs_dir_commit(lfs, &newcwd, LFS_MKATTRS(
             {LFS_MKTAG_IF(prevtag != LFS_ERR_NOENT,
                 LFS_TYPE_DELETE, newid, 0), NULL},
@@ -4073,10 +3695,8 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         return err;
     }
 
-    // let commit clean up after move (if we're different! otherwise move
-    // logic already fixed it for us)
+    // Если каталоги разные, move дочистит commit; иначе move уже поправил.
     if (!samepair && lfs_gstate_hasmove(&lfs->gstate)) {
-        // prep gstate and delete move id
         lfs_fs_prepmove(lfs, 0x3ff, NULL);
         err = lfs_dir_commit(lfs, &oldcwd, LFS_MKATTRS(
                 {LFS_MKTAG(LFS_TYPE_DELETE, lfs_tag_id(oldtag), 0), NULL}));
@@ -4091,7 +3711,6 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         LFS_ASSERT(prevtag != LFS_ERR_NOENT
                 && lfs_tag_type3(prevtag) == LFS_TYPE_DIR);
 
-        // fix orphan
         err = lfs_fs_preporphans(lfs, -1);
         if (err) {
             return err;
@@ -4122,7 +3741,6 @@ static lfs_ssize_t lfs_getattr_(lfs_t *lfs, const char *path,
 
     uint16_t id = lfs_tag_id(tag);
     if (id == 0x3ff) {
-        // special case for root
         id = 0;
         int err = lfs_dir_fetch(lfs, &cwd, lfs->root);
         if (err) {
@@ -4156,7 +3774,6 @@ static int lfs_commitattr(lfs_t *lfs, const char *path,
 
     uint16_t id = lfs_tag_id(tag);
     if (id == 0x3ff) {
-        // special case for root
         id = 0;
         int err = lfs_dir_fetch(lfs, &cwd, lfs->root);
         if (err) {
@@ -4187,9 +3804,7 @@ static int lfs_removeattr_(lfs_t *lfs, const char *path, uint8_t type) {
 #endif
 
 
-/// Filesystem operations ///
 
-// compile time checks, see lfs.h for why these limits exist
 #if LFS_NAME_MAX > 1022
 #error "Invalid LFS_NAME_MAX, must be <= 1022"
 #endif
@@ -4202,14 +3817,12 @@ static int lfs_removeattr_(lfs_t *lfs, const char *path, uint8_t type) {
 #error "Invalid LFS_ATTR_MAX, must be <= 1022"
 #endif
 
-// common filesystem initialization
 static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     lfs->cfg = cfg;
     lfs->block_count = cfg->block_count;  // May be 0
     int err = 0;
 
 #ifdef LFS_MULTIVERSION
-    // this driver only supports minor version < current minor version
     LFS_ASSERT(!lfs->cfg->disk_version || (
             (0xffff & (lfs->cfg->disk_version >> 16))
                     == LFS_DISK_VERSION_MAJOR
@@ -4217,13 +3830,10 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
                     <= LFS_DISK_VERSION_MINOR));
 #endif
 
-    // check that bool is a truthy-preserving type
-    //
-    // note the most common reason for this failure is a before-c99 compiler,
-    // which littlefs currently does not support
+    // bool должен сохранять истинность (компилятор до C99 не поддерживается).
     LFS_ASSERT((bool)0x80000000);
 
-    // check that the required io functions are provided
+    // Проверить наличие обязательных io-функций.
     LFS_ASSERT(lfs->cfg->read != NULL);
 #ifndef LFS_READONLY
     LFS_ASSERT(lfs->cfg->prog != NULL);
@@ -4231,44 +3841,28 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     LFS_ASSERT(lfs->cfg->sync != NULL);
 #endif
 
-    // validate that the lfs-cfg sizes were initiated properly before
-    // performing any arithmetic logics with them
     LFS_ASSERT(lfs->cfg->read_size != 0);
     LFS_ASSERT(lfs->cfg->prog_size != 0);
     LFS_ASSERT(lfs->cfg->cache_size != 0);
 
-    // check that block size is a multiple of cache size is a multiple
-    // of prog and read sizes
     LFS_ASSERT(lfs->cfg->cache_size % lfs->cfg->read_size == 0);
     LFS_ASSERT(lfs->cfg->cache_size % lfs->cfg->prog_size == 0);
     LFS_ASSERT(lfs->cfg->block_size % lfs->cfg->cache_size == 0);
 
-    // check that the block size is large enough to fit all ctz pointers
+    // Блок должен вмещать все ctz-указатели.
     LFS_ASSERT(lfs->cfg->block_size >= 128);
-    // this is the exact calculation for all ctz pointers, if this fails
-    // and the simpler assert above does not, math must be broken
     LFS_ASSERT(4*lfs_npw2(0xffffffff / (lfs->cfg->block_size-2*4))
             <= lfs->cfg->block_size);
 
-    // block_cycles = 0 is no longer supported.
-    //
-    // block_cycles is the number of erase cycles before littlefs evicts
-    // metadata logs as a part of wear leveling. Suggested values are in the
-    // range of 100-1000, or set block_cycles to -1 to disable block-level
-    // wear-leveling.
+    // block_cycles=0 не поддерживается; -1 отключает wear-leveling.
     LFS_ASSERT(lfs->cfg->block_cycles != 0);
 
-    // check that compact_thresh makes sense
-    //
-    // metadata can't be compacted below block_size/2, and metadata can't
-    // exceed a block_size
+    // compact_thresh: от block_size/2 до block_size.
     LFS_ASSERT(lfs->cfg->compact_thresh == 0
             || lfs->cfg->compact_thresh >= lfs->cfg->block_size/2);
     LFS_ASSERT(lfs->cfg->compact_thresh == (lfs_size_t)-1
             || lfs->cfg->compact_thresh <= lfs->cfg->block_size);
 
-    // check that metadata_max is a multiple of read_size and prog_size,
-    // and a factor of the block_size
     LFS_ASSERT(!lfs->cfg->metadata_max
             || lfs->cfg->metadata_max % lfs->cfg->read_size == 0);
     LFS_ASSERT(!lfs->cfg->metadata_max
@@ -4276,7 +3870,6 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     LFS_ASSERT(!lfs->cfg->metadata_max
             || lfs->cfg->block_size % lfs->cfg->metadata_max == 0);
 
-    // setup read cache
     if (lfs->cfg->read_buffer) {
         lfs->rcache.buffer = lfs->cfg->read_buffer;
     } else {
@@ -4287,7 +3880,6 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
         }
     }
 
-    // setup program cache
     if (lfs->cfg->prog_buffer) {
         lfs->pcache.buffer = lfs->cfg->prog_buffer;
     } else {
@@ -4298,12 +3890,11 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
         }
     }
 
-    // zero to avoid information leaks
+    // Нули, чтобы не раскрыть данные.
     lfs_cache_zero(lfs, &lfs->rcache);
     lfs_cache_zero(lfs, &lfs->pcache);
 
-    // setup lookahead buffer, note mount finishes initializing this after
-    // we establish a decent pseudo-random seed
+    // Lookahead инициализируется после выбора seed при mount.
     LFS_ASSERT(lfs->cfg->lookahead_size > 0);
     if (lfs->cfg->lookahead_buffer) {
         lfs->lookahead.buffer = lfs->cfg->lookahead_buffer;
@@ -4315,7 +3906,6 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
         }
     }
 
-    // check that the size limits are sane
     LFS_ASSERT(lfs->cfg->name_max <= LFS_NAME_MAX);
     lfs->name_max = lfs->cfg->name_max;
     if (!lfs->name_max) {
@@ -4357,7 +3947,6 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
                         : lfs->cfg->block_size)/8));
     }
 
-    // setup default state
     lfs->root[0] = LFS_BLOCK_NULL;
     lfs->root[1] = LFS_BLOCK_NULL;
     lfs->mlist = NULL;
@@ -4377,7 +3966,6 @@ cleanup:
 }
 
 static int lfs_deinit(lfs_t *lfs) {
-    // free allocated memory
     if (!lfs->cfg->read_buffer) {
         lfs_free(lfs->rcache.buffer);
     }
@@ -4406,7 +3994,6 @@ static int lfs_format_(lfs_t *lfs, const struct lfs_config *cfg) {
 
         LFS_ASSERT(cfg->block_count != 0);
 
-        // create free lookahead
         memset(lfs->lookahead.buffer, 0, lfs->cfg->lookahead_size);
         lfs->lookahead.start = 0;
         lfs->lookahead.size = lfs_min(8*lfs->cfg->lookahead_size,
@@ -4414,14 +4001,12 @@ static int lfs_format_(lfs_t *lfs, const struct lfs_config *cfg) {
         lfs->lookahead.next = 0;
         lfs_alloc_ckpoint(lfs);
 
-        // create root dir
         lfs_mdir_t root;
         err = lfs_dir_alloc(lfs, &root);
         if (err) {
             goto cleanup;
         }
 
-        // write one superblock
         lfs_superblock_t superblock = {
             .version     = lfs_fs_disk_version(lfs),
             .block_size  = lfs->cfg->block_size,
@@ -4441,15 +4026,13 @@ static int lfs_format_(lfs_t *lfs, const struct lfs_config *cfg) {
             goto cleanup;
         }
 
-        // force compaction to prevent accidentally mounting any
-        // older version of littlefs that may live on disk
+        // Форсируем компактирование, чтобы на диске не осталось старой версии.
         root.erased = false;
         err = lfs_dir_commit(lfs, &root, NULL, 0);
         if (err) {
             goto cleanup;
         }
 
-        // sanity check that fetch works
         err = lfs_dir_fetch(lfs, &root, (const lfs_block_t[2]){0, 1});
         if (err) {
             goto cleanup;
@@ -4471,7 +4054,7 @@ struct lfs_tortoise_t {
 
 static int lfs_tortoise_detectcycles(
     const lfs_mdir_t *dir, struct lfs_tortoise_t *tortoise) {
-    // detect cycles with Brent's algorithm
+    // Циклы в tail — Brent's algorithm.
     if (lfs_pair_issync(dir->tail, tortoise->pair)) {
         LFS_WARN("Cycle detected in tail list");
         return LFS_ERR_CORRUPT;
@@ -4493,7 +4076,6 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
         return err;
     }
 
-    // scan directory blocks for superblock and any global updates
     lfs_mdir_t dir = {.tail = {0, 1}};
     struct lfs_tortoise_t tortoise = {
         .pair = {LFS_BLOCK_NULL, LFS_BLOCK_NULL},
@@ -4506,7 +4088,6 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
             goto cleanup;
         }
 
-        // fetch next block in tail list
         lfs_stag_t tag = lfs_dir_fetchmatch(lfs, &dir, dir.tail,
                 LFS_MKTAG(0x7ff, 0x3ff, 0),
                 LFS_MKTAG(LFS_TYPE_SUPERBLOCK, 0, 8),
@@ -4518,13 +4099,10 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
             goto cleanup;
         }
 
-        // has superblock?
         if (tag && !lfs_tag_isdelete(tag)) {
-            // update root
             lfs->root[0] = dir.pair[0];
             lfs->root[1] = dir.pair[1];
 
-            // grab superblock
             lfs_superblock_t superblock;
             tag = lfs_dir_get(lfs, &dir, LFS_MKTAG(0x7ff, 0x3ff, 0),
                     LFS_MKTAG(LFS_TYPE_INLINESTRUCT, 0, sizeof(superblock)),
@@ -4535,7 +4113,6 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
             }
             lfs_superblock_fromle32(&superblock);
 
-            // check version
             uint16_t major_version = (0xffff & (superblock.version >> 16));
             uint16_t minor_version = (0xffff & (superblock.version >>  0));
             if (major_version != lfs_fs_disk_version_major(lfs)
@@ -4550,9 +4127,7 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
                 goto cleanup;
             }
 
-            // found older minor version? set an in-device only bit in the
-            // gstate so we know we need to rewrite the superblock before
-            // the first write
+            // Старая minor: внутренний бит gstate — переписать superblock до первой записи.
             bool needssuperblock = false;
             if (minor_version < lfs_fs_disk_version_minor(lfs)) {
                 LFS_DEBUG("Found older minor version "
@@ -4563,11 +4138,9 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
                         lfs_fs_disk_version_minor(lfs));
                 needssuperblock = true;
             }
-            // note this bit is reserved on disk, so fetching more gstate
-            // will not interfere here
+            // Бит зарезервирован на диске и не мешает gstate.
             lfs_fs_prepsuperblock(lfs, needssuperblock);
 
-            // check superblock configuration
             if (superblock.name_max) {
                 if (superblock.name_max > lfs->name_max) {
                     LFS_ERROR("Unsupported name_max (%"PRIu32" > %"PRIu32")",
@@ -4600,11 +4173,11 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
 
                 lfs->attr_max = superblock.attr_max;
 
-                // we also need to update inline_max in case attr_max changed
+                // attr_max изменился — пересчитать inline_max.
                 lfs->inline_max = lfs_min(lfs->inline_max, lfs->attr_max);
             }
 
-            // this is where we get the block_count from disk if block_count=0
+            // block_count=0 — берём с диска.
             if (lfs->cfg->block_count
                     && superblock.block_count != lfs->cfg->block_count) {
                 LFS_ERROR("Invalid block count (%"PRIu32" != %"PRIu32")",
@@ -4623,14 +4196,12 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
             }
         }
 
-        // has gstate?
         err = lfs_dir_getgstate(lfs, &dir, &lfs->gstate);
         if (err) {
             goto cleanup;
         }
     }
 
-    // update littlefs with gstate
     if (!lfs_gstate_iszero(&lfs->gstate)) {
         LFS_DEBUG("Found pending gstate 0x%08"PRIx32"%08"PRIx32"%08"PRIx32,
                 lfs->gstate.tag,
@@ -4640,8 +4211,7 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
     lfs->gstate.tag += !lfs_tag_isvalid(lfs->gstate.tag);
     lfs->gdisk = lfs->gstate;
 
-    // setup free lookahead, to distribute allocations uniformly across
-    // boots, we start the allocator at a random location
+    // Случайный старт аллокатора распределяет износ между загрузками.
     lfs->lookahead.start = lfs->seed % lfs->block_count;
     lfs_alloc_drop(lfs);
 
@@ -4657,16 +4227,13 @@ static int lfs_unmount_(lfs_t *lfs) {
 }
 
 
-/// Filesystem filesystem operations ///
 static int lfs_fs_stat_(lfs_t *lfs, struct lfs_fsinfo *fsinfo) {
-    // if the superblock is up-to-date, we must be on the most recent
-    // minor version of littlefs
+    // Если superblock актуален, мы на последней minor-версии.
     if (!lfs_gstate_needssuperblock(&lfs->gstate)) {
         fsinfo->disk_version = lfs_fs_disk_version(lfs);
 
-    // otherwise we need to read the minor version on disk
+    // Иначе читаем minor с диска.
     } else {
-        // fetch the superblock
         lfs_mdir_t dir;
         int err = lfs_dir_fetch(lfs, &dir, lfs->root);
         if (err) {
@@ -4682,15 +4249,12 @@ static int lfs_fs_stat_(lfs_t *lfs, struct lfs_fsinfo *fsinfo) {
         }
         lfs_superblock_fromle32(&superblock);
 
-        // read the on-disk version
         fsinfo->disk_version = superblock.version;
     }
 
-    // filesystem geometry
     fsinfo->block_size = lfs->cfg->block_size;
     fsinfo->block_count = lfs->block_count;
 
-    // other on-disk configuration, we cache all of these for internal use
     fsinfo->name_max = lfs->name_max;
     fsinfo->file_max = lfs->file_max;
     fsinfo->attr_max = lfs->attr_max;
@@ -4701,11 +4265,9 @@ static int lfs_fs_stat_(lfs_t *lfs, struct lfs_fsinfo *fsinfo) {
 int lfs_fs_traverse_(lfs_t *lfs,
         int (*cb)(void *data, lfs_block_t block), void *data,
         bool includeorphans) {
-    // iterate over metadata pairs
     lfs_mdir_t dir = {.tail = {0, 1}};
 
 #ifdef LFS_MIGRATE
-    // also consider v1 blocks during migration
     if (lfs->lfs1) {
         int err = lfs1_traverse(lfs, cb, data);
         if (err) {
@@ -4736,7 +4298,6 @@ int lfs_fs_traverse_(lfs_t *lfs,
             }
         }
 
-        // iterate through ids in directory
         int err = lfs_dir_fetch(lfs, &dir, dir.tail);
         if (err) {
             return err;
@@ -4773,7 +4334,6 @@ int lfs_fs_traverse_(lfs_t *lfs,
     }
 
 #ifndef LFS_READONLY
-    // iterate over any open files
     for (lfs_file_t *f = (lfs_file_t*)lfs->mlist; f; f = f->next) {
         if (f->type != LFS_TYPE_REG) {
             continue;
@@ -4804,7 +4364,6 @@ int lfs_fs_traverse_(lfs_t *lfs,
 #ifndef LFS_READONLY
 static int lfs_fs_pred(lfs_t *lfs,
         const lfs_block_t pair[2], lfs_mdir_t *pdir) {
-    // iterate over all directory directory entries
     pdir->tail[0] = 0;
     pdir->tail[1] = 1;
     struct lfs_tortoise_t tortoise = {
@@ -4864,7 +4423,6 @@ static int lfs_fs_parent_match(void *data,
 #ifndef LFS_READONLY
 static lfs_stag_t lfs_fs_parent(lfs_t *lfs, const lfs_block_t pair[2],
         lfs_mdir_t *parent) {
-    // use fetchmatch with callback to find pairs
     parent->tail[0] = 0;
     parent->tail[1] = 1;
     struct lfs_tortoise_t tortoise = {
@@ -4937,7 +4495,6 @@ static int lfs_fs_desuperblock(lfs_t *lfs) {
         return err;
     }
 
-    // write a new superblock
     lfs_superblock_t superblock = {
         .version     = lfs_fs_disk_version(lfs),
         .block_size  = lfs->cfg->block_size,
@@ -4966,24 +4523,19 @@ static int lfs_fs_demove(lfs_t *lfs) {
         return 0;
     }
 
-    // Fix bad moves
     LFS_DEBUG("Fixing move {0x%"PRIx32", 0x%"PRIx32"} 0x%"PRIx16,
             lfs->gdisk.pair[0],
             lfs->gdisk.pair[1],
             lfs_tag_id(lfs->gdisk.tag));
 
-    // no other gstate is supported at this time, so if we found something else
-    // something most likely went wrong in gstate calculation
     LFS_ASSERT(lfs_tag_type3(lfs->gdisk.tag) == LFS_TYPE_DELETE);
 
-    // fetch and delete the moved entry
     lfs_mdir_t movedir;
     int err = lfs_dir_fetch(lfs, &movedir, lfs->gdisk.pair);
     if (err) {
         return err;
     }
 
-    // prep gstate and delete move id
     uint16_t moveid = lfs_tag_id(lfs->gdisk.tag);
     lfs_fs_prepmove(lfs, 0x3ff, NULL);
     err = lfs_dir_commit(lfs, &movedir, LFS_MKATTRS(
@@ -5002,31 +4554,20 @@ static int lfs_fs_deorphan(lfs_t *lfs, bool powerloss) {
         return 0;
     }
 
-    // Check for orphans in two separate passes:
-    // - 1 for half-orphans (relocations)
-    // - 2 for full-orphans (removes/renames)
-    //
-    // Two separate passes are needed as half-orphans can contain outdated
-    // references to full-orphans, effectively hiding them from the deorphan
-    // search.
-    //
+    // Два прохода: half-orphans (relocate), затем full-orphans (remove/rename); иначе full скрыт за half.
     int pass = 0;
     while (pass < 2) {
-        // Fix any orphans
         lfs_mdir_t pdir = {.split = true, .tail = {0, 1}};
         lfs_mdir_t dir;
         bool moreorphans = false;
 
-        // iterate over all directory directory entries
         while (!lfs_pair_isnull(pdir.tail)) {
             int err = lfs_dir_fetch(lfs, &dir, pdir.tail);
             if (err) {
                 return err;
             }
 
-            // check head blocks for orphans
             if (!pdir.split) {
-                // check if we have a parent
                 lfs_mdir_t parent;
                 lfs_stag_t tag = lfs_fs_parent(lfs, pdir.tail, &parent);
                 if (tag < 0 && tag != LFS_ERR_NOENT) {
@@ -5043,15 +4584,12 @@ static int lfs_fs_deorphan(lfs_t *lfs, bool powerloss) {
                     lfs_pair_fromle32(pair);
 
                     if (!lfs_pair_issync(pair, pdir.tail)) {
-                        // we have desynced
                         LFS_DEBUG("Fixing half-orphan "
                                 "{0x%"PRIx32", 0x%"PRIx32"} "
                                 "-> {0x%"PRIx32", 0x%"PRIx32"}",
                                 pdir.tail[0], pdir.tail[1], pair[0], pair[1]);
 
-                        // fix pending move in this pair? this looks like an
-                        // optimization but is in fact _required_ since
-                        // relocating may outdate the move.
+                        // Перенос pending move обязателен: relocate может устарить move.
                         uint16_t moveid = 0x3ff;
                         if (lfs_gstate_hasmovehere(&lfs->gstate, pdir.pair)) {
                             moveid = lfs_tag_id(lfs->gstate.tag);
@@ -5072,31 +4610,24 @@ static int lfs_fs_deorphan(lfs_t *lfs, bool powerloss) {
                             return state;
                         }
 
-                        // did our commit create more orphans?
                         if (state == LFS_OK_ORPHANED) {
                             moreorphans = true;
                         }
 
-                        // refetch tail
                         continue;
                     }
                 }
 
-                // note we only check for full orphans if we may have had a
-                // power-loss, otherwise orphans are created intentionally
-                // during operations such as lfs_mkdir
+                // Full-orphans проверять только после power-loss; иначе это намеренные orphan при mkdir.
                 if (pass == 1 && tag == LFS_ERR_NOENT && powerloss) {
-                    // we are an orphan
                     LFS_DEBUG("Fixing orphan {0x%"PRIx32", 0x%"PRIx32"}",
                             pdir.tail[0], pdir.tail[1]);
 
-                    // steal state
                     err = lfs_dir_getgstate(lfs, &dir, &lfs->gdelta);
                     if (err) {
                         return err;
                     }
 
-                    // steal tail
                     lfs_pair_tole32(dir.tail);
                     int state = lfs_dir_orphaningcommit(lfs, &pdir, LFS_MKATTRS(
                             {LFS_MKTAG(LFS_TYPE_TAIL + dir.split, 0x3ff, 8),
@@ -5106,12 +4637,10 @@ static int lfs_fs_deorphan(lfs_t *lfs, bool powerloss) {
                         return state;
                     }
 
-                    // did our commit create more orphans?
                     if (state == LFS_OK_ORPHANED) {
                         moreorphans = true;
                     }
 
-                    // refetch tail
                     continue;
                 }
             }
@@ -5122,7 +4651,6 @@ static int lfs_fs_deorphan(lfs_t *lfs, bool powerloss) {
         pass = moreorphans ? 0 : pass+1;
     }
 
-    // mark orphans as fixed
     return lfs_fs_preporphans(lfs, -lfs_gstate_getorphans(&lfs->gstate));
 }
 #endif
@@ -5150,18 +4678,15 @@ static int lfs_fs_forceconsistency(lfs_t *lfs) {
 
 #ifndef LFS_READONLY
 static int lfs_fs_mkconsistent_(lfs_t *lfs) {
-    // lfs_fs_forceconsistency does most of the work here
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
     }
 
-    // do we have any pending gstate?
     lfs_gstate_t delta = {0};
     lfs_gstate_xor(&delta, &lfs->gdisk);
     lfs_gstate_xor(&delta, &lfs->gstate);
     if (!lfs_gstate_iszero(&delta)) {
-        // lfs_dir_commit will implicitly write out any pending gstate
         lfs_mdir_t root;
         err = lfs_dir_fetch(lfs, &root, lfs->root);
         if (err) {
@@ -5195,23 +4720,17 @@ static lfs_ssize_t lfs_fs_size_(lfs_t *lfs) {
     return size;
 }
 
-// explicit garbage collection
 #ifndef LFS_READONLY
 static int lfs_fs_gc_(lfs_t *lfs) {
-    // force consistency, even if we're not necessarily going to write,
-    // because this function is supposed to take care of janitorial work
-    // isn't it?
+    // Форсируем consistency: это janitorial-функция.
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
         return err;
     }
 
-    // try to compact metadata pairs, note we can't really accomplish
-    // anything if compact_thresh doesn't at least leave a prog_size
-    // available
+    // Компактить mdir; если compact_thresh не оставляет prog_size — ничего не выйдет.
     if (lfs->cfg->compact_thresh
             < lfs->cfg->block_size - lfs->cfg->prog_size) {
-        // iterate over all mdirs
         lfs_mdir_t mdir = {.tail = {0, 1}};
         while (!lfs_pair_isnull(mdir.tail)) {
             err = lfs_dir_fetch(lfs, &mdir, mdir.tail);
@@ -5219,12 +4738,10 @@ static int lfs_fs_gc_(lfs_t *lfs) {
                 return err;
             }
 
-            // not erased? exceeds our compaction threshold?
             if (!mdir.erased || ((lfs->cfg->compact_thresh == 0)
                     ? mdir.off > lfs->cfg->block_size - lfs->cfg->block_size/8
                     : mdir.off > lfs->cfg->compact_thresh)) {
-                // the easiest way to trigger a compaction is to mark
-                // the mdir as unerased and add an empty commit
+                // Триггер компактирования: mdir не стёрт + пустой commit.
                 mdir.erased = false;
                 err = lfs_dir_commit(lfs, &mdir, NULL, 0);
                 if (err) {
@@ -5234,7 +4751,6 @@ static int lfs_fs_gc_(lfs_t *lfs) {
         }
     }
 
-    // try to populate the lookahead buffer, unless it's already full
     if (lfs->lookahead.size < lfs_min(
             8 * lfs->cfg->lookahead_size,
             lfs->block_count)) {
@@ -5268,7 +4784,7 @@ static int lfs_fs_grow_(lfs_t *lfs, lfs_size_t block_count) {
 
     
 #ifndef LFS_SHRINKNONRELOCATING
-    // shrinking is not supported
+    // Сжатие не поддерживается.
     LFS_ASSERT(block_count >= lfs->block_count);
 #endif
 #ifdef LFS_SHRINKNONRELOCATING
@@ -5282,14 +4798,12 @@ static int lfs_fs_grow_(lfs_t *lfs, lfs_size_t block_count) {
 
     lfs->block_count = block_count;
 
-    // fetch the root
     lfs_mdir_t root;
     err = lfs_dir_fetch(lfs, &root, lfs->root);
     if (err) {
         return err;
     }
 
-    // update the superblock
     lfs_superblock_t superblock;
     lfs_stag_t tag = lfs_dir_get(lfs, &root, LFS_MKTAG(0x7ff, 0x3ff, 0),
             LFS_MKTAG(LFS_TYPE_INLINESTRUCT, 0, sizeof(superblock)),
@@ -5312,28 +4826,18 @@ static int lfs_fs_grow_(lfs_t *lfs, lfs_size_t block_count) {
 #endif
 
 #ifdef LFS_MIGRATE
-////// Migration from littelfs v1 below this //////
 
-/// Version info ///
 
-// Software library version
-// Major (top-nibble), incremented on backwards incompatible changes
-// Minor (bottom-nibble), incremented on feature additions
 #define LFS1_VERSION 0x00010007
 #define LFS1_VERSION_MAJOR (0xffff & (LFS1_VERSION >> 16))
 #define LFS1_VERSION_MINOR (0xffff & (LFS1_VERSION >>  0))
 
-// Version of On-disk data structures
-// Major (top-nibble), incremented on backwards incompatible changes
-// Minor (bottom-nibble), incremented on feature additions
 #define LFS1_DISK_VERSION 0x00010001
 #define LFS1_DISK_VERSION_MAJOR (0xffff & (LFS1_DISK_VERSION >> 16))
 #define LFS1_DISK_VERSION_MINOR (0xffff & (LFS1_DISK_VERSION >>  0))
 
 
-/// v1 Definitions ///
 
-// File types
 enum lfs1_type {
     LFS1_TYPE_REG        = 0x11,
     LFS1_TYPE_DIR        = 0x22,
@@ -5394,15 +4898,13 @@ typedef struct lfs1_superblock {
 } lfs1_superblock_t;
 
 
-/// Low-level wrappers v1->v2 ///
 static void lfs1_crc(uint32_t *crc, const void *buffer, size_t size) {
     *crc = lfs_crc(*crc, buffer, size);
 }
 
 static int lfs1_bd_read(lfs_t *lfs, lfs_block_t block,
         lfs_off_t off, void *buffer, lfs_size_t size) {
-    // if we ever do more than writes to alternating pairs,
-    // this may need to consider pcache
+    // При записи в разные пары может понадобиться pcache.
     return lfs_bd_read(lfs, &lfs->pcache, &lfs->rcache, size,
             block, off, buffer, size);
 }
@@ -5423,7 +4925,6 @@ static int lfs1_bd_crc(lfs_t *lfs, lfs_block_t block,
 }
 
 
-/// Endian swapping functions ///
 static void lfs1_dir_fromle32(struct lfs1_disk_dir *d) {
     d->rev     = lfs_fromle32(d->rev);
     d->size    = lfs_fromle32(d->size);
@@ -5457,18 +4958,16 @@ static void lfs1_superblock_fromle32(struct lfs1_disk_superblock *d) {
 }
 
 
-///// Metadata pair and directory operations ///
 static inline lfs_size_t lfs1_entry_size(const lfs1_entry_t *entry) {
     return 4 + entry->d.elen + entry->d.alen + entry->d.nlen;
 }
 
 static int lfs1_dir_fetch(lfs_t *lfs,
         lfs1_dir_t *dir, const lfs_block_t pair[2]) {
-    // copy out pair, otherwise may be aliasing dir
+    // Копируем пару: иначе возможен алиасинг с dir.
     const lfs_block_t tpair[2] = {pair[0], pair[1]};
     bool valid = false;
 
-    // check both blocks for the most recent revision
     for (int i = 0; i < 2; i++) {
         struct lfs1_disk_dir test;
         int err = lfs1_bd_read(lfs, tpair[i], 0, &test, sizeof(test));
@@ -5508,7 +5007,6 @@ static int lfs1_dir_fetch(lfs_t *lfs,
 
         valid = true;
 
-        // setup dir in case it's valid
         dir->pair[0] = tpair[(i+0) % 2];
         dir->pair[1] = tpair[(i+1) % 2];
         dir->off = sizeof(dir->d);
@@ -5553,13 +5051,11 @@ static int lfs1_dir_next(lfs_t *lfs, lfs1_dir_t *dir, lfs1_entry_t *entry) {
     return 0;
 }
 
-/// littlefs v1 specific operations ///
 int lfs1_traverse(lfs_t *lfs, int (*cb)(void*, lfs_block_t), void *data) {
     if (lfs_pair_isnull(lfs->lfs1->root)) {
         return 0;
     }
 
-    // iterate over metadata pairs
     lfs1_dir_t dir;
     lfs1_entry_t entry;
     lfs_block_t cwd[2] = {0, 1};
@@ -5577,7 +5073,6 @@ int lfs1_traverse(lfs_t *lfs, int (*cb)(void*, lfs_block_t), void *data) {
             return err;
         }
 
-        // iterate over contents
         while (dir.off + sizeof(entry.d) <= (0x7fffffff & dir.d.size)-4) {
             err = lfs1_bd_read(lfs, dir.pair[0], dir.off,
                     &entry.d, sizeof(entry.d));
@@ -5596,7 +5091,7 @@ int lfs1_traverse(lfs_t *lfs, int (*cb)(void*, lfs_block_t), void *data) {
             }
         }
 
-        // we also need to check if we contain a threaded v2 directory
+        // Проверить вложенный v2-каталог.
         lfs_mdir_t dir2 = {.split=true, .tail={cwd[0], cwd[1]}};
         while (dir2.split) {
             err = lfs_dir_fetch(lfs, &dir2, dir2.tail);
@@ -5628,14 +5123,12 @@ static int lfs1_moved(lfs_t *lfs, const void *e) {
         return 0;
     }
 
-    // skip superblock
     lfs1_dir_t cwd;
     int err = lfs1_dir_fetch(lfs, &cwd, (const lfs_block_t[2]){0, 1});
     if (err) {
         return err;
     }
 
-    // iterate over all directory directory entries
     lfs1_entry_t entry;
     while (!lfs_pair_isnull(cwd.d.tail)) {
         err = lfs1_dir_fetch(lfs, &cwd, cwd.d.tail);
@@ -5663,7 +5156,6 @@ static int lfs1_moved(lfs_t *lfs, const void *e) {
     return false;
 }
 
-/// Filesystem operations ///
 static int lfs1_mount(lfs_t *lfs, struct lfs1 *lfs1,
         const struct lfs_config *cfg) {
     int err = 0;
@@ -5677,13 +5169,11 @@ static int lfs1_mount(lfs_t *lfs, struct lfs1 *lfs1,
         lfs->lfs1->root[0] = LFS_BLOCK_NULL;
         lfs->lfs1->root[1] = LFS_BLOCK_NULL;
 
-        // setup free lookahead
         lfs->lookahead.start = 0;
         lfs->lookahead.size = 0;
         lfs->lookahead.next = 0;
         lfs_alloc_ckpoint(lfs);
 
-        // load superblock
         lfs1_dir_t dir;
         lfs1_superblock_t superblock;
         err = lfs1_dir_fetch(lfs, &dir, (const lfs_block_t[2]){0, 1});
@@ -5731,11 +5221,10 @@ static int lfs1_unmount(lfs_t *lfs) {
     return lfs_deinit(lfs);
 }
 
-/// v1 migration ///
 static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
     struct lfs1 lfs1;
 
-    // Indeterminate filesystem size not allowed for migration.
+    // Неопределённый размер ФС не годится для миграции.
     LFS_ASSERT(cfg->block_count != 0);
 
     int err = lfs1_mount(lfs, &lfs1, cfg);
@@ -5744,20 +5233,16 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
     }
 
     {
-        // iterate through each directory, copying over entries
-        // into new directory
         lfs1_dir_t dir1;
         lfs_mdir_t dir2;
         dir1.d.tail[0] = lfs->lfs1->root[0];
         dir1.d.tail[1] = lfs->lfs1->root[1];
         while (!lfs_pair_isnull(dir1.d.tail)) {
-            // iterate old dir
             err = lfs1_dir_fetch(lfs, &dir1, dir1.d.tail);
             if (err) {
                 goto cleanup;
             }
 
-            // create new dir and bind as temporary pretend root
             err = lfs_dir_alloc(lfs, &dir2);
             if (err) {
                 goto cleanup;
@@ -5785,7 +5270,7 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
                     break;
                 }
 
-                // check that entry has not been moved
+                // Проверить, что запись не перенесена.
                 if (entry1.d.type & 0x80) {
                     int moved = lfs1_moved(lfs, &entry1.d.u);
                     if (moved < 0) {
@@ -5800,7 +5285,6 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
                     entry1.d.type &= ~0x80;
                 }
 
-                // also fetch name
                 char name[LFS_NAME_MAX+1];
                 memset(name, 0, sizeof(name));
                 err = lfs1_bd_read(lfs, dir1.pair[0],
@@ -5812,7 +5296,6 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
 
                 bool isdir = (entry1.d.type == LFS1_TYPE_DIR);
 
-                // create entry in new dir
                 err = lfs_dir_fetch(lfs, &dir2, lfs->root);
                 if (err) {
                     goto cleanup;
@@ -5843,7 +5326,6 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
             }
 
             if (!lfs_pair_isnull(dir1.d.tail)) {
-                // find last block and update tail to thread into fs
                 err = lfs_dir_fetch(lfs, &dir2, lfs->root);
                 if (err) {
                     goto cleanup;
@@ -5865,8 +5347,7 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
                 }
             }
 
-            // Copy over first block to thread into fs. Unfortunately
-            // if this fails there is not much we can do.
+            // Если перенос первого блока не удался — уже ничего не сделать.
             LFS_DEBUG("Migrating {0x%"PRIx32", 0x%"PRIx32"} "
                         "-> {0x%"PRIx32", 0x%"PRIx32"}",
                     lfs->root[0], lfs->root[1], dir1.head[0], dir1.head[1]);
@@ -5904,7 +5385,7 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
             }
         }
 
-        // Create new superblock. This marks a successful migration!
+        // Новый superblock означает успешную миграцию.
         err = lfs1_dir_fetch(lfs, &dir1, (const lfs_block_t[2]){0, 1});
         if (err) {
             goto cleanup;
@@ -5940,13 +5421,12 @@ static int lfs_migrate_(lfs_t *lfs, const struct lfs_config *cfg) {
             goto cleanup;
         }
 
-        // sanity check that fetch works
         err = lfs_dir_fetch(lfs, &dir2, (const lfs_block_t[2]){0, 1});
         if (err) {
             goto cleanup;
         }
 
-        // force compaction to prevent accidentally mounting v1
+        // Форсируем компактирование, чтобы старый v1 не смонтировался.
         dir2.erased = false;
         err = lfs_dir_commit(lfs, &dir2, NULL, 0);
         if (err) {
@@ -5962,11 +5442,8 @@ cleanup:
 #endif
 
 
-/// Public API wrappers ///
 
-// Here we can add tracing/thread safety easily
 
-// Thread-safe wrappers if enabled
 #ifdef LFS_THREADSAFE
 #define LFS_LOCK(cfg)   cfg->lock(cfg)
 #define LFS_UNLOCK(cfg) cfg->unlock(cfg)
@@ -5975,7 +5452,6 @@ cleanup:
 #define LFS_UNLOCK(cfg) ((void)cfg)
 #endif
 
-// Public API
 #ifndef LFS_READONLY
 int lfs_format(lfs_t *lfs, const struct lfs_config *cfg) {
     int err = LFS_LOCK(cfg);

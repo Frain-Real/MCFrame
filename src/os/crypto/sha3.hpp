@@ -1,28 +1,4 @@
-// crypto/sha3.hpp
-// ---------------------------------------------------------------------------
 // SHA-3 (FIPS 202) и SHAKE — губка Keccak-f[1600].
-//
-// ЧТО БЫЛО ИСПРАВЛЕНО:
-//   1. В перестановке Keccak не инициализировался элемент B[0][0]: шаг Chi
-//      читал неинициализированную локальную матрицу, то есть результат зависел
-//      от содержимого стека (и от сборки к сборке). Теперь состояние — плоский
-//      массив 25 дорожек, и Rho/Pi обходит все дорожки, кроме (0,0), которая
-//      переносится без сдвига явно.
-//   2. «Склеенное» состояние губки: pad_and_absorb_last_block() не сбрасывал
-//      blockLen, а shake_squeeze() решал, нужен ли padding, по эвристике
-//      `state[0][0] == 0` — повторный squeeze давал мусор, а пустое сообщение
-//      с нулевым состоянием приводил к повторному padding'у. Теперь есть явные
-//      фазы (absorbing/squeezing) и позиция выдачи.
-//   3. Неверный набор параметров (например, SHAKE с outputBits == 192) не
-//      диагностировался: rate оставался нулевым, и keccak_absorb() крутился в
-//      бесконечном цикле (copy_len == 0, len не убывает). Теперь параметры
-//      проверяются статически на этапе компиляции.
-//   4. Макрос ROTL64(x, n) ломался при n == 0 (сдвиг на 64 бита — UB) и
-//      протекал в чужие единицы трансляции; заменён на constexpr-функцию.
-//   5. Доступ к дорожкам при выдаче результата был через [5][5] с ручным
-//      пересчётом индексов — источник ошибок; теперь index = x + 5y в одном
-//      месте.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "crypto_utils.hpp"
@@ -34,16 +10,14 @@ namespace embed {
 namespace crypto {
 namespace detail {
 
-/// Перестановка Keccak-f[1600] и состояние губки (общее для SHA-3 и SHAKE).
+/// Перестановка Keccak-f[1600] и состояние губки.
 class KeccakState {
 public:
     static constexpr Size StateBytes = 200u;   // 1600 бит
     static constexpr Size MaxRate    = 168u;   // SHAKE128: (1600 - 256) / 8
 
 protected:
-    /// Подготовить губку к впитыванию.
-    /// @param rate_bytes скорость (rate) в байтах.
-    /// @param suffix     байт дополнения: 0x06 для SHA-3, 0x1F для SHAKE.
+    /// rate_bytes — скорость в байтах; suffix: 0x06 для SHA-3, 0x1F для SHAKE.
     void keccak_init(Size rate_bytes, uint8_t suffix) noexcept {
         for (int i = 0; i < 25; ++i) {
             state_[i] = 0u;
@@ -62,7 +36,7 @@ protected:
         if (data == nullptr || len == 0u) {
             return;
         }
-        // После начала выдачи впитывать нельзя: губка уже «отжата».
+        // После начала выдачи впитывать нельзя.
         if (squeezing_) {
             return;
         }
@@ -83,7 +57,7 @@ protected:
         }
     }
 
-    /// Дополнение (pad10*1) и впитывание последнего блока.
+    /// pad10*1 и впитывание последнего блока.
     void keccak_pad() noexcept {
         block_[block_fill_] = suffix_;
         for (Size i = block_fill_ + 1u; i < rate_; ++i) {
@@ -97,7 +71,7 @@ protected:
         squeezing_   = true;
     }
 
-    /// Выдать len байт из губки (можно вызывать несколько раз подряд).
+    /// Выдать len байт (можно вызывать несколько раз подряд).
     void keccak_squeeze(uint8_t* out, Size len) noexcept {
         if (out == nullptr || len == 0u) {
             return;
@@ -128,9 +102,9 @@ protected:
 private:
     uint64_t state_[25];            // дорожки: state_[x + 5y]
     uint8_t  block_[StateBytes];
-    Size     rate_;                 // байт на блок (скорость)
-    Size     block_fill_;           // сколько байт накоплено до rate_
-    Size     squeeze_pos_;          // выдано байт из текущего блока
+    Size     rate_;                 // байт на блок
+    Size     block_fill_;
+    Size     squeeze_pos_;
     uint8_t  suffix_;
     bool     squeezing_;
 
@@ -171,7 +145,6 @@ private:
         uint64_t c[5];
 
         for (int round = 0; round < 24; ++round) {
-            // Theta
             for (int x = 0; x < 5; ++x) {
                 c[x] = state_[x] ^ state_[x + 5] ^ state_[x + 10] ^
                        state_[x + 15] ^ state_[x + 20];
@@ -183,9 +156,8 @@ private:
                 }
             }
 
-            // Rho + Pi. Дорожка (0,0) остаётся на месте без сдвига,
-            // остальные 24 обходятся циклом — так не остаётся «забытых»
-            // элементов (прежний вариант не заполнял B[0][0]).
+            // Rho + Pi: дорожка (0,0) остаётся на месте, остальные 24
+            // обходятся циклом — ни один элемент не пропускается.
             uint64_t carried = state_[1];
             for (int i = 0; i < 24; ++i) {
                 const uint32_t lane = pi_lane[i];
@@ -194,7 +166,6 @@ private:
                 carried      = tmp;
             }
 
-            // Chi
             for (int y = 0; y < 25; y += 5) {
                 for (int x = 0; x < 5; ++x) {
                     c[x] = state_[y + x];
@@ -204,7 +175,6 @@ private:
                 }
             }
 
-            // Iota
             state_[0] ^= round_constants[round];
         }
     }
@@ -212,15 +182,7 @@ private:
 
 } // namespace detail
 
-/**
- * @brief SHA-3 с фиксированной длиной дайджеста (FIPS 202).
- * @tparam DigestBits 224, 256, 384 или 512.
- *
- * @code
- *   uint8_t d[embed::crypto::Sha3_256::DigestSize];
- *   embed::crypto::Sha3_256::hash(buf, len, d);
- * @endcode
- */
+/// SHA-3 с фиксированной длиной дайджеста; DigestBits = 224/256/384/512.
 template <unsigned DigestBits>
 class Sha3 : public detail::KeccakState {
     static_assert(DigestBits == 224u || DigestBits == 256u ||
@@ -238,9 +200,8 @@ public:
 
     void update(const void* data, Size len) noexcept { keccak_absorb(data, len); }
 
-    /// Записать дайджест (DigestSize байт) и вернуть объект в исходное
-    /// состояние. Повторный вызов без нового update() даст дайджест пустого
-    /// сообщения — это осознанное поведение (как у Sha2).
+    /// Записать DigestSize байт и сбросить; повторный finalize без update()
+    /// даёт дайджест пустого сообщения (как у Sha2).
     void finalize(uint8_t* digest) noexcept {
         if (digest == nullptr) {
             return;
@@ -257,13 +218,7 @@ public:
     }
 };
 
-/**
- * @brief SHAKE128/SHAKE256 — функция с расширяемым выходом (XOF).
- * @tparam SecurityBits 128 или 256.
- *
- * squeeze() можно вызывать многократно: поток продолжается, а не начинается
- * заново (прежняя версия на втором вызове дополняла губку повторно).
- */
+/// SHAKE128/256 (XOF): squeeze() можно вызывать многократно, поток продолжается.
 template <unsigned SecurityBits>
 class Shake : public detail::KeccakState {
     static_assert(SecurityBits == 128u || SecurityBits == 256u,
@@ -289,7 +244,6 @@ public:
         keccak_squeeze(out, len);
     }
 
-    /// Однократный расчёт XOF.
     static void hash(const void* data, Size len,
                      uint8_t* out, Size out_len) noexcept {
         Shake<SecurityBits> h;

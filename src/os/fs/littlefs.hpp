@@ -1,11 +1,5 @@
-// os/fs/littlefs.hpp
-// ---------------------------------------------------------------------------
-// littlefs 2.x adapter. lfs.c/lfs.h/lfs_util.h входят в src/os/fs и
-// собираются с LFS_NO_MALLOC: все буферы статические.
-//
-// BlockSize — размер erase-блока (SD: 512; NOR/Flash: 4096). LittleFs<4096>
-// создаёт три буфера по 4 КБ; по умолчанию 512.
-// ---------------------------------------------------------------------------
+// Адаптер littlefs 2.x с LFS_NO_MALLOC: все буферы статические.
+// BlockSize — размер erase-блока (SD: 512; NOR/Flash: 4096).
 #pragma once
 
 #include "block_device.hpp"
@@ -134,8 +128,7 @@ private:
         cfg_.erase = &LittleFs::erase_cb;
         cfg_.sync = &LittleFs::sync_cb;
         cfg_.read_size = BlockSize;
-        // littlefs должен уметь дописывать CRC/pad в конец metadata-блока;
-        // prog_size == block_size не оставляет места для этого.
+        // prog_size == block_size не оставляет места для CRC/pad metadata-блока.
         cfg_.prog_size = 1u;
         cfg_.block_size = BlockSize;
         cfg_.block_count = dev.block_count();
@@ -185,8 +178,7 @@ private:
         const Status er = self->device()->erase(static_cast<uint32_t>(block), 1u);
         if (er == Status::Ok) return 0;
         if (er != Status::NotSupported) return LFS_ERR_IO;
-        // Fallback для SD/RAM: перезапись 0xFF. Для NOR нужен реальный
-        // erase(), иначе littlefs будет работать некорректно.
+        // Fallback для SD/RAM — перезапись 0xFF; для NOR нужен реальный erase().
         for (lfs_size_t i = 0u; i < BlockSize; ++i) self->tmp_[i] = 0xFFu;
         return self->device()->write(static_cast<uint32_t>(block), self->tmp_, 1u)
             == Status::Ok ? 0 : LFS_ERR_IO;

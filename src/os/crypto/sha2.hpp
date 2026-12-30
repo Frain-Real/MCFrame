@@ -1,30 +1,4 @@
-// crypto/sha2.hpp
-// ---------------------------------------------------------------------------
-// SHA-2: SHA-224/256/384/512 и SHA-512/224, SHA-512/256 (FIPS 180-4).
-//
-// ЧТО БЫЛО ИСПРАВЛЕНО:
-//   1. Таблицы констант. K256 совпадала с эталоном только до 45-го слова,
-//      K512 — до 19-го, дальше шёл мусор (в K512 вообще было 92 слова вместо
-//      80). SHA-256/512 считали неправильный хэш на любых данных, для
-//      которых нужно больше одного раунда сверх первых.
-//   2. Начальные значения SHA-512/224 были выдуманы целиком, у SHA-512/256
-//      неверны последние два слова. Оба варианта давали неверный дайджест.
-//   3. Усечение дайджеста не выполнялось вообще: SHA224::finalize() отдавала
-//      28-байтовый буфер, а SHA256_Family::get_digest_bytes() писала в него
-//      32 байта — переполнение буфера вызывающего (портил стек). То же для
-//      SHA-512/224 (28 из 64) и SHA-512/256 (32 из 64).
-//   4. Наследование с чисто виртуальными функциями в КОНСТРУКТОРЕ базового
-//      класса: SHA2_Base() вызывал init() → init_hash_values(), то есть
-//      виртуальный вызов в конструкторе базового класса, который для
-//      производного объекта попадает в базовую версию. Заменено на
-//      статический полиморфизм (шаблон по варианту) — виртуальных функций
-//      нет, размер объекта меньше, вызовы разворачиваются на этапе компиляции.
-//   5. Длина сообщения хранилась только в 64 битах, из-за чего у семейства
-//      SHA-512 старшие 8 байт поля длины были прибиты к нулю. Теперь длина —
-//      128-битная (две пары 64-битных счётчиков).
-//   6. Базовый класс не был защищён от повторного finalize()/update() после
-//      finalize(): состояние сбрасывалось в init(), и это было неявно.
-// ---------------------------------------------------------------------------
+// SHA-2 (FIPS 180-4): SHA-224/256/384/512 и SHA-512/224, SHA-512/256.
 #pragma once
 
 #include "crypto_utils.hpp"
@@ -199,21 +173,8 @@ struct Sha2Traits<Sha2Variant::Sha512_256> : Sha2Traits<Sha2Variant::Sha512> {
     };
 };
 
-/**
- * @brief SHA-2 выбранного варианта.
- *
- * Использование:
- * @code
- *   embed::crypto::Sha256 h;
- *   h.update(buf, len);
- *   uint8_t digest[embed::crypto::Sha256::DigestSize];
- *   h.finalize(digest);
- * @endcode
- *
- * Дайджест пишется РОВНО DigestSize байт: буфер вызывающего не переполняется.
- * После finalize() объект возвращается в исходное состояние и пригоден для
- * следующего сообщения.
- */
+/// SHA-2 выбранного варианта. Дайджест пишется ровно DigestSize байт;
+/// после finalize() объект сброшен и пригоден для следующего сообщения.
 template <Sha2Variant V>
 class Sha2 {
 public:
@@ -225,7 +186,7 @@ public:
 
     Sha2() noexcept { reset(); }
 
-    /// Начальное состояние (можно переиспользовать объект без пересоздания).
+    /// Вернуть начальное состояние.
     void reset() noexcept {
         for (int i = 0; i < 8; ++i) {
             h_[i] = Traits::H[i];
@@ -282,7 +243,7 @@ public:
         const uint64_t bits_lo = bytes_lo_ << 3;
         const uint64_t bits_hi = (bytes_hi_ << 3) | (bytes_lo_ >> 61);
 
-        // 1. Бит '1' + нули; если места под длину не осталось — ещё блок.
+        // Бит '1' + нули; если места под длину не осталось — ещё блок.
         buffer_[buffer_fill_++] = 0x80u;
         const Size length_field = Traits::Is64Bit ? 16u : 8u;
         if (buffer_fill_ > BlockSize - length_field) {
@@ -293,8 +254,7 @@ public:
         utilities::fast_memset(buffer_ + buffer_fill_, 0,
                                BlockSize - length_field - buffer_fill_);
 
-        // 2. Длина сообщения в битах, big-endian. У семейства SHA-512 поле
-        //    128-битное, поэтому пишутся обе половины.
+        // Длина в битах big-endian; у SHA-512 поле 128-битное (обе половины).
         if (Traits::Is64Bit) {
             store_be64(bits_hi, buffer_ + BlockSize - 16u);
         }
@@ -302,7 +262,7 @@ public:
 
         transform(buffer_);
 
-        // 3. Дайджест — старшие DigestSize байт состояния, big-endian.
+        // Дайджест — старшие DigestSize байт состояния, big-endian.
         uint8_t full[64];
         for (int i = 0; i < 8; ++i) {
             if constexpr (Traits::Is64Bit) {
@@ -317,7 +277,6 @@ public:
         reset();
     }
 
-    /// Однократный расчёт: hash(data, len, digest).
     static void hash(const void* data, Size len, uint8_t* digest) noexcept {
         Sha2<V> h;
         h.update(data, len);
@@ -345,7 +304,6 @@ private:
         return (x & y) ^ (x & z) ^ (y & z);
     }
 
-    /// Σ0 (старшая сигма) для раунда сжатия.
     static constexpr StateWord big_sigma0(StateWord x) noexcept {
         if constexpr (Traits::Is64Bit) {
             return rotr(x, 28u) ^ rotr(x, 34u) ^ rotr(x, 39u);
@@ -354,7 +312,6 @@ private:
         }
     }
 
-    /// Σ1 (старшая сигма) для раунда сжатия.
     static constexpr StateWord big_sigma1(StateWord x) noexcept {
         if constexpr (Traits::Is64Bit) {
             return rotr(x, 14u) ^ rotr(x, 18u) ^ rotr(x, 41u);
@@ -363,7 +320,6 @@ private:
         }
     }
 
-    /// σ0 (младшая сигма) для разворачивания расписания сообщения.
     static constexpr StateWord small_sigma0(StateWord x) noexcept {
         if constexpr (Traits::Is64Bit) {
             return rotr(x, 1u) ^ rotr(x, 8u) ^ (x >> 7u);
@@ -372,7 +328,6 @@ private:
         }
     }
 
-    /// σ1 (младшая сигма) для разворачивания расписания сообщения.
     static constexpr StateWord small_sigma1(StateWord x) noexcept {
         if constexpr (Traits::Is64Bit) {
             return rotr(x, 19u) ^ rotr(x, 61u) ^ (x >> 6u);
@@ -381,7 +336,6 @@ private:
         }
     }
 
-    /// Обработать один блок (BlockSize байт).
     void transform(const uint8_t* block) noexcept {
         StateWord w[Traits::Rounds];
         constexpr Size word_bytes = sizeof(StateWord);
@@ -430,7 +384,6 @@ using Sha512     = Sha2<Sha2Variant::Sha512>;
 using Sha512_224 = Sha2<Sha2Variant::Sha512_224>;
 using Sha512_256 = Sha2<Sha2Variant::Sha512_256>;
 
-// Однократные обёртки.
 inline void sha224(const void* data, Size len, uint8_t digest[28]) noexcept {
     Sha224::hash(data, len, digest);
 }

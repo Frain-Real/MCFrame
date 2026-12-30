@@ -1,28 +1,9 @@
-// crypto/ecies.hpp
-// ---------------------------------------------------------------------------
-// Гибридное шифрование на ECDH: эфемерный ключ + производные ключи
-// (KDF на SHA-256) + HMAC-SHA256 для целостности.
+// Гибридное шифрование ECDH: эфемерный ключ, KDF и HMAC на SHA-256.
 //
-// ЧТО БЫЛО ИСПРАВЛЕНО: прежние SoftECC::Encrypt/Decrypt шифровали данные
-// XOR'ом с общим секретом, повторяя 32-байтовый ключ по кругу:
-//   output[64 + i] = input[i] ^ sym_key[i % 32];
-// Это не шифрование, а «одноразовый блокнот с повторяющимся ключом»:
-// одинаковые блоки открытого текста дают одинаковый шифротекст
-// (гамма восстанавливается по двум сообщениям), плюс нет никакой проверки
-// целостности — подмена шифротекста не обнаруживается. Здесь общий секрет
-// проходит через KDF с привязкой к обоим открытым ключам, гамма никогда не
-// повторяется, а тег HMAC ловит любое изменение.
-//
-// Формат сообщения:
-//   eph_x[32] || eph_y[32] || ciphertext[len] || tag[32]
-//
-// Ключи:
-//   Z    = x-координата(d_эфемерный · Q_получателя)   (obaja стороны)
-//   ctx  = Z || eph_pub || Q_получателя
+// Формат: eph_x[32] || eph_y[32] || ciphertext[len] || tag[32]
+//   Z = x(d_эфемерный · Q_получателя); ctx = Z || eph_pub || Q_получателя
 //   Kenc = SHA-256(0x01 || ctx), Kmac = SHA-256(0x02 || ctx)
-//   гамма_j = SHA-256(Kenc || be32(j)), j = 0, 1, 2, ...
-//   tag  = HMAC-SHA256(Kmac, eph_pub || ciphertext)
-// ---------------------------------------------------------------------------
+//   гамма_j = SHA-256(Kenc || be32(j)), tag = HMAC-SHA256(Kmac, eph_pub || ciphertext)
 #pragma once
 
 #include "ecc.hpp"
@@ -90,11 +71,7 @@ public:
         return true;
     }
 
-    /**
-     * @brief Зашифровать сообщение для получателя.
-     * @param rng       CSPRNG для эфемерного ключа (обязателен).
-     * @param recipient Публичный ключ получателя (проверяется на кривой).
-     */
+    /// rng — CSPRNG для эфемерного ключа; recipient проверяется на кривой.
     static Status encrypt(Rng& rng, const Point& recipient,
                           const uint8_t* plain, Size plain_len,
                           uint8_t* out, Size out_cap, Size* out_len) noexcept {
@@ -132,9 +109,7 @@ public:
         uint8_t* cipher = out + PublicKeyBytes;
         keystream_xor(kenc, cipher, plain, plain_len);
 
-        // Тег покрывает эфемерный ключ и шифротекст: любая подмена
-        // обнаруживается до расшифрования. HMAC потоковый — склеивать
-        // сообщение в памяти не нужно.
+        // Тег покрывает eph_pub и шифротекст; HMAC потоковый.
         uint8_t tag[TagBytes];
         {
             HmacSha256 mac(kmac, sizeof(kmac));
@@ -222,7 +197,6 @@ public:
         return Status::Ok;
     }
 
-    /// Публичный ключ этого объекта (из приватного).
     bool public_key(Point& out) const noexcept {
         return Dh::compute_public_key(private_key_, out);
     }
