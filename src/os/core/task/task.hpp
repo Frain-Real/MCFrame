@@ -374,6 +374,24 @@ namespace embed {
             return t;
         }
 
+        /// Восстановить порядок после изменения приоритета уже стоящей в
+        /// очереди задачи. Устойчиво: равные приоритеты сохраняют FIFO.
+        /// Вызывать под критической секцией (очередь не потокобезопасна).
+        void resort() noexcept {
+            TaskHandler remaining = head_;
+            head_  = nullptr;
+            count_ = 0u;
+            while (remaining != nullptr) {
+                TaskHandler t = remaining;
+                remaining = t->wait_next_;
+                t->wait_next_  = nullptr;
+                t->wait_prev_  = nullptr;
+                t->wait_queue_ = nullptr;
+                t->wait_depth_ = 0u;
+                (void)push(t);
+            }
+        }
+
         bool contains(const TaskHandler t) const noexcept {
             return t != nullptr && t->wait_queue_ == this;
         }

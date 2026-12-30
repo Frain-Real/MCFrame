@@ -228,6 +228,25 @@ void test_wait_queue() {
     check("remove(a)", q.remove(&a));
     check("remove(a) повторно — false", !q.remove(&a));
     check("очередь пуста после remove", q.empty());
+
+    // Смена приоритета уже стоящей в очереди задачи не должна оставлять
+    // её на старом месте: resort() восстанавливает порядок, сохраняя FIFO
+    // внутри равных приоритетов.
+    check("повторный push(a) для resort", q.push(&a));
+    check("push(b) для resort", q.push(&b));
+    check("push(c) для resort", q.push(&c));
+    a.priority_ = 0u;
+    q.resort();
+    check("resort: a поднялся в начало", q.front() == &a);
+    check_eq<unsigned>("resort: размер не изменился",
+                       static_cast<unsigned>(q.size()), 3u);
+    a.priority_ = 9u;
+    q.resort();
+    check("resort: a опустился в конец", q.front() == &b);
+    check_eq<unsigned long long>("resort: FIFO b -> c",
+          static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(b.wait_next_)),
+          static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(&c)));
+    while (!q.empty()) (void)q.pop_highest();
 }
 
 #if MCFRAME_TEST_HOOKS
@@ -348,6 +367,19 @@ void test_scheduler_objects() {
     check("block_on видит pending и не засыпает",
           s.block_on(nullptr, 5u) == Status::Ok && low.is_running());
     check("... старый timed_out сброшен", !low.timed_out());
+
+    // ── Смена приоритета ждущей задачи перестраивает очередь ожидания ──
+    embed::wait_queue wq;
+    static task other;
+    check("other init", other.init(&body, nullptr, "other", 96u, 1u) == Status::Ok);
+    check("wq push(other)", wq.push(&other));
+    check("wq push(low)", wq.push(&low));
+    check("первым идёт other", wq.front() == &other);
+    check("set_priority(low, 0)", s.set_priority(&low, 0u) == Status::Ok);
+    check("после смены приоритета low в начале очереди", wq.front() == &low);
+    check("set_priority(low, 5)", s.set_priority(&low, 5u) == Status::Ok);
+    check("после понижения other снова первый", wq.front() == &other);
+    while (!wq.empty()) (void)wq.pop_highest();
 
     // ── Семафор: очередь ожидания и сигнал ──
     embed::semaphore<embed::sem_type::binary> sem;

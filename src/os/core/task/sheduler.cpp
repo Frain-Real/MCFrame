@@ -551,6 +551,9 @@ Status scheduler::set_priority_locked(TaskHandler t, uint32_t priority,
             check_preempt(cores_[core]);
         }
     }
+    // Если задача ждёт на объекте (мьютекс/семафор/очередь), её место в
+    // очереди ожидания определяется приоритетом — переставляем.
+    if (t->wait_queue_ != nullptr) t->wait_queue_->resort();
     return Status::Ok;
 }
 
