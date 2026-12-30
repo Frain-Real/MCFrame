@@ -52,17 +52,24 @@ elseif(MCU_TARGET STREQUAL "stm32g4")
     set(_layout_meta_backup "4K")
 else()
     set(_layout_boot "20K")
-    set(_layout_slot "52K")
     set(_layout_total "128K")
-    set(_layout_meta_backup "0K")
     # F1 flat не имеет OTA-загрузчика, но может иметь NVS. Чтобы не
-    # пересекаться, делим последние 4 КБ: NVS 2K + meta 2K. F1 slot
-    # по-прежнему отдаёт все 4 КБ под meta.
+    # пересекаться, делим хвост: слоты 50K+50K, NVS 2K, meta 2K и
+    # backup 2K. Обычный F1/mock: слоты 52K+52K, meta 2K и backup 2K.
     if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "flat")
+        set(_layout_slot "50K")
         set(_layout_meta "2K")
+        set(_layout_meta_backup "2K")
     else()
-        set(_layout_meta "4K")
+        set(_layout_slot "52K")
+        set(_layout_meta "2K")
+        set(_layout_meta_backup "2K")
     endif()
+endif()
+
+# Осознанно выключенный backup освобождает зарезервированную под него область.
+if(NOT MCFRAME_META_BACKUP)
+    set(_layout_meta_backup "0K")
 endif()
 
 set(MCFRAME_FLASH_BOOT_SIZE "${_layout_boot}" CACHE STRING
@@ -157,20 +164,20 @@ else()
     math(EXPR _slot0_off  "0 + ${_boot_size}")
     math(EXPR _slot1_off  "${_slot0_off} + ${_slot_size}")
     if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "flat")
-        # Последние 4 КБ: [NVS 2K][meta 2K]. Слоты заканчиваются на 124 КБ.
-        math(EXPR _nvs_offset "${_flash_total} - ${_nvs_size} - ${_meta_size}")
-        math(EXPR _meta_off   "${_flash_total} - ${_meta_size}")
-        math(EXPR _meta_backup_off 0)
+        # Хвост: [NVS 2K][meta 2K][backup 2K] — с 122 КБ до 128 КБ.
+        math(EXPR _nvs_offset "${_flash_total} - ${_nvs_size} - ${_meta_size} - ${_meta_backup_size}")
+        math(EXPR _meta_off   "${_nvs_offset} + ${_nvs_size}")
+        math(EXPR _meta_backup_off "${_meta_off} + ${_meta_size}")
         math(EXPR _flash_end  "${_flash_total}")
     else()
         math(EXPR _nvs_offset "${_flash_total} - ${_nvs_size}")
         math(EXPR _meta_off   "${_slot1_off} + ${_slot1_size}")
+        # Backup идёт сразу за meta: на G4 — до NVS, на F1/mock — в хвосте.
+        math(EXPR _meta_backup_off "${_meta_off} + ${_meta_size}")
         if(MCU_TARGET STREQUAL "stm32g4")
-            math(EXPR _meta_backup_off "${_meta_off} + ${_meta_size}")
             math(EXPR _flash_end "${_nvs_offset} + ${_nvs_size}")
         else()
-            math(EXPR _meta_backup_off 0)
-            math(EXPR _flash_end  "${_meta_off} + ${_meta_size}")
+            math(EXPR _flash_end "${_meta_backup_off} + ${_meta_backup_size}")
         endif()
     endif()
 endif()

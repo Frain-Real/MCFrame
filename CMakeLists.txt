@@ -95,6 +95,11 @@ if(MCFRAME_BOOT_REQUIRE_SIGNATURE AND NOT MCFRAME_OTA_PUBLIC_KEY)
     message(FATAL_ERROR "MCFRAME_BOOT_SECURITY=signed требует MCFRAME_OTA_PUBLIC_KEY: "
                         "подпись нечем проверять")
 endif()
+# Резервная копия метаданных OTA. По умолчанию включена для ВСЕХ целей:
+# раскладка резервирует область под неё (F4 16K, G4 4K, F1/mock 2K), а
+# осознанное -DMCFRAME_META_BACKUP=OFF возвращает прежнее поведение сборки.
+option(MCFRAME_META_BACKUP "Резервная копия метаданных OTA (все цели)" ON)
+
 message(STATUS "MCFrame: boot security=${MCFRAME_BOOT_SECURITY}")
 if(MCU_TARGET STREQUAL "stm32f4")
     if(MCFRAME_BOOT_SECURITY STREQUAL "crc")

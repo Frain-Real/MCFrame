@@ -952,6 +952,52 @@ private:
         return Status::Ok;
     }
 
+    /// Регион действительно стёрт: каждое слово читается как 0xFF.
+    /// Нужен после erase(), чтобы не писать поверх «недостёртых» данных
+    /// и не потерять backup из-за молчаливого сбоя стирания.
+    static bool region_erased(Storage* storage, uint32_t offset,
+                              uint32_t size) noexcept {
+        uint8_t buf[64]{};
+        for (uint32_t pos = 0u; pos < size;) {
+            const uint32_t chunk = (size - pos < sizeof(buf))
+                                       ? (size - pos) : sizeof(buf);
+            if (storage->read(offset + pos, buf, chunk) != Status::Ok) return false;
+            for (uint32_t i = 0u; i < chunk; ++i) {
+                if (buf[i] != 0xFFu) return false;
+            }
+            pos += chunk;
+        }
+        return true;
+    }
+
+    /// В регионе записаны ровно ожидаемые записи (по одной на слот) и нет
+    /// мусора. Чтение после записи — единственный способ убедиться, что
+    /// primary действительно готов, прежде чем стирать backup.
+    static bool region_matches(Storage* storage, uint32_t offset, uint32_t size,
+                               const SlotRecord* keep,
+                               const bool* keep_has) noexcept {
+        SlotRecord l[2]{};
+        bool h[2] = {false, false};
+        uint32_t used = 0u, seq = 0u;
+        bool dirty = false;
+        if (scan_region(storage, offset, size, l, h, used, seq, dirty) != Status::Ok) {
+            return false;
+        }
+        if (dirty) return false;
+        for (uint8_t s = 0u; s < 2u; ++s) {
+            if (h[s] != keep_has[s]) return false;
+            if (!keep_has[s]) continue;
+            uint8_t a[kSlotRecordSize]{};
+            uint8_t b[kSlotRecordSize]{};
+            encode_record(a, keep[s]);
+            encode_record(b, l[s]);
+            for (uint32_t i = 0u; i < kSlotRecordSize; ++i) {
+                if (a[i] != b[i]) return false;
+            }
+        }
+        return true;
+    }
+
     Status scan() noexcept {
         uint32_t pused = 0u, pseq = 0u;
         bool pdirty = false;
@@ -1002,6 +1048,7 @@ private:
                           const SlotRecord* keep, const bool* keep_has) noexcept {
         Status st = storage->erase(offset, size);
         if (st != Status::Ok) return st;
+        if (!region_erased(storage, offset, size)) return Status::Corruption;
         uint32_t pos = 0u;
         for (uint8_t s = 0u; s < 2u; ++s) {
             if (!keep_has[s]) continue;
@@ -1011,6 +1058,9 @@ private:
             st = storage->write(offset + pos, buf, kSlotRecordSize);
             if (st != Status::Ok) return st;
             pos += kSlotRecordSize;
+        }
+        if (!region_matches(storage, offset, size, keep, keep_has)) {
+            return Status::Corruption;
         }
         return Status::Ok;
     }
@@ -1036,6 +1086,7 @@ private:
 
         const Status st = storage_->erase(offset_, size_);
         if (st != Status::Ok) return st;
+        if (!region_erased(storage_, offset_, size_)) return Status::Corruption;
 
         used_ = 0u;
         seq_ = 0u;
@@ -1055,7 +1106,14 @@ private:
             has_[s] = true;
         }
 
-        // Primary записан; backup больше не нужен. Ошибку очистки игнорируем:
+        // Primary записан; убеждаемся чтением, что он готов, и только потом
+        // стираем backup. Если проверка не прошла, backup остаётся единственной
+        // целой копией и будет выбран при следующем scan().
+        if (!region_matches(storage_, offset_, size_, keep, keep_has)) {
+            return Status::Corruption;
+        }
+
+        // Primary проверен; backup больше не нужен. Ошибку очистки игнорируем:
         // данные уже надёжно в primary, а старый backup будет перезаписан.
 #if MCFRAME_META_BACKUP
         if (backup_size_ != 0u) {
