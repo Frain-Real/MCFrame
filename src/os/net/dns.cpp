@@ -1,29 +1,12 @@
 #include "dns.hpp"
 #include "../config/time_config.hpp"
+#include "net_rand.hpp"
 
 namespace embed::net {
 namespace {
 
-uint32_t g_xid_state = 0x6D2B79F5u;
-
 uint16_t next_xid() noexcept {
-    uint32_t seed = 0x9E3779B9u;
-    if (config::OsTimer::TimeAvailable()) {
-        seed ^= static_cast<uint32_t>(config::OsTimer::NowMs());
-    }
-    Lock lock;
-    uint32_t x = g_xid_state;
-    x ^= x << 13u;
-    x ^= x >> 17u;
-    x ^= x << 5u;
-    g_xid_state = x;
-    uint32_t v = x ^ seed;
-    v ^= v >> 16u;
-    v *= 0x7FEB352Du;
-    v ^= v >> 15u;
-    v *= 0x846CA68Bu;
-    v ^= v >> 16u;
-    return static_cast<uint16_t>(v ^ (v >> 16u));
+    return detail::XidGenerator<0x6D2B79F5u>::next16();
 }
 
 char ascii_lower(char c) noexcept {

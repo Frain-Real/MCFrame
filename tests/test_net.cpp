@@ -2291,11 +2291,14 @@ void test_dhcp() {
           lease.gw[3] == 1u && lease.dns[0] == 8u && lease.lease_s == 3600u);
     check("DHCP request carries offered IP/server ID",
           sends == 2 && same_xid && req50 && req54);
+    check("DHCP xid nonzero", offer_xid != 0u);
 
     fresh();
     sends = 0;
+    uint32_t offer_xid2 = 0u;
     f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
         ++sends;
+        offer_xid2 = get_le32(req + 4u);
         uint8_t resp[340]{};
         const Size rn = build_dhcp_reply(resp, sizeof(resp), req, n, 2u,
                                          ip, server, mac, true, 0u);
@@ -2305,6 +2308,8 @@ void test_dhcp() {
     check("DHCP OFFER alone not accepted",
           client.acquire(f.udp, mac, lease, 100u) != Status::Ok);
     check("DHCP REQUEST sent after OFFER", sends == 2);
+    check("DHCP xid varies between acquires",
+          offer_xid2 != 0u && offer_xid2 != offer_xid);
 
     fresh();
     f.udp.set_on_send([&](const uint8_t* req, Size n, UdpScriptSocket& s) {
