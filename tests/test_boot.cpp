@@ -87,7 +87,10 @@ class FaultStorage : public ota::Storage {
 public:
     explicit FaultStorage(ota::Storage& inner) noexcept : inner_(inner) {}
     void fail_write(uint32_t number) noexcept { fail_at_ = number; writes_ = 0u; }
-    void clear_fail() noexcept { fail_at_ = 0u; }
+    void clear_fail() noexcept { fail_at_ = 0u; fail_all_ = false; }
+    /// Отказывать во всех записях: модель стабильно не пишущего носителя.
+    void fail_all(bool on) noexcept { fail_all_ = on; }
+    uint32_t writes() const noexcept { return writes_; }
     Status begin() noexcept override { return inner_.begin(); }
     void end() noexcept override { inner_.end(); }
     uint32_t capacity() const noexcept override { return inner_.capacity(); }
@@ -98,7 +101,7 @@ public:
     }
     Status write(uint32_t offset, const void* data, uint32_t len) noexcept override {
         ++writes_;
-        if (fail_at_ != 0u && writes_ == fail_at_) return Status::HardwareError;
+        if (fail_all_ || (fail_at_ != 0u && writes_ == fail_at_)) return Status::HardwareError;
         return inner_.write(offset, data, len);
     }
     Status read(uint32_t offset, void* data, uint32_t len) noexcept override {
@@ -110,6 +113,7 @@ private:
     ota::Storage& inner_;
     uint32_t writes_ = 0u;
     uint32_t fail_at_ = 0u;
+    bool fail_all_ = false;
 };
 
 // ─────────────────────────── «Образ прошивки» ──────────────────────────────
@@ -410,6 +414,71 @@ void test_attempts_note_fallback() {
     check("попытки исчерпаны -> нужен откат", bi.rollback_needed);
 
     ota::Service::instance().shutdown();
+}
+
+// ── 4a. Отказ записи метаданных не замораживает счётчик попыток (P1 2.4.1)
+//
+// Если носитель стабильно не пишет метаданные, запись остаётся со старым
+// boot_attempts, а отметка BKP обновляется. Счётчик обязан считаться по
+// максимуму записи и отметки (как в фабричной ветке), иначе он застревает
+// на 1, откат не наступает, и устройство перезагружается вечно.
+
+void test_attempts_write_failure() {
+    (void)std::puts("отказ записи метаданных: счётчик попыток растёт по BKP:");
+
+    Config cfg = make_cfg(0u, /*max_attempts*/ 2u);
+    FaultStorage fault(g_flash);
+    cfg.storage = &fault;
+    reset_world(cfg);
+
+    const uint32_t crc_a = place_image(0u, 21u);
+    const uint32_t crc_b = place_image(1u, 22u);
+    put_record(0u, ota::proto::State::Running, crc_a);
+    put_record(1u, ota::proto::State::Activated, crc_b);
+
+    mock_platform::WatchdogModel& wm = mock_platform::watchdog_model();
+    const uint32_t base = cfg.note_base;
+
+    fault.fail_all(true);
+
+    Decision d1{};
+    check("первая попытка при отказе записи", L().evaluate(d1) == Status::Ok);
+    check("грузим пробный слот", d1.action == Action::Load && d1.slot == 1u && d1.trial);
+    check_eq<uint32_t>("попытка №1", d1.attempts, 1u);
+    check_eq<uint32_t>("отметка BKP: попытка 1",
+                       wm.notes[base + ota::kNoteIdxAttempts], 1u);
+    ota::SlotRecord on_flash{};
+    (void)read_record(1u, on_flash);
+    check("в носителе остался старый счётчик (запись не прошла)",
+          on_flash.boot_attempts == 0u);
+
+    Decision d2{};
+    check("вторая попытка при отказе записи", L().evaluate(d2) == Status::Ok);
+    check("счётчик не застыл на 1", d2.action == Action::Load && d2.attempts == 2u);
+    check_eq<uint32_t>("отметка BKP: попытка 2",
+                       wm.notes[base + ota::kNoteIdxAttempts], 2u);
+
+    Decision d3{};
+    check("третья попытка при отказе записи", L().evaluate(d3) == Status::Ok);
+    check_eq<uint32_t>("отметка BKP: попытка 3 (предел исчерпан)",
+                       wm.notes[base + ota::kNoteIdxAttempts], 3u);
+    check("исчерпание попыток замечено -> попытка отката",
+          d3.action == Action::Stay && d3.reason == Reason::NoRollback);
+    check("сломанный слот не грузим", d3.slot != 1u);
+
+    // Носитель «ожил»: следующий evaluate обязан не продолжать вечный цикл
+    // пробного слота, а откатиться на прежний Running-слот.
+    fault.fail_all(false);
+    const uint32_t rb_before = L().stats().rollbacks;
+    Decision d4{};
+    check("после восстановления носителя", L().evaluate(d4) == Status::Ok);
+    check("откат на прежний слот", d4.action == Action::Load && d4.slot == 0u);
+    check("загрузка прежнего слота не пробная", !d4.trial);
+    check_eq<uint32_t>("откатов (приращение)", L().stats().rollbacks - rb_before, 1u);
+    ota::SlotRecord failed{};
+    check("сломанный слот помечен негодным",
+          read_record(1u, failed) &&
+          !ota::proto::state_is_loadable(static_cast<ota::proto::State>(failed.state)));
 }
 
 // ───────────────── 4. Пробные загрузки, откат и «кирпич» ───────────────────
@@ -1285,6 +1354,7 @@ int main() {
     test_attempts_note_fallback();
     test_trial_and_rollback();
     test_rollback_write_failure();
+    test_attempts_write_failure();
     test_app_side();
     test_single_trial_count();
     test_window_and_hash();

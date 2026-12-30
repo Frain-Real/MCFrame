@@ -426,11 +426,19 @@ Status Loader::evaluate(Decision& out) noexcept {
     }
 
     if (static_cast<ota::proto::State>(rec.state) == ota::proto::State::Activated) {
+        // Счётчик попыток — максимум записи в носителе и отметки BKP:
+        // если носитель стабильно отказывает в записи, запись остаётся
+        // старой (0 или 1), а попытки обязаны продолжать расти, иначе
+        // откат никогда не наступит (P1 2.4.1). Так же устроена фабричная
+        // ветка ниже: note_attempts(s) + 1.
+        const uint32_t noted = note_attempts(slot);
+        if (noted > rec.boot_attempts) rec.boot_attempts = noted;
         const bool exhausted = ota::record_take_trial(rec, max_attempts_);
-        (void)write_record(slot, rec);
+        const Status wst = write_record(slot, rec);
         // Счётчик попыток этой загрузки уже учтён загрузчиком: помечаем это
         // в отметке, чтобы сервис OTA при boot_check() не начислил второй раз.
         note(slot, rec.boot_attempts, rec.state, true);
+        if (wst != Status::Ok) ++stats_.write_errors;
 
         if (exhausted) {
             // Разрешение на попытки исчерпано: возвращаемся к прежнему слоту.
