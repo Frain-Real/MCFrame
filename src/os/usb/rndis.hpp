@@ -70,14 +70,18 @@ public:
         const uint32_t msg_len = rd32(data + 4u);
         const uint32_t data_off = rd32(data + 8u);
         const uint32_t data_len = rd32(data + 12u);
-        if (msg_len < 44u || msg_len > len || data_off > msg_len ||
-            data_off + data_len > msg_len || data_len > kMaxFrame) {
+        // DataOffset отсчитывается от байта после msg_len (как в Linux rndis_host):
+        // 36 означает данные с 44-го байта. Проверки не переполняют uint32.
+        if (msg_len < 44u || msg_len > len || data_off < 36u ||
+            data_off > msg_len - 8u || data_len > msg_len - 8u - data_off ||
+            data_len > kMaxFrame) {
             return Status::Corruption;
         }
         if (rx_count_ >= kRxDepth) { ++rx_dropped_; return Status::NoMemory; }
         const Size slot = (rx_head_ + rx_count_) % kRxDepth;
+        const uint32_t data_pos = 8u + data_off;
         for (uint32_t i = 0u; i < data_len; ++i) {
-            rx_[slot][i] = data[data_off + i];
+            rx_[slot][i] = data[data_pos + i];
         }
         rx_len_[slot] = data_len;
         ++rx_count_;
@@ -94,7 +98,7 @@ public:
         for (Size i = 0u; i < 44u; ++i) tx_[slot][i] = 0u;
         put32(tx_[slot], 0x00000001u);
         put32(tx_[slot] + 4u, static_cast<uint32_t>(total));
-        put32(tx_[slot] + 8u, 44u);
+        put32(tx_[slot] + 8u, 36u);           // offset от байта после msg_len
         put32(tx_[slot] + 12u, static_cast<uint32_t>(len));
         for (Size i = 0u; i < len; ++i) tx_[slot][44u + i] = frame[i];
         tx_len_[slot] = total;
@@ -187,22 +191,28 @@ private:
                 uint32_t vlen = 0u;
                 query_oid(oid, value, vlen);
                 put32(response_, 0x80000004u);
-                put32(response_ + 4u, 16u + vlen);
+                put32(response_ + 4u, 24u + vlen);
                 put32(response_ + 8u, req_id);
                 put32(response_ + 12u, 0u);
                 put32(response_ + 16u, vlen);
-                for (uint32_t i = 0u; i < vlen; ++i) response_[20u + i] = value[i];
-                response_len_ = 16u + vlen;
+                put32(response_ + 20u, 16u);        // offset от байта после msg_len
+                for (uint32_t i = 0u; i < vlen; ++i) response_[24u + i] = value[i];
+                response_len_ = 24u + vlen;
                 return Status::Ok;
             }
             case 0x00000005u: {                     // SET_MSG
-                if (msg_len < 20u) return Status::Corruption;
+                // Заголовок SET_MSG — 28 байт: тип, len, req_id, oid, vlen,
+                // offset, device_vc_handle; данные с 8+offset.
+                if (msg_len < 28u) return Status::Corruption;
                 const uint32_t req_id = rd32(data + 8u);
                 const uint32_t oid = rd32(data + 12u);
                 const uint32_t vlen = rd32(data + 16u);
-                if (20u + vlen > msg_len) return Status::Corruption;
+                const uint32_t off = rd32(data + 20u);
+                if (off < 20u || off > msg_len - 8u) return Status::Corruption;
+                if (vlen > msg_len - 8u - off) return Status::Corruption;
+                const uint32_t data_pos = 8u + off;
                 if (oid == 0x0001010Eu && vlen >= 4u) {
-                    filter_ = static_cast<uint8_t>(rd32(data + 20u) & 0xFFu);
+                    filter_ = static_cast<uint8_t>(rd32(data + data_pos) & 0xFFu);
                 }
                 put32(response_, 0x80000005u);
                 put32(response_ + 4u, 16u);

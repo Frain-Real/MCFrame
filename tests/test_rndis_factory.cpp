@@ -57,7 +57,7 @@ struct Peer {
             p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); p[2] = uint8_t(v >> 16); p[3] = uint8_t(v >> 24);
         };
         le32(pkt, 1u); le32(pkt + 4, static_cast<uint32_t>(44u + len));
-        le32(pkt + 8, 44u); le32(pkt + 12, static_cast<uint32_t>(len));
+        le32(pkt + 8, 36u); le32(pkt + 12, static_cast<uint32_t>(len));
         for (Size i = 0; i < len; ++i) pkt[44u + i] = frame[i];
         if (rndis->receive(pkt, 44u + len) == Status::Ok) rndis->pop_rx();
     }

@@ -62,6 +62,18 @@ usb::Setup mk(uint8_t type, uint8_t req, uint16_t value = 0u,
     return s;
 }
 
+void put_le32(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>(v);
+    p[1] = static_cast<uint8_t>(v >> 8);
+    p[2] = static_cast<uint8_t>(v >> 16);
+    p[3] = static_cast<uint8_t>(v >> 24);
+}
+
+uint32_t get_le32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
 bool interface_ep_counts_match(const uint8_t* d, Size n) {
     if (d == nullptr || n < 9u) return false;
     Size pos = 9u;
@@ -365,10 +377,43 @@ void test_rndis() {
     check("RNDIS INIT response", dev.setup(mk(0xA1, 1, 0, 0, 52)) == Status::Ok &&
           hal.ep0_len == 52u && hal.ep0[0] == 2u && hal.ep0[1] == 0u &&
           hal.ep0[2] == 0u && hal.ep0[3] == 0x80u);
+
+    uint8_t query[28]{};
+    put_le32(query, 4u); put_le32(query + 4u, 28u);
+    put_le32(query + 8u, 0xA1B2C3D4u); put_le32(query + 12u, 0x01010102u);
+    check("RNDIS QUERY", dev.setup(mk(0x21, 0, 0, 0, sizeof(query)), query, sizeof(query)) == Status::Ok);
+    check("RNDIS QUERY_CMPLT host layout",
+          dev.setup(mk(0xA1, 1, 0, 0, 64)) == Status::Ok && hal.ep0_len == 30u &&
+          get_le32(hal.ep0) == 0x80000004u && get_le32(hal.ep0 + 4u) == 30u &&
+          get_le32(hal.ep0 + 8u) == 0xA1B2C3D4u && get_le32(hal.ep0 + 16u) == 6u &&
+          get_le32(hal.ep0 + 20u) == 16u && hal.ep0[24] == 0x02u &&
+          hal.ep0[25] == 0x4Du && hal.ep0[29] == 0x02u);
+
+    uint8_t set[32]{};
+    put_le32(set, 5u); put_le32(set + 4u, 32u); put_le32(set + 8u, 0x11223344u);
+    put_le32(set + 12u, 0x0001010Eu); put_le32(set + 16u, 4u);
+    put_le32(set + 20u, 20u); put_le32(set + 24u, 0u); put_le32(set + 28u, 0x0Fu);
+    check("RNDIS SET_MSG", dev.setup(mk(0x21, 0, 0, 0, sizeof(set)), set, sizeof(set)) == Status::Ok &&
+          rndis.packet_filter() == 0x0Fu);
+    check("RNDIS SET_CMPLT",
+          dev.setup(mk(0xA1, 1, 0, 0, 64)) == Status::Ok && hal.ep0_len == 16u &&
+          get_le32(hal.ep0) == 0x80000005u && get_le32(hal.ep0 + 8u) == 0x11223344u);
+
+    uint8_t bad_set[28]{};
+    put_le32(bad_set, 5u); put_le32(bad_set + 4u, 28u); put_le32(bad_set + 8u, 1u);
+    put_le32(bad_set + 12u, 0x0001010Eu); put_le32(bad_set + 16u, 0xFFFFFFF0u);
+    put_le32(bad_set + 20u, 20u);
+    check("RNDIS SET_MSG overflow rejected",
+          dev.setup(mk(0x21, 0, 0, 0, sizeof(bad_set)), bad_set, sizeof(bad_set)) == Status::Corruption);
+
     uint8_t pkt[44 + 14]{};
-    pkt[0] = 1u; pkt[4] = 58u; pkt[8] = 44u; pkt[12] = 14u;
+    pkt[0] = 1u; pkt[4] = 58u; pkt[8] = 36u; pkt[12] = 14u;
     for (uint8_t i = 0u; i < 14u; ++i) pkt[44u + i] = i;
     check("RNDIS host frame", rndis.receive(pkt, sizeof(pkt)) == Status::Ok);
+    uint8_t old_fmt[44 + 14]{};
+    old_fmt[0] = 1u; old_fmt[4] = 58u; old_fmt[8] = 44u; old_fmt[12] = 14u;
+    check("RNDIS absolute data_offset rejected",
+          rndis.receive(old_fmt, sizeof(old_fmt)) == Status::Corruption);
     Size fl = 0u;
     const uint8_t* f = rndis.rx_frame(fl);
     check("RNDIS frame queued", f != nullptr && fl == 14u && f[0] == 0u && f[13] == 13u);
@@ -377,6 +422,10 @@ void test_rndis() {
     eth[0] = 0xFFu;
     check("RNDIS device frame", rndis.send_frame(eth, sizeof(eth)) == Status::Ok);
     check("RNDIS flush", rndis.flush(hal) == 1u && hal.ep == 0x83u);
+    check("RNDIS device frame wire offset 36",
+          hal.ep_len == 44u + sizeof(eth) && get_le32(hal.out + 8u) == 36u &&
+          get_le32(hal.out + 4u) == 44u + sizeof(eth) &&
+          get_le32(hal.out + 12u) == sizeof(eth));
     for (uint8_t i = 0u; i < 4u; ++i) (void)rndis.receive(pkt, sizeof(pkt));
     check("RNDIS backpressure", rndis.receive(pkt, sizeof(pkt)) == Status::NoMemory &&
           rndis.rx_dropped() == 1u && rndis.rx_count() == 4u);
