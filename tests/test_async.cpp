@@ -1,5 +1,6 @@
 // Асинхронный ввод-вывод: одинаковый результат для Polling/Async/Dma.
 #include "os/async/async_port.hpp"
+#include "os/async/async_hal.hpp"
 #include "os/config/time_config.hpp"
 #include "os/time/deferred_timer.hpp"
 #include "os/core/memory/memory_manager.hpp"
@@ -296,6 +297,23 @@ void wait_ticks_poll(completion&, void*) noexcept {
 }
 
 }
+
+struct FakeI2c {
+    using Address = I2cAddress;
+    static constexpr Size kMaxChunk = 16u;
+
+    static FakeI2c& instance() noexcept { static FakeI2c d; return d; }
+    static Strategy strategy() noexcept { return Strategy::Async; }
+    Status setCompletion(completion&) noexcept { return Status::Ok; }
+    Status startWrite(Address, const void*, Size) noexcept { return Status::Ok; }
+    Status startRead(Address, void*, Size) noexcept { return Status::Ok; }
+    Status startWriteRead(Address, const void*, Size, void*, Size) noexcept {
+        return Status::Ok;
+    }
+    Status abort() noexcept { return Status::Ok; }
+    void pollOnIrq() noexcept {}
+    completion* pendingCompletion() noexcept { return nullptr; }
+};
 
 int main() {
     (void)std::puts("=== async IO tests ===");
@@ -776,6 +794,21 @@ int main() {
         const Status st = port.write("abc", 3u, 50u);
         check("write() с done==0 не считается успехом", st == Status::Fault);
         check("в железо ничего не записано", g_bus.tx_len == 0u);
+    }
+
+    (void)std::puts("I2cPort address-less base path rejected:");
+    {
+        using Port = I2cPort<FakeI2c>;
+        using Base = AsyncPort<Port, 100u>;
+        Port port;
+        uint8_t byte = 0u;
+        Size amount = 0u;
+
+        Base& base = static_cast<Base&>(port);
+        check("безадресный base write -> NotSupported",
+              base.write(&byte, 1u, 10u) == Status::NotSupported);
+        check("безадресный base read -> NotSupported",
+              base.read(&byte, 1u, amount, 10u) == Status::NotSupported);
     }
 
     (void)std::puts("add_task rollback restores previous SP:");

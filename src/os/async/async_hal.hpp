@@ -155,15 +155,15 @@ public:
 
     static void poll_on_irq() noexcept { driver().pollOnIrq(); }
 
-/// startWrite/startRead базы перекрыты: адрес обязателен для I2C.
-    static Status startWrite(completion& c, const void* data, Size len) noexcept {
-        driver().setCompletion(c);
-        return driver().startWrite(current_address_, data, len);
+/// Адрес в I2C обязателен: безадресный путь базового AsyncPort не поддерживается.
+    static Status startWrite(completion& /*c*/, const void* /*data*/,
+                             Size /*len*/) noexcept {
+        return Status::NotSupported;
     }
 
-    static Status startRead(completion& c, void* buf, Size cap) noexcept {
-        driver().setCompletion(c);
-        return driver().startRead(current_address_, buf, cap);
+    static Status startRead(completion& /*c*/, void* /*buf*/,
+                            Size /*cap*/) noexcept {
+        return Status::NotSupported;
     }
 
 // Операции с адресом не идут через transfer(); для Polling опрос подключается вручную.
@@ -328,8 +328,6 @@ public:
     }
 
 private:
-    static inline Address current_address_{};
-
     static void poll_once(completion& /*c*/, void* /*arg*/) noexcept {
         driver().pollOnIrq();
     }
