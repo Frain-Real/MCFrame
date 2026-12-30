@@ -265,11 +265,14 @@ private:
                 else if (*p >= 'a' && *p <= 'f') d = static_cast<uint8_t>(*p - 'a' + 10);
                 else if (*p >= 'A' && *p <= 'F') d = static_cast<uint8_t>(*p - 'A' + 10);
                 else break;
+                if (n > (UINT64_MAX - d) / 16u) return Status::Corruption;
                 n = n * 16u + d;
                 any = true;
                 ++p;
             }
             if (!any) return Status::Corruption;
+            while (*p == ' ' || *p == '\t') ++p;
+            if (*p != '\0' && *p != ';') return Status::Corruption;  // chunk-ext игнорируем
             if (n == 0u) return Status::Ok;   // trailer игнорируем
             st = read_exact_body(n, sink, ctx, timeout_ms);
             if (st != Status::Ok) return st;
