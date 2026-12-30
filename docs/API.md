@@ -275,7 +275,7 @@ st = ns.erase("count");
 - Приём: START/DATA/END/SIGN/ABORT/ERASE/VERIFY/ACTIVATE/CONFIRM/STATE/READ; сессия возобновляемая (checkpoint, prefix resume) с таймаутами. `activate`/`rollback` не трогают активный слот, если `allow_active_erase == false`.
 
 Целостность и подпись:
-- Политика загрузки задаётся `MCFRAME_BOOT_SECURITY=crc|sha|signed` (и `MCFRAME_IMAGE=flat|slot`); `crc` — CRC32, `sha` — SHA-256, `signed` — обязательная подпись. По умолчанию политика зависит от цели (см. `CMakeLists.txt`).
+- Политика загрузки задаётся `MCFRAME_BOOT_SECURITY=crc|sha|signed` (и `MCFRAME_IMAGE=flat|slot`); `crc` — CRC32, `sha` — SHA-256, `signed` — обязательная подпись. По умолчанию политика зависит от цели (см. `CMakeLists.txt`). На F4 загрузчик 32 КБ сам проверяет ECDSA-подпись по `MCFRAME_OTA_PUBLIC_KEY`; на F1/G4 загрузчик проверяет флаг/hash, подпись проверяет OTA-приёмник приложения.
 - `ota::SignatureVerifier`:
   ```cpp
   using SignatureVerifier = bool (*)(void* ctx, uint8_t kind,
@@ -284,7 +284,7 @@ st = ns.erase("count");
   ```
   Модуль не знает алгоритм и не хранит ключей — verifier задаёт приложение. Подписывается 52-байтное сообщение (little-endian): `"MCFRAMEO" | image_size(4) | image_crc32(4) | fw_version(4) | sha256(32)`; требуется `HashKind::Sha256` в START (подпись CRC32 запрещена). Готовая реализация ECDSA-P256 — в `src/os/crypto/ecdsa.hpp` (`verify`, `sign`, `derive_public_key`, `is_valid_public_key`; открытый ключ и подпись — 64 байта, приватный ключ — 32). При `MCFRAME_BOOT_SECURITY=signed` загрузчик передаёт verifier в OTA-конфигурацию; при `require_signature` без verifier инициализация возвращает `InvalidArg`.
 - Anti-rollback: при `allow_downgrade == false` загрузчик/OTA не принимают образ с `fw_version` ниже установленного; `boot::Loader::installed_version()` возвращает версию из метаданных, `BootInfo::fw_version` — версию образа. `fw_version` входит в подписываемое сообщение.
-- Резервная копия метаданных: `MCFRAME_META_BACKUP=AUTO|ON|OFF`. При чтении выбирается запись с наибольшим `seq` среди основной и резервной копий (по каждому слоту); при записи обновляются обе копии, при расхождении — сначала основная, затем резервная; запись только в резервную копию при отсутствии основной сначала восстанавливает основную. Битый/устаревший экземпляр не теряет актуальное состояние слота.
+- Резервная копия метаданных: `MCFRAME_META_BACKUP=AUTO|ON|OFF`. На F4/G4/mock при чтении выбирается запись с наибольшим `seq` среди основной и резервной копий; на F1 резерв по умолчанию выключен (не помещается в 20 КБ загрузчика и 52 КБ слота) (по каждому слоту); при записи обновляются обе копии, при расхождении — сначала основная, затем резервная; запись только в резервную копию при отсутствии основной сначала восстанавливает основную. Битый/устаревший экземпляр не теряет актуальное состояние слота.
 - `ota::BootInfo`: `valid`, `slot`, `state`, `fw_version`, `image_size`, `image_crc32`, `boot_attempts`.
 
 Загрузчик `embed::boot::Loader::instance()`:
@@ -475,7 +475,7 @@ factory.create(Protocol::Tcp, s);
 
 `net::TlsFactoryT<N>` (`tls.hpp`) — прозрачный `Factory`, оборачивающий базовую фабрику и TLS-провайдер; выдаёт `TlsSocket`, который ведёт себя как `Socket` (частичная запись/таймауты из общего контракта). `TlsConfig` (CA-сертификат/`ca_len`, проверка `verify`) задаётся через `set_config`; `TlsSession` — сессия `send`/`recv`/`close`; `TlsProvider` — интерфейс провайдера.
 
-- STM32: `MbedTlsProvider<N>` (`tls_mbedtls.hpp`), при `MCFRAME_MBEDTLS=ON`; сабмодуль mbedTLS, Python-зависимости из `requirements-mbedtls.txt`; F4 — TLS помещается в слот 448 КБ, G4 — нет (48 КБ). `MCFrame::Tls` — интерфейсная цель CMake. TLS-клиент; серверный режим и mTLS-ключи не предоставляются.
+- STM32: `MbedTlsProvider<N>` (`tls_mbedtls.hpp`), при `MCFRAME_MBEDTLS=ON`; сабмодуль mbedTLS, Python-зависимости из `requirements-mbedtls.txt`; F4 — TLS помещается в слот 320 КБ, G4 — нет (48 КБ). `MCFrame::Tls` — интерфейсная цель CMake. TLS-клиент; серверный режим и mTLS-ключи не предоставляются.
 - C3: `board::tls()` (`net::TlsFactoryT<4>`) использует штатный TLS ESP-IDF (TLS 1.2, IPv6 выключен; TLS 1.3 отключён в конфигурации).
 - `CaStore` (`ca_store.hpp`): `add`, `remove`, `clear`, `config`, `save`, `load` — хранение корневых сертификатов; провижининг возможен через NVS/BLE/USB/OTA. Помните лимит значения NVS (`MCFRAME_NVS_VALUE_MAX`, 512 байт) — большой CA-бандл в один ключ не влезает; храните его в другом месте/нескольких записях.
 - Соединение: `connect` и TLS handshake укладываются в общий дедлайн `timeout_ms` (не удваивают его); при ошибке handshake сокет закрывается, возвращается ошибка провидера. Проверка CA/host — при `verify == true`; без проверки (false) соединение не защищено от MITM. HIL для STM32 TLS не зафиксирован; C3 HIL — в чеклисте.
@@ -589,7 +589,7 @@ embed::rust::run();        // если Rust-приложение слинков�
 ./build.sh <mock|stm32|stm32f4|stm32g4|esp32c3> <Debug|Release> [доп. аргументы CMake]
 ```
 
-Артефакты — в `.build/<target>/`; аргументы после типа/конфигурации передаются в CMake. `DEBUG`/`RELEASE`: `mbedtls` для F4/G4 включается автоматически при наличии сабмодуля и Python-зависимостей; `MCFRAME_MBEDTLS=OFF/ON` — принудительно. `ctest --test-dir .build/mock --output-on-failure` — host-тесты (32 набора; число растёт).
+Артефакты — в `.build/<target>/`; аргументы после типа/конфигурации передаются в CMake. `DEBUG`/`RELEASE`: `mbedtls` для F4/G4 включается автоматически при наличии сабмодуля и Python-зависимостей; `MCFRAME_MBEDTLS=OFF/ON` — принудительно. `ctest --test-dir .build/mock --output-on-failure` — host-тесты (34 набора; число растёт).
 
 Основные CMake-опции:
 
@@ -625,7 +625,7 @@ embed::rust::run();        // если Rust-приложение слинков�
 
 ## <a id="tests"></a>Тесты, CI и fuzz
 
-- Host: `./build.sh mock Debug && ctest --test-dir .build/mock --output-on-failure` — 32 набора (ядро, IPC, память, таймеры, NVS, OTA/метаданные, boot, power, watchdog, net/W5500, RNDIS, MQTT/HTTP/DNS/SNTP, TLS, USB, littlefs, shell, RTC, Rust bridge, тесты платформы). Для новых изменений число растёт; ориентируйтесь на `ctest --test-dir .build/mock -N`.
+- Host: `./build.sh mock Debug && ctest --test-dir .build/mock --output-on-failure` — 34 набора (ядро, IPC, память, таймеры, NVS, OTA/метаданные, boot, power, watchdog, net/W5500, RNDIS, MQTT/HTTP/DNS/SNTP, TLS, USB, littlefs, shell, RTC, Rust bridge, тесты платформы). Для новых изменений число растёт; ориентируйтесь на `ctest --test-dir .build/mock -N`.
 - Fuzz (`MCFRAME_FUZZ=ON`, Clang/libFuzzer): цели `fuzz_http_url`, `fuzz_ota_payload` и расширяемый набор (OTA-декодер, DHCP/DNS/HTTP/MQTT/RNDIS/SNTP и др.); в CI каждая цель гоняется `-runs=2000` на корпусе. Сборка в `.build/fuzz/tests/fuzz/`.
 - Coverage: `./tools/coverage.sh .build/coverage` (gcovr), минимум 60% в CI. Sanitizers: `-DMCFRAME_SANITIZE=ON` (mock). 32-bit: `-DMCFRAME_32BIT=ON` (mock, multilib).
 - CI (`.github/workflows/`): mock Debug/Release; mock-32bit; матрица опций (`MCFRAME_MAX_CORES`, `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, `MCFRAME_OVERRIDE_GLOBAL_ALLOCATOR`); `target_plan.py --check`; stm32 F4/G4 phase2/phase3; sanitizers; сборка C3 в ESP-IDF 6.0.2 и проверки проекта; mcflash-тесты; stm32-cross (flat/shell/slot, бюджеты 20K/52K/128K); Rust host+ARM; mbedTLS host/компиляция; fuzz-smoke; coverage.
