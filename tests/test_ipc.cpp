@@ -301,6 +301,28 @@ void test_work_queue() {
     check("run_one 2", wq.run_one() && calls == 3u);
     check("empty after run", wq.empty());
     check("null fn отклонён", !wq.post(nullptr));
+
+#if MCFRAME_TEST_HOOKS
+    // Регресс B8: post() между опустошением очереди и ожиданием взводил
+    // wake_pending, но воркер спал через sleep(), который флаг игнорировал,
+    // и работа висела до следующего пробуждения. Теперь ожидание идёт через
+    // block_on(), проверяющий wake_pending до сна.
+    embed::scheduler& s = embed::scheduler::instance();
+    s.context_switch();
+    check("воркер выбран текущим", s.current_task() == wq.worker_task());
+    const uint32_t before = calls;
+    check("post во время работы воркера", wq.post(&work_cb, &calls));
+    check_eq<unsigned>("... работа лежит в очереди", wq.size(), 1u);
+    wq.wait_for_work_for_test();
+    const bool worker_still_running = wq.worker_task()->is_running();
+    check("воркер не заснул при взведённом wake_pending",
+          worker_still_running);
+    if (!worker_still_running) (void)s.wakeup(wq.worker_task());
+    check("работа исполняется после ожидания",
+          wq.run_one() && calls == before + 1u);
+    s.context_switch();
+    check("main снова текущая", s.current_task() == &g_main);
+#endif
 }
 
 // ─────────────────────────── log / shell ───────────────────────────

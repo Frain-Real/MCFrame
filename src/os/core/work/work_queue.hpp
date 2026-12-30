@@ -45,6 +45,13 @@ class WorkQueue {
         return true;
     }
 
+    void wait_for_work() noexcept {
+        // block_on() сначала проверяет wake_pending: если post() пришёл
+        // между опустошением очереди и ожиданием, он уже взведён и задача
+        // не уснёт (sleep() этот флаг игнорировал — работа терялась).
+        (void)scheduler::instance().block_on(this, 0u);
+    }
+
     static void trampoline(void* ctx) noexcept {
         auto* self = static_cast<WorkQueue*>(ctx);
         for (;;) {
@@ -58,9 +65,7 @@ class WorkQueue {
                 if (item.fn != nullptr) item.fn(item.ctx);
                 continue;
             }
-            // post() разбудит; если работа пришла до входа в sleep(),
-            // wake_pending не даст потерять её и sleep вернётся сразу.
-            (void)scheduler::instance().sleep();
+            self->wait_for_work();
         }
     }
 
@@ -122,6 +127,11 @@ public:
         }
         return true;
     }
+
+#if MCFRAME_TEST_HOOKS
+    /// Тестовый вход в шаг ожидания воркера (проверка контракта wake_pending).
+    void wait_for_work_for_test() noexcept { wait_for_work(); }
+#endif
 
     /// Исполнить одну работу в ТЕКУЩЕМ контексте (для своего цикла/тестов).
     bool run_one() noexcept {
