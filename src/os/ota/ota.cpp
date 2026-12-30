@@ -1735,8 +1735,13 @@ Status Service::boot_check(BootInfo& out) noexcept {
     // запись метаданных не удалась, счётчик в носителе не растёт, и защита от
     // бесконечной перезагрузки сломалась бы молча.
     bool loader_counted = false;
+    const bool trial = (static_cast<proto::State>(rec.state) == proto::State::Activated);
     const platform::WatchdogOps* wd = platform::ops().watchdog;
-    if (wd != nullptr && wd->note_read != nullptr &&
+    // Отметка BKP относится только к ПРОБНОЙ загрузке (Activated). Для Running
+    // и Verified она уже устарела: её нельзя подмешивать в счётчик попыток и
+    // выдавать наружу — иначе после подтверждения работы счётчик «воскресал»
+    // бы из резервных регистров.
+    if (trial && wd != nullptr && wd->note_read != nullptr &&
         wd->note_read(cfg_.note_base + kNoteIdxMagic) == kNoteMagic) {
         const uint32_t note_attempts = wd->note_read(cfg_.note_base + kNoteIdxAttempts);
         if (note_attempts > rec.boot_attempts) rec.boot_attempts = note_attempts;
@@ -1820,6 +1825,11 @@ Status Service::confirm_running() noexcept {
     const Status st = write_slot_record(rec);
     if (st != Status::Ok) return st;
 
+    // Подтверждённая загрузка больше не пробная: счётчик и признак «учтено
+    // загрузчиком» в резервных регистрах обязаны обнулиться, иначе старая
+    // отметка переживёт подтверждение и подмешается к следующей пробной
+    // загрузке (или к отчёту boot_check Running-слота).
+    note_reset(slot, 0u, rec.state, false);
     ++stats_.confirms;
     log::write_u32(log::Level::Info, "OTA", "confirmed slot", slot);
     boot_slot_ = slot;

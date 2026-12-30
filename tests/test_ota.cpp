@@ -1276,6 +1276,32 @@ void test_activation_and_rollback() {
     mock_platform::WatchdogModel& wm = mock_platform::watchdog_model();
     check_eq<uint32_t>("отметка OTA в резервных регистрах",
                        wm.notes[kNoteIdxMagic + 5u], kNoteMagic);
+    // После подтверждения старая отметка о пробной загрузке не должна
+    // оставаться в BKP: счётчик обнулён, состояние — Running, бита загрузчика нет.
+    check_eq<uint32_t>("BKP: счётчик обнулён после подтверждения",
+                       wm.notes[5u + kNoteIdxAttempts], 0u);
+    check_eq<uint32_t>("BKP: состояние RUNNING после подтверждения",
+                       wm.notes[5u + kNoteIdxState] & ~kNoteFlagLoaderCounted,
+                       static_cast<uint32_t>(proto::State::Running));
+    check("BKP: бит загрузчика снят после подтверждения",
+          (wm.notes[5u + kNoteIdxState] & kNoteFlagLoaderCounted) == 0u);
+
+    // Даже если старая отметка «застряла» (например, от прежней прошивки),
+    // загрузка Running-слота не должна подмешивать её счётчик.
+    power_cycle();
+    wm.notes[5u + kNoteIdxAttempts] = 7u;
+    wm.notes[5u + kNoteIdxSlot] = 1u;
+    wm.notes[5u + kNoteIdxState] = static_cast<uint16_t>(proto::State::Activated);
+    check("init перед проверкой устаревшей отметки",
+          S().init(make_config(&wire, 1u)) == Status::Ok);
+    BootInfo stale_info{};
+    check("boot_check Running со старой отметкой BKP",
+          S().boot_check(stale_info) == Status::Ok);
+    check("Running не пробная и без отката",
+          !stale_info.trial && !stale_info.rollback_needed);
+    check_eq<uint32_t>("устаревший BKP не подмешан в счётчик Running",
+                       stale_info.boot_attempts, 0u);
+    wm.notes[5u + kNoteIdxMagic] = 0u;
 }
 
 // ─────────── 7b. max_boot_attempts = 0 — без ограничения ───────────────────
