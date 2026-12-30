@@ -108,6 +108,9 @@ void test_rtc_init() {
     cfg.deep_sleep_enabled = true;
     cfg.rtc_clock          = stm32::power::RtcClock::Lsi;
 
+    // Настенное время в RTC переживает сброс ядра: init обязан его сохранить.
+    g_rtc.advanceSeconds(123u);
+
     check("init с глубоким сном == Ok", stm32::power::init(cfg) == Status::Ok);
     check("доступ к резервной области разрешён (DBP)",
           (g_pwr.cr() & PWR_CR_DBP) != 0u);
@@ -117,7 +120,8 @@ void test_rtc_init() {
     check("LSI запущен", g_rcc.lsi_enabled());
     check("прескалер записан (секундный счёт)",
           g_rtc.prescaler_set() && g_rtc.prescaler() == 40000u - 1u);
-    check_eq<unsigned long long>("счётчик обнулён", g_rtc.counter(), 0ull);
+    check_eq<unsigned long long>("счётчик настенного времени сохранён",
+          g_rtc.counter(), 123ull);
     check("горизонт больше нуля (источник готов)",
           stm32::power::deep_sleep_horizon_ms() > 0u);
     check_eq<unsigned long long>("гранулярность будильника, мс",

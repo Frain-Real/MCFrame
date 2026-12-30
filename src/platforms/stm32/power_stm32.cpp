@@ -380,7 +380,9 @@ Status init(const Config& cfg) noexcept {
             return Status::Unavailable;
         }
 
-        (void)rtc_write_counter(0u);
+        // Счётчик RTC — это настенное время, которое переживает сброс ядра
+        // в резервной области. Сбрасывать его при init нельзя: иначе каждая
+        // перезагрузка откатывала бы часы назад (а с ними и интервалы сна).
         g_rtc_ready = true;
     } else {
         g_rtc_ready = false;
