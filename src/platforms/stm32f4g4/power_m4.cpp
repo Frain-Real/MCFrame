@@ -242,7 +242,7 @@ uint16_t wd_note_read(uint32_t index) noexcept {
 uint32_t wd_reset_cause() noexcept {
     const uint32_t csr = MCFRAME_RCC_CSR;
     // RMVF очищает все флаги причины сброса.
-    MCFRAME_RCC_CSR |= (1u << 24);
+    MCFRAME_RCC_CSR |= RCC_CSR_RMVF;
     uint32_t out = static_cast<uint32_t>(ResetCause::Unknown);
     if ((csr & RCC_CSR_IWDGRSTF) != 0u) out |= static_cast<uint32_t>(ResetCause::IndependentWatchdog);
     if ((csr & RCC_CSR_SFTRSTF) != 0u) out |= static_cast<uint32_t>(ResetCause::Software);

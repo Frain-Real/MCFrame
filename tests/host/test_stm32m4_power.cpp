@@ -398,6 +398,25 @@ static void test_iwdg_prescaler_selection() noexcept {
     reset_all();
 }
 
+static void test_reset_cause_flags() noexcept {
+    const embed::platform::WatchdogOps& wd = embed::platform::kWatchdogOps;
+    reset_all();
+    g_rcc.regs.CSR = RCC_CSR_LPWRRSTF;
+    uint32_t cause = wd.read_reset_cause();
+    EXPECT((cause & static_cast<uint32_t>(embed::platform::ResetCause::LowPower)) != 0u,
+           "F4 LPWRRSTF bit 31 -> LowPower");
+    EXPECT((g_rcc.csr() & RCC_CSR_RMVF) != 0u, "F4 RMVF is bit 24");
+    EXPECT(RCC_CSR_LPWRRSTF == (1u << 31), "F4 LPWRRSTF is bit 31");
+    EXPECT(RCC_CSR_RMVF == (1u << 24), "F4 RMVF is bit 24");
+
+    reset_all();
+    g_rcc.regs.CSR = RCC_CSR_IWDGRSTF;
+    cause = wd.read_reset_cause();
+    EXPECT((cause & static_cast<uint32_t>(
+                        embed::platform::ResetCause::IndependentWatchdog)) != 0u,
+           "F4 IWDGRSTF -> IndependentWatchdog");
+}
+
 int main() {
     test_wakeup_source_1hz();
     test_one_second_boundary();
@@ -412,6 +431,7 @@ int main() {
     test_non_rtc_wakeup();
     test_rtc_wakeup_handler_and_vectors();
     test_iwdg_prescaler_selection();
+    test_reset_cause_flags();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

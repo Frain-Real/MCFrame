@@ -371,9 +371,18 @@ constexpr uint32_t RTC_WAKEUP_EXTI_LINE = 22u;
 #endif
 constexpr uint32_t RCC_CSR_IWDGRSTF = 1u << 29;
 constexpr uint32_t RCC_CSR_SFTRSTF  = 1u << 28;
+#if defined(MCFRAME_SOC_STM32G4)
+// G4 (RM0440): bit 27 — BORRSTF (отдельного PORRSTF нет), RMVF — bit 23.
+constexpr uint32_t RCC_CSR_BORRSTF  = 1u << 27;
+constexpr uint32_t RCC_CSR_PORRSTF  = RCC_CSR_BORRSTF;
+constexpr uint32_t RCC_CSR_RMVF     = 1u << 23;
+#else
 constexpr uint32_t RCC_CSR_PORRSTF  = 1u << 27;
+constexpr uint32_t RCC_CSR_RMVF     = 1u << 24;
+#endif
 constexpr uint32_t RCC_CSR_PINRSTF  = 1u << 26;
-constexpr uint32_t RCC_CSR_LPWRRSTF = 1u << 30;
+// LPWRRSTF — bit 31 на F4 (RM0090) и G4 (RM0440).
+constexpr uint32_t RCC_CSR_LPWRRSTF = 1u << 31;
 
 #if defined(MCFRAME_SOC_STM32G4)
 constexpr uint32_t RCC_CR_HSION   = 1u << 8;

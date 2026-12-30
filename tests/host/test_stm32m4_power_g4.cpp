@@ -318,6 +318,24 @@ static void test_g4_iwdg_prescaler_selection() noexcept {
     reset_all();
 }
 
+static void test_g4_reset_cause_flags() noexcept {
+    const embed::platform::WatchdogOps& wd = embed::platform::kWatchdogOps;
+    reset_all();
+    g_rcc.regs.CSR = RCC_CSR_LPWRRSTF;
+    uint32_t cause = wd.read_reset_cause();
+    EXPECT((cause & static_cast<uint32_t>(embed::platform::ResetCause::LowPower)) != 0u,
+           "G4 LPWRRSTF bit 31 -> LowPower");
+    EXPECT((g_rcc.csr() & RCC_CSR_RMVF) != 0u, "G4 RMVF is bit 23");
+    EXPECT(RCC_CSR_LPWRRSTF == (1u << 31), "G4 LPWRRSTF is bit 31");
+    EXPECT(RCC_CSR_RMVF == (1u << 23), "G4 RMVF is bit 23");
+
+    reset_all();
+    g_rcc.regs.CSR = RCC_CSR_PORRSTF;   // на G4 bit 27 — BORRSTF
+    cause = wd.read_reset_cause();
+    EXPECT((cause & static_cast<uint32_t>(embed::platform::ResetCause::PowerOn)) != 0u,
+           "G4 BORRSTF bit 27 -> PowerOn");
+}
+
 int main() {
     test_g4_wakeup_source();
     test_g4_rtc_uses_tamp_backup();
@@ -328,6 +346,7 @@ int main() {
     test_g4_rounding_and_non_rtc();
     test_g4_rtc_wakeup_handler_and_vectors();
     test_g4_iwdg_prescaler_selection();
+    test_g4_reset_cause_flags();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

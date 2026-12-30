@@ -68,7 +68,12 @@ constexpr uint32_t RCC_CSR_IWDGRSTF = 1u << 29;
 constexpr uint32_t RCC_CSR_SFTRSTF  = 1u << 28;
 constexpr uint32_t RCC_CSR_PORRSTF  = 1u << 27;
 constexpr uint32_t RCC_CSR_PINRSTF  = 1u << 26;
-constexpr uint32_t RCC_CSR_LPWRRSTF = 1u << 30;
+constexpr uint32_t RCC_CSR_LPWRRSTF = 1u << 31;
+#if defined(MCFRAME_SOC_STM32G4)
+constexpr uint32_t RCC_CSR_RMVF     = 1u << 23;
+#else
+constexpr uint32_t RCC_CSR_RMVF     = 1u << 24;
+#endif
 constexpr uint32_t FLASH_ACR_LATENCY = 0xFu;
 
 constexpr uint32_t PWR_CR_DBP  = 1u << 8;
