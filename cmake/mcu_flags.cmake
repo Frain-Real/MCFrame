@@ -85,7 +85,11 @@ set(MCFRAME_LTO "AUTO" CACHE STRING
 set_property(CACHE MCFRAME_LTO PROPERTY STRINGS AUTO ON OFF)
 
 if(MCFRAME_LTO STREQUAL "AUTO")
-    if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+    # G4: регион загрузчика — 20 КБ, а toolchain G4 компилирует и Debug с -O2.
+    # Без LTO bootloader_fw в Debug не влезает в FLASH (26+ КБ), поэтому для
+    # G4 LTO включается и в Debug.
+    if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$"
+       OR MCU_TARGET STREQUAL "stm32g4")
         set(_mcframe_lto ON)
     else()
         set(_mcframe_lto OFF)
