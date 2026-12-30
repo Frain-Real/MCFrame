@@ -230,6 +230,17 @@ void test_wait_queue() {
     check("очередь пуста после remove", q.empty());
 }
 
+#if MCFRAME_TEST_HOOKS
+struct AdvanceTickCtx {
+    embed::scheduler* s = nullptr;
+};
+
+void advance_tick_hook(void* arg) noexcept {
+    auto* c = static_cast<AdvanceTickCtx*>(arg);
+    if (c != nullptr && c->s != nullptr) c->s->advance_ticks(1u);
+}
+#endif
+
 // ──────────────────── планировщик: PI, таймаут, стек ────────────────────
 void test_scheduler_objects() {
     (void)std::puts("scheduler objects:");
@@ -345,6 +356,54 @@ void test_scheduler_objects() {
     check("семафор: счётчик пуст", sem.value() == 0u);
 }
 
+// ─────────────── откат PI-подъёма при таймауте lock() ───────────────
+void test_mutex_boost_rollback() {
+#if MCFRAME_TEST_HOOKS
+    (void)std::puts("mutex boost rollback:");
+
+    using embed::Status;
+    using embed::scheduler;
+    using embed::task;
+
+    scheduler& s = scheduler::instance();
+    embed::TaskHandler owner = s.current_task();
+    check("есть текущая задача-владелец", owner != nullptr);
+    if (owner == nullptr) return;
+
+    embed::mutex m;
+    check("owner захватил мьютекс", m.lock() == Status::Ok);
+
+    static task waiter;
+    static uint32_t waiter_stack[96];
+    check("waiter init", waiter.init(&body, nullptr, "waiter_t", 96u, 1u) == Status::Ok);
+    check("add waiter", s.add_task(&waiter, waiter_stack, 96u));
+
+    s.context_switch();
+    check("waiter стал текущим", s.current_task() == &waiter);
+
+    // Хук продвигает тик, пока waiter стоит в очереди ожидания: его
+    // абсолютный дедлайн истекает, lock(1) возвращает Timeout.
+    AdvanceTickCtx ctx{&s};
+    s.set_block_hook(&advance_tick_hook, &ctx);
+    const Status st = m.lock(1u);
+    s.set_block_hook(nullptr, nullptr);
+
+    check("lock(1) завершился по таймауту", st == Status::Timeout);
+    check_eq<unsigned long long>("boost владельца откатан после Timeout",
+          owner->priority(), owner->base_priority());
+    check("мьютекс остался у владельца", m.locked() && m.owner() == owner);
+    check_eq<unsigned>("очередь ожидания пуста", static_cast<unsigned>(m.waiters()), 0u);
+    check("waiter разбужен по таймауту", waiter.is_ready());
+
+    (void)s.remove_task(&waiter);
+    s.context_switch();
+    check("owner снова текущая", s.current_task() == owner);
+
+    m.unlock();
+    check("мьютекс освобождён владельцем", !m.locked());
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -353,6 +412,7 @@ int main() {
     test_fault_frame_decode();
     test_wait_queue();
     test_scheduler_objects();
+    test_mutex_boost_rollback();
 
     (void)std::printf("\n%d/%d проверок пройдено", g_total - g_failed, g_total);
     if (g_failed != 0) {
