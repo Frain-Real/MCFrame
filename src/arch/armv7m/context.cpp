@@ -91,9 +91,9 @@ void arch_load_context(uint32_t* sp) noexcept {
 
 __attribute__((naked)) void PendSV_Handler(void) {
     __asm volatile(
+        "   push {r4, lr}                 \n"   // LR = EXC_RETURN: сохраняем ДО bl
         "   bl   arch_save_context        \n"
         "   cpsid i                       \n"
-        "   push {r4, lr}                 \n"
         "   bl   embed_pendsv_switch      \n"
         "   pop  {r4, lr}                 \n"
 #if MCFRAME_FPU_ASM

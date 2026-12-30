@@ -8,6 +8,9 @@
 #include "arch/armv7m/frame.hpp"
 
 #include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
 
 namespace {
 
@@ -118,6 +121,43 @@ void test_fault_record() {
     check("kind_name(HardFault) корректен",
           embed::fault::kind_name(embed::fault::Kind::HardFault)[0] == 'H');
     check("MCFRAME_ASSERT(true) не срабатывает", (MCFRAME_ASSERT(true), true));
+}
+
+// Статическая проверка ассемблера PendSV: EXC_RETURN в LR должен попасть в
+// стек ДО первого bl (bl пишет в LR адрес возврата и затирает EXC_RETURN).
+void test_pendsv_exc_return() {
+    (void)std::puts("pendsv exc_return:");
+
+    const std::string self = __FILE__;
+    const std::size_t slash = self.find_last_of('/');
+    const std::string root =
+        (slash == std::string::npos) ? std::string("..") : self.substr(0, slash) + "/..";
+    std::ifstream in(root + "/src/arch/armv7m/context.cpp");
+    check("context.cpp открыт", in.good());
+    if (!in.good()) return;
+    std::string src((std::istreambuf_iterator<char>(in)),
+                    std::istreambuf_iterator<char>());
+    const std::size_t start = src.find("void PendSV_Handler");
+    const std::size_t end = src.find("void arch_start_first_task");
+    check("PendSV_Handler найден", start != std::string::npos &&
+                                   end != std::string::npos && end > start);
+    if (start == std::string::npos || end == std::string::npos || end <= start) return;
+    const std::string handler = src.substr(start, end - start);
+    const std::size_t push = handler.find("push {r4, lr}");
+    const std::size_t save = handler.find("bl   arch_save_context");
+    const std::size_t sw = handler.find("bl   embed_pendsv_switch");
+    const std::size_t pop = handler.find("pop  {r4, lr}");
+    const std::size_t bx = handler.find("bx   lr");
+    check("PendSV: push {r4, lr} найден", push != std::string::npos);
+    check("PendSV: bl arch_save_context найден", save != std::string::npos);
+    check("PendSV: push {r4, lr} ДО bl arch_save_context (EXC_RETURN сохранён)",
+          push != std::string::npos && save != std::string::npos && push < save);
+    check("PendSV: bl embed_pendsv_switch после сохранения кадра",
+          sw != std::string::npos && save != std::string::npos && save < sw);
+    check("PendSV: pop {r4, lr} после переключения",
+          pop != std::string::npos && sw != std::string::npos && sw < pop);
+    check("PendSV: возврат через bx lr (EXC_RETURN)",
+          bx != std::string::npos && pop != std::string::npos && pop < bx);
 }
 
 void test_fault_frame_decode() {
@@ -433,6 +473,7 @@ void test_mutex_boost_rollback() {
 int main() {
     (void)std::puts("=== MCFrame P0 tests (fault/wait) ===");
     test_fault_record();
+    test_pendsv_exc_return();
     test_fault_frame_decode();
     test_wait_queue();
     test_scheduler_objects();
