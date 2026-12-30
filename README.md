@@ -1,108 +1,155 @@
 # MCFrame
 
-MCFrame — bare-metal C++17 framework для STM32F1/F4/G4 и ESP32-C3:
-статическое распределение памяти, собственный планировщик, HAL/BSP, NVS,
-OTA с двумя слотами, сеть, USB device, TLS и Rust-приложение.
+MCFrame — встраиваемый C++17-фреймворк для микроконтроллеров: собственное ядро с задачами и статической памятью, HAL, NVS, OTA с загрузчиком, сеть (W5500, RNDIS, MQTT, HTTP, TLS), USB, littlefs и shell. Целевые платформы — STM32F1/F4/G4 и ESP32-C3; хост-цель `mock` используется для тестов, fuzz и coverage.
 
-Подробное описание вынесено в [`docs/reference.md`](docs/reference.md);
-ниже — карта проекта и быстрый старт.
-
-## Быстрый старт
-
-F4/G4 используют bundled mbedTLS из `third_party/mbedtls`:
-```bash
-git submodule update --init --recursive
-python3 -m venv .build/mbedtls-venv
-.build/mbedtls-venv/bin/pip install -r requirements-mbedtls.txt
-export PATH="$PWD/.build/mbedtls-venv/bin:$PATH"
-```
-Без Python-зависимостей CMake соберёт F4/G4 с `MCFRAME_MBEDTLS=OFF`;
-включить TLS можно `-DMCFRAME_MBEDTLS=ON`.
-
-
-```bash
-# host-тесты (30 наборов)
-./build.sh mock Debug && ctest --test-dir .build/mock --output-on-failure
-
-# F1 flat
-./build.sh stm32 Release
-
-# F4/G4 self-test + bootloader
-./build.sh stm32f4 Release
-./build.sh stm32g4 Release
-
-# ESP32-C3 (ESP-IDF 6.0.2)
-cd firmware/esp32c3 && idf.py set-target esp32c3 && idf.py build
-
-# Rust-приложение (nightly + rust-src, см. rust-toolchain.toml)
-./build.sh stm32 Release -DMCFRAME_RUST_APP=ON -DMCFRAME_IMAGE=flat
-```
-
-## Что где
-
-| Область | Код | Документация |
-|---|---|---|
-| Ядро, планировщик, IPC | [`src/os/core`](src/os/core), [`src/os/common.hpp`](src/os/common.hpp) | [`docs/reference.md`](docs/reference.md) |
-| HAL/платформы | [`src/hal`](src/hal), [`src/platforms`](src/platforms) | [`docs/hal.md`](docs/hal.md), [`docs/targets.md`](docs/targets.md) |
-| Платы/BSP | [`src/boards`](src/boards) | [`docs/reference.md`](docs/reference.md) |
-| NVS | [`src/os/nvs`](src/os/nvs) | [`docs/phase6.md`](docs/phase6.md) |
-| OTA/загрузчик | [`src/os/ota`](src/os/ota), [`src/os/boot`](src/os/boot), [`bootloader`](bootloader) | [`docs/phase6.md`](docs/phase6.md) |
-| Сеть (MQTT/HTTP/SNTP/TLS) | [`src/os/net`](src/os/net) | [`docs/network.md`](docs/network.md) |
-| W5500 | [`src/os/net/w5500.hpp`](src/os/net/w5500.hpp) | [`docs/network.md`](docs/network.md) |
-| USB device | [`src/os/usb`](src/os/usb), [`src/platforms/stm32f4g4/usb_otg_fs.cpp`](src/platforms/stm32f4g4/usb_otg_fs.cpp), [`src/platforms/stm32g4/usb_fs_g4.cpp`](src/platforms/stm32g4/usb_fs_g4.cpp) | [`docs/usb.md`](docs/usb.md) |
-| Rust | [`rust/mcframe_app`](rust/mcframe_app), [`src/os/rust`](src/os/rust) | [`docs/rust.md`](docs/rust.md) |
-| ФС SD/littlefs | [`src/platforms/stm32/sd_spi.hpp`](src/platforms/stm32/sd_spi.hpp), [`src/os/fs`](src/os/fs) | [`docs/fs.md`](docs/fs.md) |
-| HIL | — | [`docs/hil.md`](docs/hil.md) |
+Код рассчитан на C++17 без исключений и RTTI; в ядре нет `std::string`, `std::function` и динамического выделения — буферы и пулы статические. Справочник по API и контрактам — [docs/API.md](docs/API.md).
 
 ## Возможности
 
-- **Ядро:** статические TCB/стеки/очереди, приоритеты, mutex/PI, semaphore,
-  mailbox, event flags, work queue, shell.
-- **Питание:** tickless/STOP + RTC wake, IWDG, PVD/brown-out; F1/F4/G4.
-- **OTA:** CRC32/SHA-256/подпись, два слота, откат, meta-backup;
-  F4/G4 bootloader в своих секторах.
-- **Сеть:** MQTT 3.1.1 (QoS0/1/2, LWT, keepalive/reconnect), HTTP/1.1,
-  SNTP, TLS (mbedTLS на C3), W5500 SPI с DHCP/DNS/link/IRQ, renew и TCP listener/accept.
-- **USB:** CDC-ACM, DFU (RAM/flash), MSC (READ/WRITE), RNDIS + полный
-  `net::Factory` (ARP/IPv4/UDP/TCP/DNS/DHCP), composite, F4 OTG FS и G4 USB FS;
-  CDC shell/OTA; TCP shell.
-- **BLE:** peripheral/observer/central, GATT client service/char discovery,
-  read/write by handle, CCCD/notify.
-- **W5500:** DHCP/DNS/link/IRQ и TCP listen/accept.
-- **FS:** SD SPI + littlefs 2.x (LFS_NO_MALLOC), erase/lock/hotplug.
-- **Качество:** libFuzzer-цели, coverage-скрипт, CI jobs.
-- **Rust:** `no_std` staticlib, C ABI-мост, safe-ish API, FFI
-  GPIO/SPI/I2C/NVS/net/USB, F1/F4/G4 targets.
-- **Тесты:** 30 host-наборов, ASan/UBSan, fuzz smoke, coverage,
-  FFI NVS/I2C/net/USB; CI: GCC/ARM, C3, Rust.
+- **Ядро**: статические задачи и стеки, приоритетное вытеснение, sleep/block, mutex с priority inheritance и потолком приоритета, семафоры, очереди сообщений, mailbox, event flags, work queue.
+- **Время**: системный тик, таймеры и периодические callback'и, календарные будильники, RTC wall clock, отложенные callback'и через work queue (выполняются в задаче, а не в ISR).
+- **Память**: статический heap и пул стеков (LIFO), учёт, мониторинг и `heap_check()`.
+- **NVS v3**: банки с шифрованием AES-CTR + HMAC-SHA256, чтение и миграция legacy-банков v2.
+- **OTA**: два слота, загрузчик, политика целостности CRC32/SHA-256/подпись (ECDSA-P256), резервная копия метаданных, anti-rollback по `fw_version`.
+- **Питание**: Sleep/STOP с RTC wakeup, замер нагрузки CPU, сторожевой таймер IWDG с участниками и stall-окнами.
+- **Сеть**: W5500 (SPI), RNDIS, MQTT 3.1.1, HTTP/1.1, SNTP, DNS, TLS через mbedTLS (STM32) и штатный TLS-стек C3.
+- **USB**: CDC ACM, DFU, MSC, RNDIS, composite-устройства.
+- **ФС**: SD по SPI + littlefs без `malloc`.
+- **Shell**: редактор строки с историей и tab-дополнением, `--yes` для опасных команд, restricted-режим, TCP shell с токеном, bind и фильтром peer.
+- **Rust FFI**: `no_std`-приложение со статическим C ABI на F1/F4/G4 и host-smoke.
+- **Диагностика**: fault-запись и shell-команды `ps`, `free`, `stats`, `log`, `power`, `net`, `ota`, `wd`.
 
-## Статус и ограничения
+## Поддерживаемые цели
 
-- F1 flat: 2 КБ NVS + 2 КБ OTA meta; F1 slot: без внутренней NVS.
-- F4: слот A 448 КБ, слот B 384 КБ, meta 16 КБ + backup 16 КБ;
-  загрузчик по умолчанию `crc` из-за 16 КБ, `sha/signed` — явной опцией.
-- G4: слоты по 48 КБ, meta 4 КБ + backup 4 КБ, NVS 4 КБ.
-- W5500/G4 USB/G4 RNDIS требуют HIL; см. [`docs/hil.md`](docs/hil.md).
-- TLS на STM32 требует mbedTLS в проекте; на C3 включён `board::tls()`.
-- F1 slot почти заполнен; новые крупные функции — во flat/F4/G4.
+| Цель (`MCU_TARGET`) | Плата/SoC | Что собирает |
+|---|---|---|
+| `mock` | хост | host-тесты, sanitizers, fuzz, coverage, 32-bit сборка |
+| `stm32` | STM32F103 (F1) | загрузчик и прошивка flat/slot |
+| `stm32f4` | STM32F407 (F4) | flat-прошивка, USB/ФС, self-test |
+| `stm32g4` | STM32G431 (G4) | flat-прошивка |
+| `esp32c3` | ESP32-C3 | stub-цель для матрицы на host; реальная прошивка — ESP-IDF |
 
-## Документация
+TLS для F4/G4 включается `MCFRAME_MBEDTLS=ON` (нужны сабмодуль mbedTLS и Python-зависимости). Для G4 полный mbedTLS в слот 48 КБ не помещается.
 
-- [`docs/reference.md`](docs/reference.md) — полный справочник;
-- [`docs/network.md`](docs/network.md) — MQTT/HTTP/SNTP/TLS/W5500/RNDIS;
-- [`docs/usb.md`](docs/usb.md) — CDC/DFU/MSC/RNDIS/composite;
-- [`docs/fs.md`](docs/fs.md) — SD/littlefs;
-- [`docs/ble.md`](docs/ble.md) — GATT client;
-- [`docs/shell.md`](docs/shell.md) — shell по USB CDC и TCP;
-- [`docs/rust.md`](docs/rust.md) — Rust + FFI;
-- [`docs/tls.md`](docs/tls.md) — TLS, bundled mbedTLS, CA-store, provisioning;
-- [`docs/hil.md`](docs/hil.md) — HIL-чеклист.
+## Требования
+
+- Linux, CMake ≥ 3.20, Ninja или Make, git, gcc/g++ или clang.
+- Подмодули: `git submodule update --init --recursive` (mbedTLS, littlefs).
+- Для TLS на F4/G4 — Python-зависимости из `requirements-mbedtls.txt` (удобно в venv).
+- ESP32-C3 — ESP-IDF 6.0.2 (в CI: образ `espressif/idf:v6.0.2`).
+- Rust — `nightly-2026-07-22` и `rust-src` (зафиксировано в `rust-toolchain.toml`).
+- Arm-тулчейн для STM32, задаваемый `cmake/toolchain-stm32*.cmake`.
+
+## Быстрый старт
+
+```bash
+# Host-тесты
+./build.sh mock Debug
+ctest --test-dir .build/mock --output-on-failure     # 32 набора; число растёт
+
+# STM32F1
+./build.sh stm32 Release                          # flat
+./build.sh stm32 Release -DMCFRAME_IMAGE=slot     # загрузчик + два слота
+
+# STM32F4/G4; TLS включается, если найдены mbedTLS и venv
+python3 -m venv .build/mbedtls-venv
+.build/mbedtls-venv/bin/pip install -r requirements-mbedtls.txt
+export PATH="$PWD/.build/mbedtls-venv/bin:$PATH"
+./build.sh stm32f4 Release
+./build.sh stm32g4 Release
+
+# ESP32-C3: stub-цель матрицы (это не прошивка)
+./build.sh esp32c3 Release
+# Реальная прошивка через ESP-IDF
+./firmware/esp32c3/build.sh        # обёртка над idf.py, работает из пути с пробелами
+# или: cd firmware/esp32c3 && idf.py set-target esp32c3 && idf.py build
+
+# Rust
+./build.sh stm32 Release -DMCFRAME_RUST_APP=ON -DMCFRAME_IMAGE=flat
+./build.sh mock Release -DMCFRAME_RUST_APP=ON
+
+# 32-bit host (нужен multilib)
+sudo apt-get install -y g++-multilib lib32asan8 lib32ubsan1
+./build.sh mock Debug -DMCFRAME_32BIT=ON
+ctest --test-dir .build/mock --output-on-failure
+
+# Fuzz (Clang/libFuzzer)
+cmake -S . -B .build/fuzz -DMCU_TARGET=mock -DCMAKE_BUILD_TYPE=Debug \
+  -DMCFRAME_FUZZ=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build .build/fuzz -j2
+for t in .build/fuzz/tests/fuzz/fuzz_*; do "$t" -runs=2000; done
+
+# Coverage (gcovr, порог 60%)
+./tools/coverage.sh .build/coverage
+```
+
+`build.sh` не запускает тесты. Артефакты лежат в `.build/<target>/`. Для разных наборов опций используйте разные каталоги сборки.
+
+## Карта проекта
+
+| Каталог | Содержимое | API |
+|---|---|---|
+| `src/os/core/` | ядро: задачи, планировщик, примитивы, IPC, память, work queue | [ядро](docs/API.md#kernel), [синхронизация](docs/API.md#sync), [память](docs/API.md#memory) |
+| `src/os/time/` | таймеры, отложенные callback'и, дата/время, RTC | [время](docs/API.md#time) |
+| `src/os/` | NVS, OTA, загрузчик, питание, watchdog, лог, сети, USB, ФС, shell | [API](docs/API.md) |
+| `src/hal/` | интерфейсы HAL (`IGpio`, `ISpi`, `IUart`, `INvs`, `INetwork`, `IBle`, …) | [HAL](docs/API.md#hal) |
+| `src/boards/` | фасады плат `board::*` | [платы](docs/API.md#c3) |
+| `src/platforms/` | платформенные адаптеры STM32, ESP32-C3 и mock | [HAL](docs/API.md#hal) |
+| `src/app/` | пример приложения и штатные команды shell | [shell](docs/API.md#shell) |
+| `tests/` | host-тесты, fuzz-цели, тестовые HAL | [тесты](docs/API.md#tests) |
+| `firmware/esp32c3/` | ESP-IDF-проект C3 | [C3](docs/API.md#c3) |
+| `rust/` | Rust-приложение и FFI | [Rust](docs/API.md#rust) |
+| `tools/` | coverage, матрица целей, `mcflash` | [сборка](docs/API.md#build) |
+
+## Статус и известные ограничения
+
+- F1 flat: внутренняя NVS 2 КБ, метаданные OTA 2 КБ; на F1 slot внутренней NVS нет.
+- F1 slot: загрузчик 20 КБ, слот приложения 52 КБ — образ почти заполнен.
+- F4 slot: слот A 448 КБ, слот B 384 КБ, метаданные 16 КБ + резерв 16 КБ; загрузчик 16 КБ, поэтому по умолчанию проверяется CRC32, `sha`/`signed` выбираются явно.
+- G4: слоты 48 КБ, метаданные 4 КБ + резерв 4 КБ, внутренняя NVS 4 КБ; mbedTLS целиком в слот не помещается.
+- F4/G4: PLL и делители после STOP восстанавливаются, RTC wakeup настроен; HIL на железе не прогонялся.
+- C3: Wi-Fi CLI `wifi`, `wifi <ssid>`, `wifi scan`; пароль не принимается в командной строке и вводится с маскированием. Без `CONFIG_NVS_ENCRYPTION` пароль в NVS не сохраняется (только RAM); с включённым шифрованием — сохраняется. TLS только 1.2, IPv6 выключен; BLE-пейринг отключён, произвольный GATT-сервер не поддерживается.
+- RNDIS-фабрика — минимальный TCP на 1–2 сокета (без SACK и очереди ретрансмиссий); для полного стека есть `rndis_lwip`.
+- W5500, USB на G4, RNDIS, BLE GATT, SD/littlefs и радио C3 требуют проверки на железе (HIL); результаты HIL пока не зафиксированы.
+- NVS-значение по умолчанию ограничено 512 байтами; CA-бандл может не поместиться в один ключ.
+- littlefs не потокобезопасен; FAT не поддерживается.
+- Rust FFI не проверяет время жизни хэндлов; `no_std`, без аллокатора и libc.
+
+## Недавние изменения
+
+- NVS v3: шифрованные банки и чтение/миграция старых зашифрованных банков v2.
+- OTA: политика подписи загрузки (ECDSA-P256, `MCFRAME_BOOT_SECURITY=signed`), anti-rollback по `fw_version`, резервная копия метаданных.
+- Shell: редактор строки (история, tab, Ctrl+C), `--yes` для опасных команд (`reboot`, `ota activate/rollback`), restricted-режим, TCP shell с токеном, обязательным bind и фильтром peer, обработка CR/LF.
+- ESP32-C3: интерактивный Wi-Fi (`wifi`, `wifi <ssid>`, `wifi scan`), маскированный ввод пароля, сохранение пароля только при включённом NVS-шифровании.
+- Сеть: единый контракт Socket (таймауты, частичная запись, закрытие), W5500 listen/accept/peer, DHCP renew, RNDIS корректно обрабатывает FIN после данных, TLS считает connect и handshake по общему дедлайну, HTTP читает ответ до EOF.
+- Питание: RTC wakeup на F4/G4 и восстановление PLL/делителей после STOP; F1 STOP в критической секции; прескалер RTC по LSE/LSI.
+- Время: отложенные callback'и таймеров через work queue со счётчиком потерь, атомарное чтение тика.
+- Сборка/CI: 32-bit host, матрица опций, fuzz-smoke, coverage с порогом 60%.
 
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml): mock Debug/Release,
-ASan/UBSan, target matrix, STM32F1/F4/G4, ESP32-C3 IDF, Rust, fuzz/coverage.
+Воркфлоу в `.github/workflows/` проверяет:
+
+- host-тесты `mock` Debug и Release;
+- 32-bit сборку (`MCFRAME_32BIT=ON`) и санитайзеры;
+- матрицу опций: `MCFRAME_MAX_CORES`, `MCFRAME_META_BACKUP`, `MCFRAME_BOOT_SECURITY=signed`, глобальный аллокатор;
+- `python3 tools/target_plan.py --check`;
+- кросс-сборку F1 (flat/shell/slot) и F4/G4 (phase2/phase3);
+- сборку прошивки C3 через ESP-IDF 6.0.2, проверки проекта и тесты `mcflash`;
+- Rust (host-линковка и ARM staticlib);
+- mbedTLS-тесты;
+- fuzz-smoke (2000 итераций на цель) и coverage (порог 60%).
+
+## HIL-чеклист
+
+- [ ] W5500: линк, DHCP, DNS, TCP/HTTP, переподключение после потери кабеля, IRQ.
+- [ ] F4/G4 USB: дескрипторы, CDC (echo/shell), DFU (DNLOAD/MANIFEST/UPLOAD), MSC (READ/WRITE/CSW, hotplug), composite CDC+DFU; G4 PMA/BCDR.
+- [ ] C3 TLS: CA, HTTPS GET/MQTT, отклонение неверного CA/host, переподключение после потери Wi-Fi.
+- [ ] RNDIS: DHCP, ARP/ICMP, control-запросы, TCP через `RndisFactory` (включая FIN после данных), HTTP.
+- [ ] BLE: подключение, discovery, read/write, CCCD/notify; пейринг и GATT-сервер.
+- [ ] SD/littlefs: `Card::init`, mount/format, чтение/запись/erase, поведение при потере питания, общий SPI с W5500.
+- [ ] C3: `wifi` (маскированный пароль), `wifi scan`, сохранение пароля при NVS-шифровании, HTTPS-OTA.
 
 ## Лицензия
 
-См. [`LICENSE`](LICENSE), если присутствует в репозитории.
+Лицензия — в файле [LICENSE](LICENSE).

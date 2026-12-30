@@ -1,6 +1,6 @@
 # MCFrame component for ESP32-C3.
 # Планировщик MCFrame здесь НЕ компилируется: на C3 используется FreeRTOS
-# (см. docs/adr/004-esp32c3.md). Компилируются shell, HAL C3 и BSP.
+# (см. docs/API.md#c3). Компилируются shell, HAL C3 и BSP.
 set(MCFRAME_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../..")
 
 # littlefs: без malloc/assert, все буферы статические (LittleFs<...>).
