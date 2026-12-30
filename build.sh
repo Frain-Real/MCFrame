@@ -16,7 +16,7 @@
 #   ./build.sh stm32 Release -DMCFRAME_IMAGE=slot   # приложение в слоте A
 # собирает ДВА образа: bootloader_fw (с 0x08000000) и example_fw (по адресу
 # слота). Раскладка слотов задаётся тут же:
-#   -DMCFRAME_FLASH_BOOT_SIZE=20K -DMCFRAME_FLASH_SLOT_SIZE=52K
+#   F1 slot: -DMCFRAME_FLASH_BOOT_SIZE=20K -DMCFRAME_FLASH_SLOT_SIZE=52K
 # Приложение, не влезающее в слот, — ошибка линковки, а не «странное»
 # поведение на устройстве.
 #

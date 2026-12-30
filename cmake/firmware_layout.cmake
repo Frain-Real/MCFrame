@@ -13,7 +13,8 @@
 #
 # Значения по умолчанию — для STM32F103RB (128 КБ Flash, страница 1 КБ):
 #   загрузчик 0x08000000, 20 КБ │ слот A 0x08005000, 52 КБ
-#   слот B    0x08012000, 52 КБ │ метаданные 0x0801F000, 4 КБ
+#   слот B    0x08012000, 52 КБ │ метаданные 0x0801F000, 2 КБ
+#   резерв метаданных 0x0801F800, 2 КБ
 # Итого 128 КБ из 128 — вся Flash. Запас есть ВНУТРИ областей (загрузчик
 # занимает ≈19.05 КБ из 20, приложение ≈51 из 52): так правка в любой из них не
 # требует перекраивать раскладку, а «влезет ли» видно сразу по сборке.
@@ -55,7 +56,7 @@ else()
     set(_layout_total "128K")
     # F1 flat не имеет OTA-загрузчика, но может иметь NVS. Чтобы не
     # пересекаться, делим хвост: слоты 50K+50K, NVS 2K, meta 2K и
-    # backup 2K. Обычный F1/mock: слоты 52K+52K, meta 2K и backup 2K.
+    # backup 2K. F1 slot: boot 20K, слоты 52K+52K, meta 2K и backup 2K (-Oz).
     if(MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "flat")
         set(_layout_slot "50K")
         set(_layout_meta "2K")
@@ -124,7 +125,7 @@ math(EXPR _flash_base  "0x08000000")
 # Flat-образ F4 линкуется только до начала NVS (32K): self-test в неё не
 # влезает и не должен.
 # F1/G4: NVS — в конце Flash. G4 4K (flat/slot), F1 4K только flat;
-# F1 slot 0 (128K заняты boot+2*52K+meta).
+# F1 slot 0 (128K заняты boot 20K + 2*52K + meta + backup).
 if(MCU_TARGET STREQUAL "stm32f4")
     set(_default_nvs "32K")
 elseif(MCU_TARGET STREQUAL "stm32g4")

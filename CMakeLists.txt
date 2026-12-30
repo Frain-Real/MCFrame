@@ -166,10 +166,12 @@ if(_mcframe_meta_backup_mode STREQUAL "ON")
     set(_mcframe_meta_backup 1)
 elseif(_mcframe_meta_backup_mode STREQUAL "OFF")
     set(_mcframe_meta_backup 0)
-elseif(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4" OR MCU_TARGET STREQUAL "mock")
+elseif(MCU_TARGET STREQUAL "stm32f4" OR MCU_TARGET STREQUAL "stm32g4" OR
+       MCU_TARGET STREQUAL "mock" OR
+       (MCU_TARGET STREQUAL "stm32" AND MCFRAME_IMAGE STREQUAL "slot"))
     set(_mcframe_meta_backup 1)
 else()
-    # F1: слоты 52 КБ, резервный журнал не помещается в образ загрузчика.
+    # F1 flat: OTA нет, backup не нужен.
     set(_mcframe_meta_backup 0)
 endif()
 message(STATUS "MCFrame: meta backup=${_mcframe_meta_backup}")
