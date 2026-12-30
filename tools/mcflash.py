@@ -514,9 +514,18 @@ def cmd_pack(args: argparse.Namespace) -> int:
     validate_fw_version(args.fw_version)
     img = load_image(args.image)
     out = Path(args.output)
-    out.write_bytes(pack(img.image, args.fw_version))
+    write_output(out, pack(img.image, args.fw_version), args.force)
     print(f"pack: {out} image={len(img.image)} fw={args.fw_version} crc=0x{img.crc32:08x}")
     return 0
+
+
+def write_output(path: Path, data: bytes, force: bool) -> None:
+    if path.exists() and not force:
+        raise RuntimeError(f"файл {path} уже существует; укажите --force для перезаписи")
+    try:
+        path.write_bytes(data)
+    except OSError as exc:
+        raise RuntimeError(f"не удалось записать {path}: {exc}") from exc
 
 
 def confirm_destructive(args: argparse.Namespace, action: str) -> None:
@@ -571,7 +580,7 @@ def cmd_sign(args: argparse.Namespace) -> int:
         raise ValueError("непригодный приватный ключ")
     sig = ecdsa_sign(priv, sign_message(img.image, fw))
     out = Path(args.output)
-    out.write_bytes(pack(img.image, fw, sig))
+    write_output(out, pack(img.image, fw, sig), args.force)
     print(f"sign: {out} image={len(img.image)} fw={fw} pub={derive_public_key(priv).hex()}")
     return 0
 
@@ -733,6 +742,7 @@ def main() -> int:
     p.add_argument("image")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--fw-version", type=fw_version_arg, default=0)
+    p.add_argument("--force", action="store_true", help="перезаписать существующий -o")
     p.set_defaults(func=cmd_pack)
 
     def io_args(sp: argparse.ArgumentParser) -> None:
@@ -750,6 +760,7 @@ def main() -> int:
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--key", required=True, help="приватный ключ P-256 (hex или 32 байта)")
     p.add_argument("--fw-version", type=fw_version_arg, default=None)
+    p.add_argument("--force", action="store_true", help="перезаписать существующий -o")
     p.set_defaults(func=cmd_sign)
 
     p = sub.add_parser("flash")
