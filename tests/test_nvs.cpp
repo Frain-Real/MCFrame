@@ -805,6 +805,63 @@ int main() {
         }
     }
 
+    // format() не переиспользует nonce: seq банка продолжает расти, и запись
+    // на той же позиции с тем же ключом шифруется другим потоком.
+    {
+        static uint8_t fmt_data[2u * kBank]{};
+        ota::MemoryStorage fmt_mem;
+        fmt_mem.attach(fmt_data, sizeof(fmt_data), false);
+        uint8_t fkey[32]{};
+        for (uint32_t i = 0u; i < sizeof(fkey); ++i) fkey[i] = static_cast<uint8_t>(0x90u + i);
+        nvs::AesCtrHmac fmt_cipher(fkey);
+        nvs::Config fcfg{&fmt_mem, kBank};
+        fcfg.cipher = &fmt_cipher;
+        nvs::Store fstore;
+        check("format init", fstore.init(fcfg) == Status::Ok);
+        check("format set before", fstore.set("token", "SAME-VALUE", 10u) == Status::Ok);
+        const uint32_t seq_before = fstore.bank_seq();
+        const uint64_t nonce_before =
+            uint64_t(test_get_u32(fmt_data + nvs::kBankHeaderSize + 8u)) |
+            (uint64_t(test_get_u32(fmt_data + nvs::kBankHeaderSize + 12u)) << 32u);
+        check("format nonce before", nonce_before ==
+                  test_make_nonce(seq_before, 0u, nvs::kBankHeaderSize));
+
+        check("format ok", fstore.format() == Status::Ok);
+        check("format seq advanced", fstore.bank_seq() == seq_before + 1u);
+        check("format empty", !fstore.contains("token"));
+        check("format set after", fstore.set("token", "SAME-VALUE", 10u) == Status::Ok);
+
+        uint32_t active_bank = 0u;
+        uint32_t active_seq = 0u;
+        for (uint32_t b = 0u; b < 2u; ++b) {
+            const uint8_t* hdr = fmt_data + b * kBank;
+            if (test_get_u32(hdr) == nvs::kBankMagic) {
+                active_bank = b;
+                active_seq = test_get_u32(hdr + 8u);
+            }
+        }
+        const uint32_t rec_pos = active_bank * kBank + nvs::kBankHeaderSize;
+        const uint64_t nonce_after = test_make_nonce(active_seq, active_bank, rec_pos);
+        const uint64_t stored_nonce =
+            uint64_t(test_get_u32(fmt_data + active_bank * kBank +
+                                  nvs::kBankHeaderSize + 8u)) |
+            (uint64_t(test_get_u32(fmt_data + active_bank * kBank +
+                                   nvs::kBankHeaderSize + 12u)) << 32u);
+        check("format nonce record", stored_nonce == nonce_after);
+        check("format nonce not reused", nonce_after != nonce_before);
+        char fbuf[16]{};
+        Size flen = 0u;
+        check("format value after", fstore.get("token", fbuf, sizeof(fbuf), flen) == Status::Ok &&
+                                    flen == 10u &&
+                                    std::memcmp(fbuf, "SAME-VALUE", 10u) == 0);
+        fstore.deinit();
+        nvs::Store freopen;
+        check("format reopen", freopen.init(fcfg) == Status::Ok);
+        check("format reopen value", freopen.get("token", fbuf, sizeof(fbuf), flen) == Status::Ok &&
+                                     flen == 10u);
+        freopen.deinit();
+    }
+
     // InternalFlashStorage: тот же путь, что у board::nvs().
     {
         ota::InternalFlashStorage intflash(120u * 1024u, 8u * 1024u);
