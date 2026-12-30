@@ -1,4 +1,4 @@
-// crypto/random.cpp — реализация CSPRNG на ChaCha20 (RFC 8439).
+// CSPRNG на ChaCha20 (RFC 8439).
 #include "random.hpp"
 
 namespace embed {
@@ -31,12 +31,10 @@ void chacha20_block(uint32_t out[16], const uint32_t in[16]) noexcept {
     }
 
     for (int i = 0; i < kDoubleRounds; ++i) {
-        // Столбцы
         quarter_round(x[0], x[4], x[8],  x[12]);
         quarter_round(x[1], x[5], x[9],  x[13]);
         quarter_round(x[2], x[6], x[10], x[14]);
         quarter_round(x[3], x[7], x[11], x[15]);
-        // Диагонали
         quarter_round(x[0], x[5], x[10], x[15]);
         quarter_round(x[1], x[6], x[11], x[12]);
         quarter_round(x[2], x[7], x[8],  x[13]);
@@ -86,8 +84,6 @@ void Rng::seed_from_words(uint8_t key_out[KeySize],
 }
 
 void Rng::clear() noexcept {
-    // state_ затирается потоком из самого же state_: содержимое не должно
-    // остаться в памяти после clear().
     for (int i = 0; i < 16; ++i) {
         state_[i] = 0u;
     }
@@ -105,8 +101,7 @@ void Rng::refill() noexcept {
     for (int i = 0; i < 16; ++i) {
         store_le32(block[i], buffer_ + i * 4);
     }
-    // Затираем рабочий блок: это тот же поток, что ушёл наружу, но
-    // оставлять его на стеке незачем.
+    // Рабочий блок не оставляем на стеке.
     wipe(block, sizeof(block));
 
     state_[12] += 1u;   // счётчик 32-битный по RFC 8439
@@ -120,7 +115,7 @@ void Rng::fill(void* out, Size len) noexcept {
     uint8_t* dst = static_cast<uint8_t*>(out);
 
     if (!ready_) {
-        // Не засеян: отдаём нули, но НЕ делаем вид, что это случайность.
+        // Не засеян: отдаём нули.
         for (Size i = 0; i < len; ++i) {
             dst[i] = 0u;
         }
@@ -140,7 +135,6 @@ void Rng::fill(void* out, Size len) noexcept {
         for (Size i = 0; i < chunk; ++i) {
             dst[done + i] = buffer_[start + i];
         }
-        // Выданные байты потока больше не нужны.
         for (Size i = 0; i < chunk; ++i) {
             buffer_[start + i] = 0u;
         }

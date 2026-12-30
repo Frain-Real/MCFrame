@@ -1,11 +1,4 @@
-/*
- * Minimal lfs_util.h for MCFrame.
- *
- * littlefs upstream normally ships a larger lfs_util.h with optional
- * malloc/trace hooks. In MCFrame LFS_NO_MALLOC is defined and all caches are
- * supplied by the caller; logging is routed to the application only if it
- * defines LFS_DEBUG/LFS_ERROR itself.
- */
+/* Minimal lfs_util.h: LFS_NO_MALLOC, кэши предоставляет вызывающий. */
 #ifndef LFS_UTIL_H
 #define LFS_UTIL_H
 

@@ -1,17 +1,12 @@
-// crypto/tdes.cpp — DES/3DES: таблицы и реализации.
-//
-// Таблицы (IP, FP, PC1, PC2, E, P, S-блоки) вынесены в .cpp: они нужны
-// ровно одному модулю и не должны дублироваться в каждой единице трансляции,
-// которая включает заголовок.
+// DES/3DES: таблицы и реализация. Таблицы вынесены в .cpp, чтобы не
+// дублироваться в каждой единице трансляции.
 #include "tdes.hpp"
 
 namespace embed {
 namespace crypto {
 namespace {
 
-// ─────────────────────────────── Таблицы DES ───────────────────────────────
-
-/// Начальная перестановка (IP).
+// Таблицы DES: биты нумеруются с 1 от СТАРШЕГО бита входа.
 constexpr uint8_t kIp[64] = {
     58, 50, 42, 34, 26, 18, 10, 2,
     60, 52, 44, 36, 28, 20, 12, 4,
@@ -23,7 +18,6 @@ constexpr uint8_t kIp[64] = {
     63, 55, 47, 39, 31, 23, 15, 7
 };
 
-/// Финальная перестановка (FP, обратна IP).
 constexpr uint8_t kFp[64] = {
     40, 8, 48, 16, 56, 24, 64, 32,
     39, 7, 47, 15, 55, 23, 63, 31,
@@ -35,7 +29,6 @@ constexpr uint8_t kFp[64] = {
     33, 1, 41, 9,  49, 17, 57, 25
 };
 
-/// Permuted Choice 1 (PC1): 64 → 56 бит.
 constexpr uint8_t kPc1[56] = {
     57, 49, 41, 33, 25, 17, 9,
     1,  58, 50, 42, 34, 26, 18,
@@ -47,7 +40,6 @@ constexpr uint8_t kPc1[56] = {
     21, 13, 5,  28, 20, 12, 4
 };
 
-/// Permuted Choice 2 (PC2): 56 → 48 бит.
 constexpr uint8_t kPc2[48] = {
     14, 17, 11, 24, 1,  5,
     3,  28, 15, 6,  21, 10,
@@ -59,12 +51,10 @@ constexpr uint8_t kPc2[48] = {
     46, 42, 50, 36, 29, 32
 };
 
-/// Сдвиги половин ключа по раундам.
 constexpr uint8_t kShiftBits[16] = {
     1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1
 };
 
-/// Расширяющая перестановка E: 32 → 48 бит.
 constexpr uint8_t kE[48] = {
     32, 1,  2,  3,  4,  5,
     4,  5,  6,  7,  8,  9,
@@ -76,7 +66,6 @@ constexpr uint8_t kE[48] = {
     28, 29, 30, 31, 32, 1
 };
 
-/// Перестановка P внутри функции Фейстеля.
 constexpr uint8_t kP[32] = {
     16, 7,  20, 21,
     29, 12, 28, 17,
@@ -88,7 +77,6 @@ constexpr uint8_t kP[32] = {
     22, 11, 4,  25
 };
 
-/// S-блоки (8 штук по 64 значения).
 constexpr uint8_t kSBoxes[8][64] = {
     {   // S1
         14, 4,  13, 1,  2,  15, 11, 8,  3,  10, 6,  12, 5,  9,  0,  7,
@@ -140,9 +128,7 @@ constexpr uint8_t kSBoxes[8][64] = {
     }
 };
 
-// ─────────────────────────── Вспомогательные функции ───────────────────────
-
-/// Перестановка бит: биты нумеруются с 1 от СТАРШЕГО бита входа.
+/// Перестановка бит: биты нумеруются с 1 от старшего бита входа.
 uint64_t permute(uint64_t input, const uint8_t* table,
                  uint32_t input_bits, uint32_t output_bits) noexcept {
     uint64_t output = 0u;
@@ -155,7 +141,6 @@ uint64_t permute(uint64_t input, const uint8_t* table,
     return output;
 }
 
-/// Циклический сдвиг влево 28-битной половины ключа.
 void rotate_left_28(uint32_t& value, uint32_t bits) noexcept {
     value = ((value << bits) | (value >> (28u - bits))) & 0x0FFFFFFFu;
 }
@@ -175,7 +160,6 @@ void u64_be_to_bytes(uint64_t v, uint8_t* b) noexcept {
     }
 }
 
-/// Функция Фейстеля: F(R, K).
 uint32_t feistel(uint32_t right, uint64_t subkey) noexcept {
     const uint64_t expanded = permute(right, kE, 32u, 48u);
     const uint64_t mixed    = expanded ^ subkey;
@@ -217,8 +201,6 @@ void des_block(uint8_t block[8], const uint64_t subkeys[16], bool encrypt) noexc
 
 } // namespace
 
-// ─────────────────────────────────── Des ───────────────────────────────────
-
 Des::Des(const uint8_t key[KeyBytes]) noexcept : subkeys_{}, valid_(false) {
     if (key == nullptr) {
         return;
@@ -257,8 +239,6 @@ void Des::clear() noexcept {
     wipe(subkeys_, sizeof(subkeys_));
     valid_ = false;
 }
-
-// ─────────────────────────────────── Tdes ──────────────────────────────────
 
 Tdes::Tdes(const uint8_t key1[KeyBytes], const uint8_t key2[KeyBytes],
            const uint8_t key3[KeyBytes]) noexcept
@@ -311,7 +291,6 @@ Status Tdes::encrypt(const uint8_t* input, Size input_len,
         return Status::InvalidArg;   // IV обязателен
     }
 
-    // CTR — потоковый режим: длина не меняется, padding не применяется.
     if (mode == Mode::Ctr) {
         if (output_cap < input_len) {
             return Status::NoMemory;
@@ -364,8 +343,7 @@ Status Tdes::encrypt(const uint8_t* input, Size input_len,
         utilities::fast_memset(chain, 0, BlockSize);
     }
 
-    // Открытый текст с padding'ом режется на блоки 8 байт; байты за
-    // пределами входа — это и есть PKCS#7-дополнение.
+    // Байты за пределами входа — это PKCS#7-дополнение.
     for (Size offset = 0u; offset < padded_len; offset += BlockSize) {
         uint8_t block[BlockSize];
         for (Size i = 0u; i < BlockSize; ++i) {
@@ -408,8 +386,7 @@ Status Tdes::decrypt(const uint8_t* input, Size input_len,
         return Status::InvalidArg;
     }
     if (input_len == 0u) {
-        // Пустой шифротекст: в ECB/CBC это не может быть результатом encrypt
-        // (padding всегда даёт хотя бы один блок), в CTR — допустимо.
+        // Пустой шифротекст допустим только в CTR (в ECB/CBC padding даёт блок).
         if (mode == Mode::Ctr) {
             *output_len = 0u;
             return Status::Ok;
@@ -426,7 +403,6 @@ Status Tdes::decrypt(const uint8_t* input, Size input_len,
         return Status::NoMemory;
     }
 
-    // CTR — потоковый режим, длина не меняется и padding'а нет.
     if (mode == Mode::Ctr) {
         uint8_t counter[BlockSize];
         utilities::fast_memcpy(counter, ivOrNonce, BlockSize);
@@ -491,8 +467,7 @@ Status Tdes::decrypt(const uint8_t* input, Size input_len,
         wipe(block, sizeof(block));
     }
 
-    // Шифротекст этого API всегда содержит padding PKCS#7: некорректный
-    // padding означает неверный ключ/IV или порчу данных.
+    // Некорректный PKCS#7 означает неверный ключ/IV или порчу данных.
     Size plain_len = 0u;
     if (!pkcs7_unpad(output, input_len, BlockSize, &plain_len)) {
         wipe(chain, sizeof(chain));

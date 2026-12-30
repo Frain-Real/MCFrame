@@ -1,28 +1,4 @@
-// crypto/aes.hpp
-// ---------------------------------------------------------------------------
 // AES-128/192/256 в режимах ECB, CBC, CTR (FIPS 197 + NIST SP 800-38A).
-//
-// ЧТО БЫЛО ИСПРАВЛЕНО:
-//   1. Расшифрование в режиме CTR не работало НИКОГДА, если шаблон собран с
-//      EnableDecrypt == false: static_assert это разрешал (CTR-расшифрование —
-//      то же шифрование), но дальше стояло `if constexpr (EnableDecrypt) ...
-//      else return false`. Теперь CTR-путь не зависит от EnableDecrypt.
-//   2. Базовый класс CRTP `AES` объявлял методы с теми же именами, что и
-//      наследник, и вызывал их через static_cast<Impl*>(this): любая опечатка
-//      в имени метода наследника превращалась в бесконечную рекурсию.
-//      Иерархия убрана — один класс-шаблон без виртуальных функций.
-//   3. Ёмкость выходного буфера передавалась как *output_len с «магическим»
-//      исключением `*output_len != 0` (0 = «не проверять»): вызывающий, у
-//      которого буфер меньше входных данных, получал переполнение памяти.
-//      Теперь ёмкость — отдельный параметр, статус — Status.
-//   4. Проверки padding'а дублировались в AES и TDES с разными правилами;
-//      общая реализация — в crypto_utils.hpp.
-//   5. Расширенный ключ нигде не затирался: метод clear() был, но не
-//      вызывался ни из деструктора, ни откуда-либо ещё.
-//   6. Отсутствовала проверка `output != input` для случая, когда указатель
-//      на ключ совпадает с буфером данных и т.п. — добавлена проверка
-//      ненулевого ключа и валидности состояния.
-// ---------------------------------------------------------------------------
 #pragma once
 
 #include "crypto_utils.hpp"
@@ -74,8 +50,8 @@ struct AesTraits<AesKeySize::Aes256> {
     static constexpr Size ExpandedKeyBytes = 240u;
 };
 
-/// Таблицы подстановок. Обратная таблица существует только тогда, когда
-/// расшифрование вообще разрешено — иначе её 256 байт не попадут в прошивку.
+/// Обратная таблица существует только при разрешённом расшифровании —
+/// иначе её 256 байт не попадут в прошивку.
 template <bool EnableDecrypt>
 struct AesTables {
     static constexpr uint8_t sbox[256] = {
@@ -122,13 +98,7 @@ struct AesTables<true> : AesTables<false> {
 
 } // namespace detail
 
-/**
- * @brief Обратные раундовые преобразования.
- *
- * Специализация для EnableDecrypt == false состоит из пустых функций:
- * обратная таблица подстановок (256 байт) в этом случае не только не
- * вызывается, но и вообще не существует как объект.
- */
+/// Обратные преобразования; при EnableDecrypt == false — пустые, без таблицы.
 template <bool EnableDecrypt>
 struct AesInverse {
     static void sub_bytes(uint8_t* state) noexcept { (void)state; }
@@ -178,18 +148,9 @@ private:
     }
 };
 
-/**
- * @brief Программный AES.
- *
- * @tparam KeySize        128/192/256 бит.
- * @tparam Mode           ECB, CBC или CTR.
- * @tparam EnableDecrypt  Нужно ли расшифрование (ECB/CBC). Для CTR
- *                        расшифрование доступно всегда — это та же операция.
- * @tparam EnablePadding  PKCS#7 (только ECB/CBC; с CTR несовместим).
- *
- * Шифрование/расшифрование допускают работу «на месте» (output == input).
- * Ёмкость выходного буфера проверяется всегда.
- */
+/// Программный AES. EnableDecrypt — для ECB/CBC (CTR расшифровывается всегда);
+/// EnablePadding — PKCS#7 только для ECB/CBC, с CTR несовместим.
+/// Работа «на месте» (output == input) разрешена, ёмкость выхода проверяется.
 template <AesKeySize KeySize, AesMode Mode,
           bool EnableDecrypt = false, bool EnablePadding = false>
 class Aes {
@@ -251,13 +212,8 @@ public:
         return cipher_len;
     }
 
-    /**
-     * @brief Зашифровать буфер.
-     * @param output_cap Ёмкость output (в байтах).
-     * @return Status::InvalidArg — нулевые указатели, неверная длина
-     *         (не кратна блоку без padding), непригодный ключ;
-     *         Status::NoMemory — output_cap меньше требуемого.
-     */
+    /// Status::InvalidArg — нулевые указатели, неверная длина или ключ;
+    /// Status::NoMemory — output_cap меньше требуемого.
     Status encrypt(const uint8_t* input, Size input_len,
                    uint8_t* output, Size output_cap,
                    Size* output_len) const noexcept {
@@ -307,7 +263,7 @@ public:
         return Status::Ok;
     }
 
-    /// Расшифровать буфер (см. encrypt() про статусы).
+    /// Статусы — как у encrypt().
     Status decrypt(const uint8_t* input, Size input_len,
                    uint8_t* output, Size output_cap,
                    Size* output_len) const noexcept {
@@ -331,9 +287,7 @@ public:
             }
 
             if constexpr (Mode == AesMode::Ctr) {
-                // CTR: расшифрование — то же XOR с гаммой. Длина НЕ обязана
-                // быть кратной блоку: потоковый режим не добивает данные.
-                // Проверка кратности ниже относится только к ECB/CBC.
+                // CTR — то же XOR с гаммой; длина НЕ обязана быть кратной блоку.
                 ctr_xor(input, output, input_len);
                 *output_len = input_len;
                 return Status::Ok;
@@ -622,8 +576,7 @@ private:
     }
 };
 
-/// Готовые конфигурации (сокращают запись, экономят размер кода: каждая
-/// конфигурация инстанцируется один раз — в aes.cpp).
+/// Готовые конфигурации (инстанцируются в aes.cpp).
 /// ECB без padding требует данных, кратных 16 байтам.
 using Aes128Ecb      = Aes<AesKeySize::Aes128, AesMode::Ecb, true>;
 using Aes128Cbc      = Aes<AesKeySize::Aes128, AesMode::Cbc, true>;
