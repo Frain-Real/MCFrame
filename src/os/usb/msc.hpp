@@ -77,7 +77,9 @@ public:
         Status st = Status::Ok;
         const uint8_t op = cbw[15];
 
-        if (op == 0x00u) {                   // TEST UNIT READY
+        if (!cbw_direction_ok(op, flags)) {
+            st = Status::InvalidArg;         // flags bit7 не совпадает с командой
+        } else if (op == 0x00u) {            // TEST UNIT READY
             // без данных
         } else if (op == 0x12u) {            // INQUIRY
             st = send_data(hal, inquiry_, sizeof(inquiry_), dlen, residue);
@@ -158,7 +160,6 @@ public:
         put32(csw + 8u, residue);
         csw[12] = status;
         (void)hal.ep_write(ep_in_, csw, sizeof(csw));
-        (void)flags;
         last_status_ = status;
         return st;
     }
@@ -204,6 +205,19 @@ private:
         }
         residue = dlen - sent;
         return Status::Ok;
+    }
+
+    // CBW flags bit7: 1 = данные IN (устройство→хост), 0 = OUT.
+    static bool cbw_direction_ok(uint8_t op, uint8_t flags) noexcept {
+        const bool in = (flags & 0x80u) != 0u;
+        switch (op) {
+        case 0x12u: case 0x25u: case 0x9Eu: case 0x1Au: case 0x03u: case 0x28u:
+            return in;
+        case 0x2Au:
+            return !in;
+        default:
+            return true;
+        }
     }
 
     static bool range_ok(uint32_t lba, uint32_t count, uint32_t blocks) noexcept {

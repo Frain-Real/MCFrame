@@ -868,6 +868,7 @@ void test_msc() {
     uint8_t cbw_w[31]{};
     std::memcpy(cbw_w, cbw, sizeof(cbw));
     cbw_w[15] = 0x2Au;              // WRITE(10)
+    cbw_w[12] = 0x00;               // OUT
     cbw_w[8] = 0x00; cbw_w[9] = 0x02;
     check("WRITE10", msc.handle_cbw(cbw_w, sizeof(cbw_w), hal, wr, sizeof(wr)) == Status::Ok &&
           block.last_write == 2u && block.last_count == 1u && block.last_byte == 0x5Au);
@@ -907,6 +908,26 @@ void test_msc() {
     check("WRITE10 lba+n overflow rejected",
           msc.handle_cbw(cbw_wovf, sizeof(cbw_wovf), hal, wr, sizeof(wr)) == Status::InvalidArg &&
           block.write_calls == writes_before && msc.last_status() == 1u);
+
+    uint8_t cbw_bad_in[31]{};
+    std::memcpy(cbw_bad_in, cbw, sizeof(cbw));
+    cbw_bad_in[12] = 0x00;          // READ(10) с флагом OUT
+    const uint32_t reads_flag_before = block.read_calls;
+    hal.writes = 0u;
+    check("READ10 with OUT flag rejected",
+          msc.handle_cbw(cbw_bad_in, sizeof(cbw_bad_in), hal) == Status::InvalidArg &&
+          block.read_calls == reads_flag_before && msc.last_status() == 1u &&
+          hal.writes == 1u);
+
+    uint8_t cbw_bad_out[31]{};
+    std::memcpy(cbw_bad_out, cbw_w, sizeof(cbw_w));
+    cbw_bad_out[12] = 0x80;         // WRITE(10) с флагом IN
+    const uint32_t writes_flag_before = block.write_calls;
+    hal.writes = 0u;
+    check("WRITE10 with IN flag rejected",
+          msc.handle_cbw(cbw_bad_out, sizeof(cbw_bad_out), hal, wr, sizeof(wr)) == Status::InvalidArg &&
+          block.write_calls == writes_flag_before && msc.last_status() == 1u &&
+          hal.writes == 1u);
 
     uint8_t cbw2[31]{};
     std::memcpy(cbw2, cbw, sizeof(cbw));
