@@ -140,7 +140,6 @@ Status init_ota(const boot::Config& bcfg) noexcept {
     if (fst != Status::Ok && fst != Status::NotFound) return fst;
 
     cfg.transport           = &g_link;
-    cfg.fw_version          = 0u;         // версия кода загрузчика — не образа
     cfg.checkpoint_bytes    = 4096u;      // сессия в загрузчике короткая
     cfg.session_timeout_ms  = 5000u;      // хост молчит — не держим устройство
     cfg.keep_awake          = false;      // супервизора энергосбережения нет
@@ -206,6 +205,9 @@ int main() {
 
     // ── 4. Приём обновления (если загрузчик его умеет) ──
 #if MCFRAME_BOOTLOADER_OTA
+    // Порог отказа откату — самая новая установленная версия из меток, а не
+    // версия кода загрузчика: иначе он принимал бы старые образы.
+    bcfg.fw_version = boot::Loader::instance().installed_version();
     if (init_ota(bcfg) != Status::Ok) {
         BOOT_LOG("BOOT: ota init failed");
         // Без приёма загрузчик всё ещё может загрузить то, что уже лежит.

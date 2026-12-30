@@ -143,6 +143,18 @@ uint8_t Loader::pick_candidate() noexcept {
     return slot;
 }
 
+uint32_t Loader::installed_version() noexcept {
+    if (!inited_) return 0u;
+    uint32_t version = 0u;
+    for (uint8_t s = 0u; s < 2u; ++s) {
+        ota::SlotRecord rec{};
+        if (read_record(s, rec) != Status::Ok) continue;
+        if (!ota::record_loadable(rec)) continue;
+        if (rec.fw_version > version) version = rec.fw_version;
+    }
+    return version;
+}
+
 Status Loader::evaluate(Decision& out) noexcept {
     out = Decision{};
     if (!inited_) return Status::Unavailable;
