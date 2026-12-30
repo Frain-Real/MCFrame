@@ -18,11 +18,9 @@ namespace {
 
 constexpr uintptr_t kScbBase   = 0xE000ED00u;
 constexpr uintptr_t kScbIcsr   = kScbBase + 0x04u;
-constexpr uintptr_t kScbShcsr  = kScbBase + 0x24u;
 constexpr uintptr_t kScbCpacr  = kScbBase + 0x88u;
 constexpr uintptr_t kFpuFpccr  = 0xE000EF34u;
 constexpr uintptr_t kShpr3     = 0xE000ED20u;   // PendSV[23:16], SysTick[31:24]
-constexpr uintptr_t kSysTick   = 0xE000E010u;
 
 inline volatile uint32_t& reg32(uintptr_t addr) noexcept {
     return *reinterpret_cast<volatile uint32_t*>(addr);
