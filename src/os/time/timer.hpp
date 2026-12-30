@@ -558,10 +558,24 @@ public:
                 a.due_sec = due;
                 a.cb = cb;
                 a.arg = arg;
+                a.seq++;
+
+                const Status st = UpdateTickLocked();
+                if (st != Status::Ok) {
+                    // Откатываем слот: иначе будильник остался бы активным
+                    // с прежним тиком и занял бы место до CancelAlarm.
+                    a.used = false;
+                    a.active = false;
+                    a.repeat = Repeat::Once;
+                    a.due_sec = 0;
+                    a.cb = nullptr;
+                    a.arg = nullptr;
+                    a.seq++;
+                    return st;
+                }
 
                 out.index = i;
                 out.gen = a.gen;
-                UpdateTickLocked();
                 return Status::Ok;
             }
         }

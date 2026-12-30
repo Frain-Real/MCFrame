@@ -1,6 +1,7 @@
 // Duration/TimePoint: перевод единиц и округление вверх (сон не короче запрошенного).
 #include "os/time/duration.hpp"
 #include "os/core/task/sheduler.hpp"
+#include "os/config/time_config.hpp"
 
 #include <cstdio>
 
@@ -17,6 +18,8 @@ void check(const char* what, bool ok) {
 
 using embed::chrono::Duration;
 using embed::chrono::TimePoint;
+
+void alarm_noop(void*) noexcept {}
 
 static_assert(Duration::from_ms(10).ticks_ceil(10) == 1u, "10 мс при тике 10 мс — 1 тик");
 static_assert(Duration::from_ms(11).ticks_ceil(10) == 2u, "11 мс округляется вверх до 2 тиков");
@@ -93,6 +96,36 @@ int main() {
           Duration::from_us(UINT64_MAX).ms_ceil() != 0u);
 
     check("тик по умолчанию не ноль", embed::scheduler::tick_ms() != 0u);
+
+    // SetAlarm обязан проверять результат UpdateTickLocked: если платформа
+    // не поддерживает требуемый тик (здесь 70000 мс > 60000 мс), вызов
+    // возвращает Unavailable и не занимает слот будильника.
+    {
+        using Timer = embed::config::OsTimer;
+        Timer::Config cfg{};
+        cfg.min_tick_ms = 1u;
+        cfg.max_tick_ms = 70000u;
+        cfg.default_tick_ms = 10u;
+        cfg.alarm_tick_ms = 70000u;
+        cfg.start_time_valid = true;
+        check("OsTimer::Init(max_tick=70000)", Timer::Init(cfg) == embed::Status::Ok);
+        const embed::DateTime at{2030u, 1u, 1u, 0u, 0u, 0u};
+        const char* names[3] = {
+            "SetAlarm с недоступным тиком -> Unavailable (1)",
+            "SetAlarm с недоступным тиком -> Unavailable (2)",
+            "SetAlarm с недоступным тиком -> Unavailable (3)"
+        };
+        for (unsigned i = 0u; i < 3u; ++i) {
+            Timer::AlarmHandle h{};
+            const embed::Status st = Timer::SetAlarm(at, embed::Repeat::Once,
+                                                     &alarm_noop, nullptr, h);
+            check(names[i], st == embed::Status::Unavailable);
+            check("неудачный SetAlarm не выдаёт handle",
+                  h.index == 0xFFu && h.gen == 0u);
+            check("неудачный SetAlarm не занимает слот",
+                  Timer::CancelAlarm(h) == embed::Status::InvalidArg);
+        }
+    }
 
     std::printf("%d/%d проверок пройдено%s\n", g_total - g_failed, g_total,
                 g_failed == 0 ? " — все тесты пройдены" : " — ЕСТЬ ОШИБКИ");
