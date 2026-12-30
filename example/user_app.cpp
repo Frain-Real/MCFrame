@@ -392,7 +392,7 @@ bool example_net_status(void* /*ctx*/,
 // MCFRAME_APP_SHELL=ON OTA-транспорт отключён (образ можно только проверить).
 embed::shell::Console g_shell;
 embed::task           g_shell_tcb;
-constexpr uint32_t    kShellStackWords = 192u;
+constexpr uint32_t    kShellStackWords = 512u;
 uint32_t              g_shell_stack[kShellStackWords];
 
 void shell_write(void* /*ctx*/, const char* text) noexcept {
@@ -412,7 +412,7 @@ void shell_task(void* /*ctx*/) noexcept {
         if (st == embed::Status::Ok && n == 1u) {
             g_shell.feed(c);
         } else {
-            (void)sched.sleep_for_ms(50);
+            (void)sched.sleep_for_ms(1);
         }
     }
 }
