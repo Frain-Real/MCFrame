@@ -14,6 +14,7 @@
 #pragma once
 
 #include "socket.hpp"
+#include "../config/time_config.hpp"
 
 namespace embed::net {
 
@@ -77,13 +78,38 @@ public:
             return Status::Unavailable;
         }
         reset_connection();
+        const bool timed = timeout_ms != 0u && config::OsTimer::TimeAvailable();
+        const uint64_t deadline = timed ? config::OsTimer::NowMs() + timeout_ms : 0u;
+
         Status st = base_->create(Protocol::Tcp, raw_);
         if (st != Status::Ok || raw_ == nullptr) return (st == Status::Ok) ? Status::NoMemory : st;
-        st = raw_->connect(remote, timeout_ms);
+        uint32_t left = remaining_timeout_ms(timed, deadline, timeout_ms);
+        if (timed && left == 0u) {
+            raw_->close();
+            raw_ = nullptr;
+            return Status::Timeout;
+        }
+        st = raw_->connect(remote, left);
         if (st != Status::Ok) { raw_->close(); raw_ = nullptr; return st; }
+        left = remaining_timeout_ms(timed, deadline, timeout_ms);
+        if (timed && left == 0u) {
+            raw_->close();
+            raw_ = nullptr;
+            return Status::Timeout;
+        }
         st = provider_->create(tls_);
         if (st != Status::Ok || tls_ == nullptr) { raw_->close(); raw_ = nullptr; return (st == Status::Ok) ? Status::NoMemory : st; }
-        st = tls_->start(*raw_, remote, host_, cfg_, timeout_ms);
+        left = remaining_timeout_ms(timed, deadline, timeout_ms);
+        if (timed && left == 0u) {
+            reset_connection();
+            return Status::Timeout;
+        }
+        st = tls_->start(*raw_, remote, host_, cfg_, left);
+        if (st == Status::Ok && timed &&
+            remaining_timeout_ms(timed, deadline, timeout_ms) == 0u) {
+            reset_connection();
+            return Status::Timeout;
+        }
         if (st != Status::Ok) {
             tls_->close();
             provider_->release(tls_);
@@ -137,6 +163,15 @@ private:
             }
         }
         if (cap != 0u) dst[n] = '\0';
+    }
+
+    static uint32_t remaining_timeout_ms(bool timed, uint64_t deadline,
+                                         uint32_t fallback) noexcept {
+        if (!timed) return fallback;
+        const uint64_t now = config::OsTimer::NowMs();
+        if (now >= deadline) return 0u;
+        const uint64_t left = deadline - now;
+        return left > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<uint32_t>(left);
     }
 
     void set_host(const char* host) noexcept {

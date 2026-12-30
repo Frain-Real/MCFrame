@@ -10,6 +10,7 @@
 #pragma once
 
 #include "tls.hpp"
+#include "../config/time_config.hpp"
 #if MBEDTLS_VERSION_MAJOR >= 4
 #include <psa/crypto.h>
 #endif
@@ -40,6 +41,8 @@ public:
         raw_ = &raw;
         timeout_ms_ = timeout_ms;
         active_ = false;
+        const bool timed = timeout_ms != 0u && config::OsTimer::TimeAvailable();
+        const uint64_t deadline = timed ? config::OsTimer::NowMs() + timeout_ms : 0u;
 
         mbedtls_ssl_init(&ssl_);
         mbedtls_ssl_config_init(&conf_);
@@ -96,11 +99,21 @@ public:
                             &MbedTlsSession::recv_cb, nullptr);
 
         for (;;) {
+            if (timed) {
+                const uint64_t now = config::OsTimer::NowMs();
+                if (now >= deadline) return fail(MBEDTLS_ERR_SSL_TIMEOUT);
+                const uint64_t left = deadline - now;
+                timeout_ms_ = left > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<uint32_t>(left);
+            }
             rc = mbedtls_ssl_handshake(&ssl_);
             if (rc == 0) break;
             if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
             return fail(rc);
         }
+        if (timed && config::OsTimer::NowMs() >= deadline) {
+            return fail(MBEDTLS_ERR_SSL_TIMEOUT);
+        }
+        timeout_ms_ = timeout_ms;
         active_ = true;
         return Status::Ok;
     }
@@ -164,9 +177,9 @@ private:
         return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
     }
 
-    Status fail(int) noexcept {
+    Status fail(int rc) noexcept {
         close();
-        return Status::NotSupported;
+        return (rc == MBEDTLS_ERR_SSL_TIMEOUT) ? Status::Timeout : Status::NotSupported;
     }
 
     static Status map(int rc) noexcept {
