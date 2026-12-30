@@ -488,15 +488,27 @@ private:
 
 class ScbModel {
 public:
-    struct Regs { Reg<ScbModel> SCR; };
-    ScbModel() noexcept { regs.SCR.bind(this, 0); }
-    void reset() noexcept { scr_ = 0u; }
-    uint32_t onRegRead(uint8_t) noexcept { return scr_; }
-    void onRegWrite(uint8_t, uint32_t value) noexcept { scr_ = value; }
+    struct Regs { Reg<ScbModel> SCR; Reg<ScbModel> VTOR; };
+    ScbModel() noexcept {
+        regs.SCR.bind(this, 0);
+        regs.VTOR.bind(this, 1);
+    }
+    void reset() noexcept {
+        scr_ = 0u;
+        vtor_ = 0u;
+    }
+    uint32_t onRegRead(uint8_t index) noexcept { return index == 0u ? scr_ : vtor_; }
+    void onRegWrite(uint8_t index, uint32_t value) noexcept {
+        if (index == 0u) scr_ = value;
+        else vtor_ = value;
+    }
     bool sleepdeep() const noexcept { return (scr_ & SCB_SCR_SLEEPDEEP_Msk) != 0u; }
+    uint32_t vtor() const noexcept { return vtor_; }
+    void set_vtor(uint32_t value) noexcept { vtor_ = value; }
     Regs regs;
 private:
     uint32_t scr_ = 0u;
+    uint32_t vtor_ = 0u;
 };
 
 class FlashModel {

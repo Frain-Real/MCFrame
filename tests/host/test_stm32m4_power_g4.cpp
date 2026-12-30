@@ -58,7 +58,10 @@ void fakeWfi() noexcept {
 
 uint32_t SystemCoreClock = 16000000u;
 static uint32_t g_system_init_calls = 0u;
-extern "C" void SystemInit(void) { ++g_system_init_calls; }
+extern "C" void SystemInit(void) {
+    ++g_system_init_calls;
+    embed::test::g_scb.set_vtor(0x08000000u);   // как system_stm32g4.c
+}
 
 namespace embed::platform {
 uint32_t power_deep_sleep(uint32_t max_ms) noexcept;
@@ -89,6 +92,7 @@ static void reset_all() noexcept {
 static void test_g4_wakeup_source() noexcept {
     reset_all();
     g_rtc.set_ssr(255u);   // старт на границе секунды
+    g_scb.set_vtor(0x08020000u);
     const uint32_t slept = embed::platform::power_deep_sleep(5000u);
     EXPECT(slept == 5000u, "G4 deep sleep reports actual elapsed ms");
     EXPECT(g_core.deep_wfi_calls == 1u, "G4 enters WFI once");
@@ -102,6 +106,8 @@ static void test_g4_wakeup_source() noexcept {
     EXPECT(g_core.rtc_apb_clock_at_wfi, "G4 RTCAPBEN set before RTC access");
     EXPECT(g_core.wake_irq_enabled_at_wfi, "G4 RTC_WKUP IRQ enabled");
     EXPECT(g_core.wake_exti_enabled_at_wfi, "G4 EXTI22 unmasked");
+    EXPECT(g_system_init_calls == 0u, "G4 SystemInit not called after STOP");
+    EXPECT(g_scb.vtor() == 0x08020000u, "G4 SCB->VTOR preserved across STOP");
     EXPECT(g_rtc.wutf() == 0u, "G4 RTC SR.WUTF cleared after STOP");
     EXPECT((g_rtc.cr() & (RTC_CR_WUTE | RTC_CR_WUTIE)) == 0u,
            "G4 wakeup timer disabled after STOP");

@@ -53,7 +53,10 @@ void fakeWfi() noexcept {
 
 uint32_t SystemCoreClock = 16000000u;
 static uint32_t g_system_init_calls = 0u;
-extern "C" void SystemInit(void) { ++g_system_init_calls; }
+extern "C" void SystemInit(void) {
+    ++g_system_init_calls;
+    embed::test::g_scb.set_vtor(0x08000000u);   // как system_stm32f4.c
+}
 
 namespace embed::platform {
 uint32_t power_deep_sleep(uint32_t max_ms) noexcept;
@@ -83,6 +86,7 @@ static void reset_all() noexcept {
 static void test_wakeup_source_1hz() noexcept {
     reset_all();
     g_rtc.set_ssr(255u);   // граница секунды: до тика ck_spre ровно 1 с
+    g_scb.set_vtor(0x08020000u);
     EXPECT(!g_scb.sleepdeep(), "SLEEPDEEP clear before sleep");
     const uint32_t slept = embed::platform::power_deep_sleep(5000u);
     EXPECT(slept == 5000u, "deep sleep reports actual elapsed ms");
@@ -97,7 +101,8 @@ static void test_wakeup_source_1hz() noexcept {
            "NVIC RTC_WKUP IRQ enabled before STOP");
     EXPECT(g_core.wake_exti_enabled_at_wfi,
            "EXTI line 22 unmasked before STOP");
-    EXPECT(g_system_init_calls == 1u, "SystemInit called after STOP");
+    EXPECT(g_system_init_calls == 0u, "SystemInit not called after STOP");
+    EXPECT(g_scb.vtor() == 0x08020000u, "SCB->VTOR preserved across STOP");
 
     EXPECT(!g_scb.sleepdeep(), "SLEEPDEEP cleared after STOP");
     EXPECT(!g_nvic.enabled(RTC_WKUP_IRQn), "RTC_WKUP IRQ disabled after STOP");

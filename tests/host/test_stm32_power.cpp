@@ -20,6 +20,7 @@ extern "C" void SystemInit(void) {
     g_rcc.regs.CR   |= RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON;
     g_rcc.regs.CFGR  = RCC_CFGR_SW_PLL | RCC_CFGR_PLLMULL9 | RCC_CFGR_PLLSRC;
     g_flash.regs.ACR = FLASH_ACR_LATENCY_2;   // 72 МГц требуют 2 wait states
+    g_scb.regs.VTOR  = 0x08000000u;           // как system_stm32f10x.c
     SystemCoreClockUpdate();
 }
 
@@ -134,6 +135,7 @@ void test_deep_sleep_sequence() {
     g_rtc.advanceSeconds(3u);                 // «прошло время» до сна
     const uint32_t before = g_rtc.counter();
     const uint32_t wfi_before = g_core.wfi_calls;
+    test::g_scb.regs.VTOR = 0x08020000u;      // приложение из OTA-слота
 
     const uint32_t slept = stm32::power::deep_sleep(2000u);
 
@@ -151,6 +153,8 @@ void test_deep_sleep_sequence() {
           g_core.alarm_irq_enabled_at_wfi);
     check("ядро не осталось в STOP (источник был вооружён)", !g_core.stuck_in_stop);
     check("SLEEPDEEP снят после выхода", !test::g_scb.sleepdeep());
+    check("VTOR OTA-слота сохранён после STOP",
+          test::g_scb.regs.VTOR == 0x08020000u);
     check("прерывание будильника запрещено после выхода",
           !test::g_nvic.enabled(static_cast<uint32_t>(RTCAlarm_IRQn)));
 

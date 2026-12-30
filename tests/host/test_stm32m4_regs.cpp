@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #if defined(MCFRAME_SOC_STM32G4)
+static_assert(offsetof(SCB_Type, VTOR) == 0x08, "SCB VTOR");
 static_assert(offsetof(RTC_TypeDef, TR) == 0x00, "RTC TR");
 static_assert(offsetof(RTC_TypeDef, DR) == 0x04, "RTC DR");
 static_assert(offsetof(RTC_TypeDef, SSR) == 0x08, "RTC SSR");
@@ -31,6 +32,7 @@ static_assert(MCFRAME_RCC_CSR_ADDR == 0x40021094UL, "CSR address G4");
 static_assert(RCC_CR_HSION == (1u << 8), "G4 HSION bit");
 static_assert(RCC_CFGR_PPRE1 == (7u << 8), "G4 PPRE1");
 #else
+static_assert(offsetof(SCB_Type, VTOR) == 0x08, "SCB VTOR");
 static_assert(offsetof(RTC_TypeDef, TR) == 0x00, "RTC TR");
 static_assert(offsetof(RTC_TypeDef, DR) == 0x04, "RTC DR");
 static_assert(offsetof(RTC_TypeDef, CR) == 0x08, "RTC CR");

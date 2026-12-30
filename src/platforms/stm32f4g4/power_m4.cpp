@@ -136,7 +136,6 @@ uint32_t power_deep_sleep(uint32_t max_ms) noexcept {
 
     // После STOP ядро снова на HSI: восстановить PLL/часы.
     if (!restore_clock(clock)) SystemCoreClock = 16000000u;
-    SystemInit();
 
     EXTI->IMR &= ~(1u << RTC_WAKEUP_EXTI_LINE);
     EXTI->PR = (1u << RTC_WAKEUP_EXTI_LINE);

@@ -90,7 +90,12 @@ void set_flash_latency(uint32_t latency) noexcept {
 /// последовательность (включить HSE, дождаться HSERDY, поднять PLL,
 /// дождаться PLLRDY, переключить SW, выставить latency).
 void apply_performance() noexcept {
+    // SystemInit — штатный код запуска, но он заново пишет SCB->VTOR на
+    // 0x08000000. Прошивка из OTA-слота уже перенесла таблицу векторов, и
+    // после STOP/смены профиля её нельзя откатывать к началу flash.
+    const uint32_t vtor = SCB->VTOR;
     SystemInit();
+    SCB->VTOR = vtor;
     SystemCoreClockUpdate();
     g_sysclk_hz = SystemCoreClock;
     g_profile   = platform::PowerProfile::Performance;
