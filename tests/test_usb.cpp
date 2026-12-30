@@ -347,6 +347,46 @@ void test_composite_msc() {
           hal.ep == 0x83u);
 }
 
+void test_composite_cdc_second() {
+    std::puts("USB composite MSC+CDC:");
+    MockHal hal;
+    RamBlock block;
+    usb::msc::Msc msc(block);
+    usb::cdc::Acm acm;
+    usb::Class* kids[] = {&msc, &acm};
+    usb::Composite<3> comp(kids, 2u);
+    usb::Device dev;
+    check("MSC+CDC composite init", dev.init(hal, comp) == Status::Ok);
+    Size n = 0u;
+    const uint8_t* d = comp.config_descriptor(n);
+    int ctrl = -1;
+    bool call_ok = false, union_ok = false, data_ok = false;
+    for (Size pos = 9u; d != nullptr && pos + 2u <= n; ) {
+        const uint8_t blen = d[pos];
+        if (blen < 2u || pos + blen > n) break;
+        const uint8_t type = d[pos + 1u];
+        if (type == 4u && blen >= 9u && d[pos + 5u] == 2u && d[pos + 6u] == 2u) {
+            ctrl = d[pos + 2u];
+        }
+        if (type == 0x24u && blen >= 5u && d[pos + 2u] == 0x01u && ctrl >= 0) {
+            call_ok = d[pos + 4u] == static_cast<uint8_t>(ctrl + 1);
+        }
+        if (type == 0x24u && blen >= 5u && d[pos + 2u] == 0x06u && ctrl >= 0) {
+            union_ok = d[pos + 3u] == static_cast<uint8_t>(ctrl) &&
+                       d[pos + 4u] == static_cast<uint8_t>(ctrl + 1);
+        }
+        if (type == 4u && blen >= 9u && d[pos + 2u] == static_cast<uint8_t>(ctrl + 1)) {
+            data_ok = d[pos + 5u] == 0x0Au;
+        }
+        pos += blen;
+    }
+    check("CDC control interface is 1", ctrl == 1);
+    check("CDC Union/CallManagement rewritten", call_ok && union_ok && data_ok);
+    check("CDC notify wIndex is control interface",
+          acm.notify(hal, 0x0003u) == Status::Ok && hal.out[0] == 0xA1u &&
+          hal.out[1] == 0x20u && hal.out[4] == 1u && hal.out[5] == 0u);
+}
+
 void test_dfu_storage() {
     std::puts("USB DFU to flash:");
     static uint8_t mem[4096]{};
@@ -612,6 +652,7 @@ int main() {
     test_msc();
     test_composite();
     test_composite_msc();
+    test_composite_cdc_second();
     test_dfu_storage();
     test_cdc_transport();
     test_rndis();

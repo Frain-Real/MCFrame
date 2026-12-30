@@ -24,6 +24,7 @@ public:
             const uint8_t* d = children_[i]->config_descriptor(n);
             if (d == nullptr || n < 9u || d[1] != 2u) return Status::InvalidArg;
             base_[i + 1u] = static_cast<uint8_t>(base_[i] + d[4]);
+            children_[i]->set_interface_base(base_[i]);
         }
         const Status rs = remap_endpoints();
         if (rs != Status::Ok) return rs;

@@ -68,6 +68,8 @@ public:
 
     virtual void configured() noexcept {}
     virtual void set_interface(uint16_t) noexcept {}
+    /// Composite: базовый номер первого интерфейса класса (для ссылок CDC Union).
+    virtual void set_interface_base(uint8_t) noexcept {}
     virtual void suspended() noexcept {}
     virtual void resumed() noexcept {}
 
