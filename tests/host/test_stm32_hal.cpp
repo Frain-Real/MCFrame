@@ -1,30 +1,4 @@
-// tests/host/test_stm32_hal.cpp
-// ---------------------------------------------------------------------------
-// ТЕСТЫ HAL-ЛОГИКИ STM32-ДРАЙВЕРОВ НА ПК (все три стратегии).
-//
-// ЧТО ЗДЕСЬ ПРОВЕРЯЕТСЯ
-// Раньше «три стратегии» честно работали только в mock: у UartDriver1
-// стратегия была жёстко Dma, а Polling/Async отличались лишь тем, что кто-то
-// руками вызывал нужный метод. Здесь прогоняются настоящие автоматы
-// uart_stm32.hpp и i2c_stm32.hpp — тот же код, что уходит в прошивку, —
-// против программной модели регистров (tests/host/stm32_regs_fake.*):
-//
-//   * стратегия выбирается в Config и меняется на лету
-//     (usePolling/useInterrupts/useDma);
-//   * Polling реально опрашивает регистры: биты разрешения прерываний и NVIC
-//     выключены, и операция всё равно завершается;
-//   * Async реально работает на прерываниях: без TXEIE/RXNEIE/IDLEIE и без
-//     разрешения в NVIC в модели не возникает ни одного «прерывания», и
-//     операция не завершится — тест это покажет;
-//   * Dma реально ходит через контроллер: канал настраивается, DMAT/DMAR
-//     (USART) и DMAEN (I2C) выставляются, байты переносит DMA, а завершение
-//     приходит из обработчика канала;
-//   * результат операции во всех трёх режимах одинаковый.
-//
-// ЧЕГО ЗДЕСЬ НЕТ
-// Тест не заменяет проверку на железе: модель регистров воспроизводит только
-// то поведение, на которое опираются драйверы (см. stm32_regs_fake.hpp).
-// ---------------------------------------------------------------------------
+// HAL-логика STM32-драйверов на ПК: все три стратегии против модели регистров.
 #include "fake_dma.hpp"
 #include "stm32_regs_fake.hpp"
 
@@ -61,38 +35,19 @@ void check_eq(const char* what, T got, T expected) {
                       static_cast<long>(got), static_cast<long>(expected));
 }
 
-// ─────────────────────────────── «Железо» теста ─────────────────────────────
-//
-// Реальная система продвигает драйвер сама: прерывания приходят от периферии,
-// DMA переносит по запросам. Здесь это делает step-функция, и делает ровно то,
-// что железо:
-//   1) продвигает передатчик/сдвиговый регистр;
-//   2) обслуживает DMA-запросы периферии и вызывает обработчик канала —
-//      В ПЕРВУЮ ОЧЕРЕДЬ: перенос данных идёт сам по себе, и линия успевает
-//      замолчать (IDLE) только после того, как байты уже забраны из DR;
-//   3) обслуживает прерывания периферии, если они возникли (флаг разрешён
-//      и в периферии, И в NVIC — см. модель).
-//
-// Для стратегии Polling дополнительно вызывается pollOnIrq(): именно так
-// async::AsyncPort опрашивает драйвер в цикле ожидания. Для Async/Dma этого
-// не делается НАМЕРЕННО: если драйвер не включил нужные биты, «прерываний»
-// не будет вовсе, и операция не завершится.
+// step(): продвигает передатчик, обслуживает DMA и прерывания; для Polling дополнительно pollOnIrq().
+// Для Async/Dma pollOnIrq() не вызывается намеренно: без битов прерываний операция не завершится.
 
 UartDriver1& uart() { return UartDriver1::instance(); }
 I2cDriver1&  i2c()  { return I2cDriver1::instance(); }
 
-/// Объект завершения для тестов.
-///
-/// Живёт всю программу, а не на стеке теста: драйвер хранит на него
-/// указатель, и незавершённая операция обратилась бы к уничтоженному объекту
-/// (ASan поймал это на первом прогоне — ровно то, о чём предупреждает
-/// комментарий в async_port.hpp).
+/// Объект завершения живёт всю программу: драйвер хранит на него указатель.
 async::completion& tk() {
     static async::completion t;
     return t;
 }
 
-/// Подготовить общий объект завершения к новой операции.
+/// Подготовить объект завершения к новой операции.
 async::completion& newToken(uint32_t timeout_ms = 100u) {
     async::completion& t = tk();
     t.reset(async::WaitPolicy::Timeout, timeout_ms);
@@ -147,7 +102,7 @@ bool run(async::completion& token, StepFn step, unsigned max_steps = 256u) {
     return token.done();
 }
 
-/// То же для работы арбитра каналов: ждём её завершения по билету.
+/// Ждать завершения работы арбитра по билету.
 bool runTicket(DmaTicket t, void (*step)(), unsigned max_steps = 512u) {
     unsigned n = 0u;
     DmaArbiter& arb = DmaArbiter::instance();
@@ -155,10 +110,7 @@ bool runTicket(DmaTicket t, void (*step)(), unsigned max_steps = 512u) {
     return arb.ready(t);
 }
 
-/// Сброс перед каждым тестом: драйверы — синглтоны, состояние между тестами
-/// переносить нельзя. abort() обязателен и до, и после теста: он снимает
-/// незавершённую операцию, чтобы драйвер не держал ссылку на объект
-/// завершения из прошлого теста.
+/// Сброс перед тестом: драйверы — синглтоны; abort() снимает незавершённую операцию.
 void resetAll() {
     (void)uart().abort();
     (void)i2c().abort();
@@ -167,13 +119,11 @@ void resetAll() {
     g_usart1.auto_tick = false;
 }
 
-/// Завершение теста: снять возможную незавершённую операцию.
+/// Завершение теста: снять незавершённую операцию.
 void finishTest() {
     (void)uart().abort();
     (void)i2c().abort();
 }
-
-// ══════════════════════════════ ВЫБОР СТРАТЕГИИ ═════════════════════════════
 
 void test_strategy_selection() {
     (void)std::puts("стратегия UART выбирается Config и меняется на лету:");
@@ -182,7 +132,7 @@ void test_strategy_selection() {
     UartDriver1::Config cfg{};
     cfg.baudRate = 115200u;
 
-    // ── Polling: ни прерываний, ни DMA ──
+    // Polling: без прерываний и DMA.
     cfg.strategy = async::Strategy::Polling;
     check("configure(Polling) == Ok", uart().configure(cfg) == Status::Ok);
     check_eq<int>("strategy() == Polling",
@@ -198,7 +148,7 @@ void test_strategy_selection() {
     check("DMA-запросы передатчика/приёмника сняты",
           (g_usart1.regs.CR3 & static_cast<uint32_t>(USART_CR3_DMAT | USART_CR3_DMAR)) == 0u);
 
-    // ── Async: NVIC включён, биты — по операции ──
+    // Async: NVIC включён, биты — по операции.
     check("useInterrupts() == Ok", uart().useInterrupts() == Status::Ok);
     check_eq<int>("strategy() == Async",
                   static_cast<int>(UartDriver1::strategy()),
@@ -210,7 +160,7 @@ void test_strategy_selection() {
                                                       USART_CR1_TXEIE |
                                                       USART_CR1_TCIE)) == 0u);
 
-    // ── Dma: NVIC нужен для завершения по TC ──
+    // Dma: NVIC нужен для завершения по TC.
     check("useDma() == Ok", uart().useDma() == Status::Ok);
     check_eq<int>("strategy() == Dma",
                   static_cast<int>(UartDriver1::strategy()),
@@ -223,13 +173,13 @@ void test_strategy_selection() {
     check("NVIC снова выключен",
           !g_nvic.enabled(static_cast<uint32_t>(USART1_IRQn)));
 
-    // ── Порт читает стратегию у драйвера, а не константу ──
+    // Порт читает стратегию у драйвера, а не константу.
     async::UartPort<UartDriver1> port;
     check("порт видит Polling", port.strategy() == async::Strategy::Polling);
     (void)uart().useDma();
     check("порт видит смену на Dma", port.strategy() == async::Strategy::Dma);
 
-    // ── Смена на середине операции запрещена ──
+    // Смена на середине операции запрещена.
     UartDriver1::Config dcfg{};
     dcfg.baudRate = 115200u;
     dcfg.strategy = async::Strategy::Polling;
@@ -242,7 +192,7 @@ void test_strategy_selection() {
     check("прерванная операция завершена статусом Aborted",
           t.done() && t.status() == Status::Aborted);
 
-    // ── I2C: то же самое, но с двумя линиями IRQ (EV и ER) ──
+    // I2C: две линии IRQ (EV и ER).
     resetAll();
     I2cDriver1::Config icfg{};
     icfg.peripheralClockHz = 36000000u;
@@ -270,8 +220,6 @@ void test_strategy_selection() {
 
     finishTest();
 }
-
-// ═══════════════════════════════════ UART TX ════════════════════════════════
 
 /// Общий сценарий передачи для всех трёх стратегий: результат должен совпасть.
 void test_uart_tx(async::Strategy strat, const char* title) {
@@ -322,8 +270,7 @@ void test_uart_tx(async::Strategy strat, const char* title) {
     finishTest();
 }
 
-/// Передача завершается по TC: последний байт должен реально уйти из
-/// сдвигового регистра, а не «сразу после записи в DR».
+/// Передача завершается по TC: последний байт реально уходит из сдвигового регистра.
 void test_uart_tx_completion_is_tc() {
     (void)std::puts("uart TX: завершение по TC, а не по записи в DR:");
 
@@ -338,24 +285,19 @@ void test_uart_tx_completion_is_tc() {
     check("startWrite(1 байт) == Ok", uart().startWrite("Z", 1u) == Status::Ok);
     check_eq<Size>("пока в линии пусто", g_usart1.txLen(), 0u);
 
-    // Шаг 1: опрос отдаёт байт в DR.
     uartStep();
     check_eq<Size>("байт в DR, но ещё не в линии", g_usart1.txLen(), 0u);
     check("операция не завершена", !t.done());
 
-    // Шаг 2: байт ушёл в линию, сдвиг ещё идёт (TC = 0).
     uartStep();
     check_eq<Size>("байт ушёл в линию", g_usart1.txLen(), 1u);
     check("операция ещё НЕ завершена (TC не выставлен)", !t.done());
 
-    // Шаг 3: сдвиговый регистр опустел — только теперь TC.
     uartStep();
     check("после опустошения сдвигового регистра операция завершена", t.done());
     check_eq<Size>("передан 1 байт", t.transferred(), 1u);
     finishTest();
 }
-
-// ═══════════════════════════════════ UART RX ════════════════════════════════
 
 void test_uart_rx(async::Strategy strat, const char* title) {
     (void)std::printf("uart RX [%s]:\n", title);
@@ -384,8 +326,7 @@ void test_uart_rx(async::Strategy strat, const char* title) {
         check_eq<Size>("Dma: канал ждёт 8 байт", fakeDmaRemaining(kUsart1RxDma), 8u);
     }
 
-    // «Пришёл пакет, линия замолчала». Буфер больше пакета: завершение
-    // обязано прийти по IDLE, а не по заполнению буфера.
+    // Буфер больше пакета: завершение по IDLE, а не по заполнению.
     g_usart1.feed("PING", 4u);
     g_usart1.leaveIdle();        // линия замолчала: на железе это делает IDLE
     check("операция завершилась", run(t, uartStep));
@@ -450,7 +391,7 @@ void test_uart_rx_error() {
     finishTest();
 }
 
-/// Сбой канала DMA: завершение приходит из обработчика канала с ошибкой.
+/// Сбой канала DMA: завершение приходит из обработчика с ошибкой.
 void test_uart_tx_dma_error() {
     (void)std::puts("uart TX: ошибка канала DMA -> HardwareError:");
 
@@ -464,8 +405,6 @@ void test_uart_tx_dma_error() {
     (void)uart().setCompletion(t);
     (void)uart().startWrite("XY", 2u);
 
-    // Ошибка канала выставляется до его завершения: так её видит обработчик
-    // DMA (TE) и передаёт драйверу через колбэк.
     fakeDmaSetError(kUsart1TxDma);
     check("операция завершилась", run(t, uartStep));
     check("статус HardwareError", t.status() == Status::HardwareError);
@@ -483,8 +422,7 @@ void test_uart_port_polling() {
     cfg.strategy = async::Strategy::Polling;
     (void)uart().configure(cfg);
 
-    // В режиме опроса «время идёт» тогда, когда драйвер читает SR, — ровно
-    // как в цикле ожидания порта.
+    // В режиме опроса время идёт, пока драйвер читает SR.
     g_usart1.auto_tick = true;
 
     async::UartPort<UartDriver1> port;
@@ -496,7 +434,6 @@ void test_uart_port_polling() {
           g_usart1.txLen() == 3u && std::memcmp(g_usart1.txBytes(), "abc", 3u) == 0);
 
     check("port.writeLine() == Ok", port.writeLine("OK") == Status::Ok);
-    // В линии уже "abc", writeLine добавляет "OK" + CRLF.
     check_eq<Size>("abc + OK + CRLF = 7 байт", g_usart1.txLen(), 7u);
     check("данные верные",
           std::memcmp(g_usart1.txBytes(), "abcOK\r\n", 7u) == 0);
@@ -505,8 +442,7 @@ void test_uart_port_polling() {
     g_usart1.leaveIdle();
     char line[16]{};
     Size got = 0u;
-    // Линейный метод САМОГО ИНТЕРФЕЙСА: он ждёт completion напрямую, поэтому
-    // в режиме опроса обязан вооружить его опросом (IUart::armPoll).
+    // Линейный метод интерфейса ждёт completion напрямую; в опросе нужен armPoll.
     check("IUart::readLine() == Ok",
           uart().readLine(line, sizeof line, got, 100u) == Status::Ok);
     check_eq<Size>("длина без CRLF", got, 7u);
@@ -515,8 +451,6 @@ void test_uart_port_polling() {
     g_usart1.auto_tick = false;
     finishTest();
 }
-
-// ═══════════════════════════════════ I2C ════════════════════════════════════
 
 constexpr uint8_t kDevAddr = 0x50u;      // типовой адрес EEPROM
 
@@ -542,9 +476,7 @@ void test_i2c_write(async::Strategy strat, const char* title) {
           i2c().startWrite(I2cAddress{kDevAddr}, data, 2u) == Status::Ok);
 
     if (strat == async::Strategy::Dma) {
-        // DMA настраивается после фазы адреса: байт адреса всегда пишет
-        // драйвер, DMA берёт только данные. Поэтому сначала прокручиваем
-        // фазу адреса.
+        // DMA настраивается после адреса: байт адреса пишет драйвер.
         i2cStep();
         check("Dma: DMAEN выставлен", g_i2c1.dmaEnabled());
         check("Dma: ITBUFEN снят (DR не читает никто, кроме DMA)",
@@ -582,7 +514,7 @@ void test_i2c_read(async::Strategy strat, const char* title) {
         g_i2c1.setDeviceReg(i, static_cast<uint8_t>(i + 1u));
     }
 
-    // ── Пакетное чтение: N > 2 (проверяет ACK/NACK на последнем байте) ──
+    // Пакетное чтение: N > 2 (ACK/NACK на последнем байте).
     {
         uint8_t buf[8]{};
         async::completion& t = newToken();
@@ -591,7 +523,6 @@ void test_i2c_read(async::Strategy strat, const char* title) {
               i2c().startRead(I2cAddress{kDevAddr}, buf, 8u) == Status::Ok);
 
         if (strat == async::Strategy::Dma) {
-            // Фаза адреса идёт без DMA: канал настраивается после ADDR.
             i2cStep();
             check_eq<Size>("Dma: канал берёт N-1 = 7 байт",
                            fakeDmaTotal(kI2c1RxDma), 7u);
@@ -613,7 +544,7 @@ void test_i2c_read(async::Strategy strat, const char* title) {
         }
     }
 
-    // ── writeRead: адрес регистра, повторный START, чтение ──
+    // writeRead: адрес регистра, повторный START, чтение.
     {
         g_i2c1.setDeviceReg(0x1Fu, 0xC3u);
         uint8_t buf[1]{};
@@ -627,7 +558,7 @@ void test_i2c_read(async::Strategy strat, const char* title) {
         check_eq<unsigned>("регистр 0x1F == 0xC3", buf[0], 0xC3u);
     }
 
-    // ── N = 1: граничный случай приёма ──
+    // N = 1: граничный случай приёма.
     {
         g_i2c1.setDeviceReg(0x00u, 0x5Au);
         // Адрес читаемого регистра — из последней записи (как в железе).
@@ -650,7 +581,7 @@ void test_i2c_errors() {
     resetAll();
     (void)i2c().configure(i2cConfig(async::Strategy::Async));
 
-    // ── Устройства нет: NACK должен стать NotFound ──
+    // Устройства нет: NACK должен стать NotFound.
     {
         uint8_t buf[4]{};
         async::completion& t = newToken(50u);
@@ -660,7 +591,7 @@ void test_i2c_errors() {
         check("отсутствующее устройство -> NotFound", t.status() == Status::NotFound);
     }
 
-    // ── Ошибка шины -> HardwareError ──
+    // Ошибка шины -> HardwareError.
     {
         check("устройство на шине", g_i2c1.registerDevice(kDevAddr));
         uint8_t buf[1]{};
@@ -673,7 +604,7 @@ void test_i2c_errors() {
         check("ошибка шины -> HardwareError", t.status() == Status::HardwareError);
     }
 
-    // ── «Залипшая» шина и recover() ──
+    // «Залипшая» шина и recover().
     {
         g_i2c1.setBusStuck(true);
         uint8_t buf[1]{};
@@ -689,9 +620,7 @@ void test_i2c_errors() {
         check("после recover() прерываний нет",
               !g_i2c1.irqEvPending() && !g_i2c1.irqErPending());
 
-        // Шина снова работает. probe() проверяем в режиме опроса: он
-        // подключает опрос сам, а в Async его продвигать было бы некому
-        // (тест не крутит step-цикл, пока probe() ждёт завершения).
+        // probe() проверяем в режиме опроса: он подключает опрос сам, а в Async продвигать некому.
         check("переход в Polling == Ok", i2c().usePolling() == Status::Ok);
         check("после recover() обмен снова идёт",
               i2c().probe(I2cAddress{kDevAddr}, 50u) == Status::Ok);
@@ -706,8 +635,6 @@ void test_i2c_probe_and_limits() {
     (void)i2c().configure(i2cConfig(async::Strategy::Polling));
     check("устройство на шине", g_i2c1.registerDevice(kDevAddr));
 
-    // probe не ждёт прерываний: в режиме опроса он сам подключает опрос
-    // (см. I2cDriver1::probe), иначе завершения не выставил бы никто.
     check("probe() существующего устройства == Ok",
           i2c().probe(I2cAddress{kDevAddr}, 10u) == Status::Ok);
     check("probe() отсутствующего -> NotFound",
@@ -726,7 +653,7 @@ void test_i2c_probe_and_limits() {
     finishTest();
 }
 
-/// Скорость, которая на F103 не поддерживается — драйвер обязан отказать.
+/// Неподдерживаемая на F103 скорость — драйвер обязан отказать.
 void test_i2c_speed_limit() {
     (void)std::puts("i2c: неподдерживаемая скорость:");
 
@@ -737,14 +664,9 @@ void test_i2c_speed_limit() {
     finishTest();
 }
 
-// ═════════════════ АРБИТР КАНАЛОВ DMA (интеграция с драйверами) ════════════
-//
-// Сценарий, из-за которого арбитр и появился: USART1_TX и I2C2_TX (или
-// SPI2_RX) — это ОДИН И ТОТ ЖЕ DMA1 Channel4. Без арбитра второй интерфейс
-// получал Busy и его запрос терялся. С арбитром запросы встают в очередь и
-// все выполняются.
+// USART1_TX и I2C2_TX/SPI2_RX — один DMA1 Channel4: без арбитра запросы терялись.
 
-/// «Соседний интерфейс»: занимает канал и не завершается, пока тест не скажет.
+/// «Соседний интерфейс»: занимает канал, пока тест не скажет.
 struct HogOp {
     async::completion* token = nullptr;
     unsigned starts = 0u;
@@ -755,10 +677,9 @@ struct HogOp {
         op->token = &t;
         return Status::Ok;
     }
-    static void cancel(void* /*ctx*/) noexcept {}
+    static void cancel(void*) noexcept {}
 };
 
-/// Работа арбитра для передачи через UART1.
 struct UartJobCtx {
     const void* data = nullptr;
     Size        len  = 0u;
@@ -768,7 +689,7 @@ struct UartJobCtx {
         (void)uart().setCompletion(token);
         return uart().startWrite(c->data, c->len);
     }
-    static void cancel(void* /*ctx*/) noexcept { (void)uart().abort(); }
+    static void cancel(void*) noexcept { (void)uart().abort(); }
 };
 
 /// Работа арбитра для чтения регистра по I2C (занимает оба канала).
@@ -782,7 +703,7 @@ struct I2cJobCtx {
         (void)i2c().setCompletion(token);
         return i2c().startWriteRead(c->addr, &c->reg, 1u, c->value, 1u);
     }
-    static void cancel(void* /*ctx*/) noexcept { (void)i2c().abort(); }
+    static void cancel(void*) noexcept { (void)i2c().abort(); }
 };
 
 DmaJob uartJobOf(UartJobCtx& ctx, const char* name) {
@@ -820,8 +741,7 @@ void test_arbiter_queue_on_shared_channel() {
 
     DmaArbiter& arb = DmaArbiter::instance();
 
-    // Сосед по каналу: SPI2_RX — это тот же DMA1 Ch4, что USART1_TX
-    // (по RM0008 ровно там же и I2C2_TX).
+    // Сосед по каналу: SPI2_RX — тот же DMA1 Ch4, что USART1_TX.
     HogOp  hog;
     DmaJob hog_job{};
     hog_job.tx     = config::DmaRequest::Spi2Rx;
@@ -834,8 +754,7 @@ void test_arbiter_queue_on_shared_channel() {
     check("сосед занял канал", arb.submit(hog_job, t_hog) == Status::Ok);
     check_eq<unsigned>("сосед в обмене", hog.starts, 1u);
 
-    // Пользователь отправляет три буфера. Раньше второй и третий получили бы
-    // Busy (канал занят), теперь они стоят в очереди.
+    // Три буфера: раньше второй и третий получили бы Busy, теперь стоят в очереди.
     UartJobCtx c1{ "one",   3u };
     UartJobCtx c2{ "two",   3u };
     UartJobCtx c3{ "three", 5u };
@@ -851,8 +770,7 @@ void test_arbiter_queue_on_shared_channel() {
     check_eq<Size>("в очереди 3 запроса", arb.queued(), 3u);
     check_eq<Size>("в линию пока ничего не ушло", g_usart1.txLen(), 0u);
 
-    // Сосед отпустил канал — очередь пошла, и дальше работы сменяют друг друга
-    // прямо из обработчика DMA (завершение -> запуск следующей).
+    // Сосед отпустил канал — очередь пошла из обработчика DMA.
     check("сосед завершился", hog.token != nullptr && hog.token->post_ok(0u));
 
     check_eq<unsigned>("первая работа в обмене", arb.stats().running, 1u);
@@ -881,8 +799,7 @@ void test_arbiter_queue_on_shared_channel() {
           DmaManager::instance().channelAvailable(config::DmaRequest::Usart1Tx));
 }
 
-/// Работы на РАЗНЫХ каналах арбитр не сериализует: UART1 (Ch4) и I2C1 (Ch6/Ch7)
-/// едут одновременно.
+/// Работы на разных каналах не сериализуются: UART1 и I2C1 идут одновременно.
 void test_arbiter_parallel_interfaces() {
     (void)std::puts("арбитр: UART1 и I2C1 на разных каналах — параллельно:");
 
@@ -932,10 +849,7 @@ void test_arbiter_parallel_interfaces() {
     arb.release(t_i);
 }
 
-/// Линейный вариант через порт: работа встаёт в очередь и ждёт канал.
-///
-/// Здесь проверяется отказ (NotSupported) для не-DMA стратегии: «оплачивать»
-/// канал обменом по прерываниям смысла нет, и тихо подменять режим нельзя.
+/// Линейный вариант через порт: работа встаёт в очередь; не-DMA стратегия получает NotSupported.
 void test_arbiter_port_api_checks() {
     (void)std::puts("арбитр: обёртки порта проверяют режим и аргументы:");
 
@@ -957,8 +871,7 @@ void test_arbiter_port_api_checks() {
     check("нулевая длина -> InvalidArg",
           uart_port.writeQueued("x", 0u, 10u) == Status::InvalidArg);
 
-    // Канал занят соседом: линейный вызов обязан вернуть Timeout, а не
-    // «потерять» запрос и не повиснуть.
+    // Канал занят соседом: линейный вызов обязан вернуть Timeout.
     HogOp hog;
     DmaJob hog_job{};
     hog_job.tx     = config::DmaRequest::Spi2Rx;
@@ -980,7 +893,7 @@ void test_arbiter_port_api_checks() {
           DmaManager::instance().channelAvailable(config::DmaRequest::Usart1Tx));
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== STM32 HAL-логика: три стратегии (модель регистров) ===");

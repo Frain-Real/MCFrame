@@ -1,9 +1,4 @@
-// tests/test_net.cpp
-// ---------------------------------------------------------------------------
-// Сетевой слой: сокеты, MQTT, HTTP, SNTP. Транспорт — сценарий в памяти:
-// тест подаёт РОВНО те байты, которые прислал бы сервер, и проверяет, что
-// клиент сформировал корректный запрос. Так проверяется протокол, а не lwIP.
-// ---------------------------------------------------------------------------
+// Сетевой слой: сокеты, MQTT, HTTP, SNTP на сценарии в памяти (проверяется протокол, не lwIP).
 #include "os/net/http.hpp"
 #include "os/net/mqtt.hpp"
 #include "os/net/tls.hpp"
@@ -260,7 +255,6 @@ void test_socket_ipv4() {
           u.port == 443u);
 }
 
-
 bool contains(const uint8_t* p, Size n, const char* text) {
     const Size m = std::strlen(text);
     if (m == 0u || m > n) return false;
@@ -281,7 +275,7 @@ void test_mqtt() {
 
     const uint8_t connack[] = {0x20, 0x02, 0x00, 0x00};
     f.tcp.push(connack, sizeof(connack));
-    f.tcp.rx_len();   // no-op
+    f.tcp.rx_len();
     check("connect", c.connect(100u) == Status::Ok);
     check("connected", c.connected());
     check("CONNECT header", f.tcp.tx_len() > 2u && f.tcp.tx()[0] == 0x10u);
@@ -322,7 +316,7 @@ void test_mqtt() {
         x->len = m.len;
     }, &ctx);
 
-    // PUBLISH QoS0, topic "dev/x", payload "42"
+    // PUBLISH QoS0, topic "dev/x", payload "42".
     const uint8_t pub[] = {0x30, 0x09, 0x00, 0x05, 'd', 'e', 'v', '/', 'x', '4', '2'};
     f.tcp.push(pub, sizeof(pub));
     check("poll publish", c.poll(100u) == Status::Ok);
@@ -346,8 +340,7 @@ void test_mqtt() {
     check("publish qos2", c.publish("dev/q2", "xy", 2u, 2u, false, 100u) == Status::Ok);
     check("QoS2 packets", f.tcp.tx_len() >= 2u && (f.tcp.tx()[0] & 0xF0u) == 0x30u);
 
-    // Incoming QoS2: PUBLISH не отдаётся до PUBREL; второй входящий QoS2
-    // отвергается, повтор того же id подтверждается без затирания.
+    // Входящий QoS2 не отдаётся до PUBREL; повтор того же id подтверждается без затирания.
     ctx.count = 0;
     f.tcp.clear_tx();
     const uint8_t q2pub[] = {0x34, 0x0B, 0x00, 0x05, 'd','e','v','/','x',
@@ -380,15 +373,14 @@ void test_mqtt() {
           c.poll(100u) == Status::Ok && ctx.count == 2 && std::strcmp(ctx.topic, "dev/x") == 0);
     check("qos2 payload intact", ctx.len == 2u && ctx.body[0] == '4' && ctx.body[1] == '2');
 
-    // QoS=3 зарезервирован: пакет отвергается до вызова callback.
+    // QoS=3 зарезервирован: пакет отвергается до callback.
     ctx.count = 0;
     const uint8_t q3pub[] = {0x36, 0x0B, 0x00, 0x05, 'd','e','v','/','x',
                              0x00, 0x09, '4','2'};
     f.tcp.push(q3pub, sizeof(q3pub));
     check("QoS=3 rejected", c.poll(100u) == Status::Corruption && ctx.count == 0);
 
-    // Пакет больше буфера: тело вычитывается из потока, следующий пакет
-    // разбирается с правильной границы.
+    // Пакет больше буфера: тело вычитывается, следующий разбирается с правильной границы.
     f.tcp.clear_tx();
     const uint8_t big_hdr[] = {0x30, 0xD8, 0x04};   // remaining length = 600 > 512
     f.tcp.push(big_hdr, sizeof(big_hdr));
@@ -425,7 +417,6 @@ void test_mqtt() {
     check("reconnect sends CONNECT", f.tcp.tx_len() > 2u && f.tcp.tx()[0] == 0x10u);
     check("disconnect sends DISCONNECT", c.disconnect(100u) == Status::Ok && !c.connected());
 }
-
 
 class FakeTlsSession final : public TlsSession {
 public:
@@ -698,7 +689,6 @@ void test_tls_deadline() {
     }
     check("timer stop", config::OsTimer::Stop() == Status::Ok);
 }
-
 
 void test_ca_store() {
     std::puts("TLS CA store:");
@@ -1019,7 +1009,6 @@ void test_http() {
 
     check("HTTPS rejected", c.get(f, "https://example.com/", r) == Status::NotSupported);
 
-    // chunked body.
     MockFactory f2;
     const char chunked[] =
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -1060,8 +1049,7 @@ void test_http() {
           c.get(f4, "http://example.com/", r4, sink, &st4, 100u) == Status::Ok);
     check("case-insensitive chunked body", n4 == 5u && std::strcmp(body4, "hello") == 0);
 
-    // Размер chunk-сегмента разбирается с проверкой переполнения, а мусор
-    // после hex-цифр (кроме chunk-ext) отвергается.
+    // Размер chunk-сегмента проверяет переполнение; мусор после hex отвергается.
     MockFactory f5;
     const char chunk_overflow[] =
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -1092,8 +1080,7 @@ void test_http() {
           c.get(f7, "http://example.com/", r7, sink, &st7, 100u) == Status::Ok);
     check("chunk extension body", n7 == 5u && std::strcmp(body7, "hello") == 0);
 
-    // Тело до закрытия соединения: EOF — штатное завершение, а таймаут
-    // ожидания остатка — ошибка даже без sink.
+    // Тело до закрытия: EOF — штатное завершение, таймаут ожидания остатка — ошибка.
     MockFactory f8;
     const char close_delimited[] = "HTTP/1.1 200 OK\r\n\r\nhello";
     f8.tcp.push(close_delimited, sizeof(close_delimited) - 1u);
@@ -1604,7 +1591,7 @@ void test_sntp() {
           config::OsTimer::NowEpochSeconds() == kEpoch + 1u);
 }
 
-} // namespace
+}
 
 int main() {
     std::puts("=== network ===");

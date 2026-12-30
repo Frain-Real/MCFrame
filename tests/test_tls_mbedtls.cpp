@@ -1,4 +1,3 @@
-// tests/test_tls_mbedtls.cpp — compile/link smoke for bundled mbedTLS.
 #include "os/net/tls_mbedtls.hpp"
 #include <cstdio>
 

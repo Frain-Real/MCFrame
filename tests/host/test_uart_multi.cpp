@@ -1,14 +1,4 @@
-// tests/host/test_uart_multi.cpp
-// ---------------------------------------------------------------------------
-// USART2/USART3 на F1: тот же async-автомат, что у USART1.
-//
-// Проверяется не «класс существует», а поведение на модели регистров:
-//   * configure включает тактирование нужной шины (APB1, а не APB2);
-//   * BRR считается от 36 МГц, а не от 72 МГц;
-//   * Async включает NVIC именно своего IRQ;
-//   * приём через onIrq()/pollOnIrq() возвращает байты в completion;
-//   * DMA-запросы у каждого USART свои (Usart2Tx/Rx, Usart3Tx/Rx).
-// ---------------------------------------------------------------------------
+// USART2/USART3 на F1: тот же async-автомат, что у USART1, но APB1 и свои IRQ/DMA.
 #include "stm32_regs_fake.hpp"
 #include "uart_stm32.hpp"
 
@@ -50,7 +40,7 @@ bool readWith(embed::stm32::UartDriver2& u, async::Strategy strategy,
     return token().done() && token().transferred() == std::strlen(text);
 }
 
-} // namespace
+}
 
 int main() {
     std::printf("=== F1 USART2/USART3 ===\n");

@@ -1,7 +1,4 @@
-// tests/test_ota_meta.cpp
-// ---------------------------------------------------------------------------
 // Метаданные OTA: журнал в одном секторе, append вместо стирания.
-// ---------------------------------------------------------------------------
 #include "os/ota/ota_storage.hpp"
 
 #include <cstdio>
@@ -54,9 +51,7 @@ private:
     uint32_t fail_after_ = 0xFFFFFFFFu;
 };
 
-
-/// Модель обрыва питания: primary уже стёрт, запись в него падает, backup
-/// остаётся целым. Проверяем именно окно между erase(primary) и write.
+/// Модель обрыва питания: primary уже стёрт, запись в него падает, backup цел.
 class PowerLossStorage final : public ota::Storage {
 public:
     explicit PowerLossStorage(ota::MemoryStorage& inner) : inner_(inner) {}
@@ -228,7 +223,7 @@ int main() {
     check("load first", store.load(0u, out) == Status::Ok && out.fw_version == 1u);
     check("other slot empty", store.load(1u, out) == Status::NotFound);
 
-    // 204 записи по 80 Б — больше 16K: должна случиться компакция.
+    // 204 записи по 80 Б — больше 16K: компакция.
     for (uint32_t i = 2u; i <= 300u; ++i) {
         ota::SlotRecord r = make_rec(i);
         if (store.store(0u, r) != Status::Ok) {
@@ -250,7 +245,6 @@ int main() {
     check("previous value intact after failure",
           store.load(0u, out) == Status::Ok && out.fw_version == 301u);
 
-    // check_layout с meta 16K и слотами F4 (64K / 512K) на 1 МиБ.
     static uint8_t big_mem[1024u * 1024u]{};
     ota::MemoryStorage big;
     big.attach(big_mem, sizeof(big_mem), false);
@@ -261,15 +255,14 @@ int main() {
     check("F4 layout check", lc.ok && lc.image_limit == 384u * 1024u);
 
 #if MCFRAME_META_BACKUP
-    // Power-loss посреди компакции: primary стёрт, backup уже записан.
+    // Power-loss посреди компакции: primary стёрт, backup записан.
     ota::MemoryStorage loss_mem;
     loss_mem.attach(g_mem, sizeof(g_mem), false);
     PowerLossStorage loss(loss_mem);
     ota::SlotStore ls;
     check("backup init",
           ls.init(&loss, 0u, 16u * 1024u, 16u * 1024u, 16u * 1024u) == Status::Ok);
-    // Пишем, пока очередной store не потребует компакции: именно в этот
-    // момент primary будет стёрт, а запись в него — искусственно оборвана.
+    // Пишем до первой компакции: primary будет стёрт, запись оборвана.
     uint32_t committed = 0u;
     bool lost_power = false;
     for (uint32_t i = 1u; i <= 1000u; ++i) {
@@ -291,7 +284,7 @@ int main() {
     check("backup latest before loss",
           ls.load(0u, before) == Status::Ok && before.fw_version == committed);
 
-    // Новый экземпляр: primary пуст/повреждён, должен прочитать backup.
+    // Новый экземпляр: primary повреждён, читает backup.
     ota::SlotStore recovered;
     check("backup recovery init",
           recovered.init(&loss, 0u, 16u * 1024u, 16u * 1024u, 16u * 1024u) == Status::Ok);
@@ -301,8 +294,7 @@ int main() {
     check("backup offset/size", recovered.backup_offset() == 16u * 1024u &&
                                 recovered.backup_size() == 16u * 1024u);
 
-    // Обрыв после первой из двух записей снимка: primary содержит одну
-    // валидную запись, backup — две. Это нельзя принять за «меньше слотов».
+    // Обрыв после первой из двух записей снимка: нельзя принять за «меньше слотов».
     ota::MemoryStorage partial_mem;
     partial_mem.attach(g_mem, sizeof(g_mem), false);
     PowerLossStorage partial(partial_mem);

@@ -1,15 +1,5 @@
-// tests/test_memory.cpp
-// ---------------------------------------------------------------------------
-// Регресс B2: глобальный аллокатор и memory_manager обязаны использовать одно
-// смещение заголовка блока (kHeapHeader). Прежде header_of() вычитал
-// sizeof(heap_block): 12 байт на 32-бит против отступа 16 и 24 байта на
-// 64-бит против отступа 16. usable_size/realloc читали не тот заголовок.
-//
-// Логика аллокатора проверяется через global_allocator_core.hpp (её же
-// вызывают malloc/free/realloc из global_allocator.cpp): подменить malloc
-// глобально в тесте нельзя — ASan вызывает его до main(), когда куча ещё
-// не инициализирована.
-// ---------------------------------------------------------------------------
+// Регресс B2: глобальный аллокатор и memory_manager используют одно смещение заголовка (kHeapHeader).
+// Логика проверяется через global_allocator_core.hpp: подменить malloc глобально нельзя (ASan).
 #include "os/core/memory/global_allocator_core.hpp"
 #include "os/core/memory/memory_manager.hpp"
 
@@ -33,7 +23,7 @@ bool is_aligned(const void* ptr, embed::Size align) {
     return (reinterpret_cast<uintptr_t>(ptr) % align) == 0u;
 }
 
-} // namespace
+}
 
 int main() {
     using embed::Size;
@@ -59,7 +49,7 @@ int main() {
     check("kHeapHeader кратен kHeapAlign",
           (memory_manager::kHeapHeader % align) == 0u);
 
-    // ── Прямой heap_alloc: usable_size и выравнивание ──
+    // Прямой heap_alloc: usable_size и выравнивание.
     void* raw = g_memory_manager.heap_alloc(17u);
     check("heap_alloc(17) != nullptr", raw != nullptr);
     if (raw != nullptr) {
@@ -69,7 +59,6 @@ int main() {
         g_memory_manager.heap_free(raw);
     }
 
-    // ── allocate: usable_size обязан покрывать запрос ──
     void* p = ga::allocate(32u);
     check("allocate(32) != nullptr", p != nullptr);
     if (p == nullptr) return 1;
@@ -80,13 +69,10 @@ int main() {
     check("global_allocator::usable_size == memory_manager::heap_usable_size",
           usable == g_memory_manager.heap_usable_size(p));
 
-    // Заполняем ВСЕ доступные байты: если usable_size завышен, проверка
-    // упадёт на heap_check()/ASan. Первые 32 байта нужны для realloc.
+    // Заполняем все доступные байты: завышенный usable_size упадёт на heap_check()/ASan.
     (void)std::memset(p, 0xA5, usable);
 
-    // ── realloc: рост на размер больше старого usable_size ──
-    // На 32-бит прежний код читал magic как size (огромное значение) и
-    // возвращал старый указатель, хотя блок был мал; на 64-бит терял данные.
+    // На 32-бит прежний код читал magic как size (огромное значение) и возвращал старый указатель.
     void* grown = ga::reallocate(p, 1024u);
     check("realloc(32 -> 1024) != nullptr", grown != nullptr);
     if (grown == nullptr) {
@@ -103,7 +89,6 @@ int main() {
     }
     check("realloc: первые 32 байта сохранены", preserved);
 
-    // ── realloc: сжатие не должно терять данные ──
     (void)std::memset(grown, 0x5A, 1024u);
     void* shrunk = ga::reallocate(grown, 16u);
     check("realloc(1024 -> 16) != nullptr", shrunk != nullptr);
@@ -126,7 +111,6 @@ int main() {
     check("heap_check() после allocate/realloc/deallocate",
           g_memory_manager.heap_check());
 
-    // ── realloc(nullptr, n) == allocate(n); realloc(p, 0) освобождает ──
     void* from_null = ga::reallocate(nullptr, 24u);
     check("realloc(nullptr, 24) == allocate(24)",
           from_null != nullptr && ga::usable_size(from_null) >= 24u);
@@ -134,7 +118,6 @@ int main() {
     check("realloc(p, 0) -> nullptr и освобождает",
           zero_size == nullptr && g_memory_manager.heap_free_bytes() == before);
 
-    // ── Серия allocate/deallocate разных размеров ──
     const Size sizes[] = {1u, 7u, 8u, 15u, 16u, 17u, 31u, 32u, 33u, 63u, 64u};
     bool all_ok = true;
     for (Size n : sizes) {

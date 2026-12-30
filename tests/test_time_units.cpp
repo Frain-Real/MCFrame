@@ -1,10 +1,4 @@
-// tests/test_time_units.cpp
-// ---------------------------------------------------------------------------
-// Duration/TimePoint: перевод единиц и округление вверх.
-//
-// Главная проверка — не «формула работает», а «сон не короче запрошенного»:
-// 1 мс при тике 10 мс обязана превратиться в 1 тик (10 мс), а не в 0.
-// ---------------------------------------------------------------------------
+// Duration/TimePoint: перевод единиц и округление вверх (сон не короче запрошенного).
 #include "os/time/duration.hpp"
 #include "os/core/task/sheduler.hpp"
 
@@ -55,7 +49,7 @@ static_assert(TimePoint::from_ms(0u) + Duration::from_us(UINT64_MAX)
                   == TimePoint::from_ms(UINT64_MAX),
               "TimePoint + бесконечность насыщается");
 
-} // namespace
+}
 
 int main() {
     std::printf("=== Duration / TimePoint ===\n");
@@ -74,8 +68,7 @@ int main() {
     check("отрицательная разница — ноль", (t0 - t1).is_zero());
     check("порядок TimePoint", t0 < t1);
 
-    // Большие значения не должны заворачиваться в ноль (иначе сон станет
-    // yield), а арифметика должна насыщаться на UINT64_MAX.
+    // Большие значения не заворачиваются в ноль; арифметика насыщается на UINT64_MAX.
     const Duration huge = Duration::from_us(UINT64_MAX);
     check("бесконечный Duration распознан", huge.is_infinite());
     check("ms_ceil бесконечности == UINT64_MAX", huge.ms_ceil() == UINT64_MAX);

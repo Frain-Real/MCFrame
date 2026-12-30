@@ -1,7 +1,3 @@
-// tests/host/stm32_regs_fake.cpp
-// ---------------------------------------------------------------------------
-// Реализация программной модели регистров STM32F103 (см. stm32_regs_fake.hpp).
-// ---------------------------------------------------------------------------
 #include "stm32_regs_fake.hpp"
 #include "platform_critical_mock.hpp"
 
@@ -42,8 +38,7 @@ void fakeReset() noexcept {
 }
 
 void fakeResetKeepBackup() noexcept {
-    // Копия fakeReset() БЕЗ g_bkp.reset(): резервные регистры переживают сброс,
-    // иначе проверка посмертной отметки ничего не значила бы.
+    // fakeReset() без g_bkp: резервные регистры переживают сброс (посмертная отметка).
     g_usart1.reset();
     g_usart2.reset();
     g_usart3.reset();
@@ -58,11 +53,9 @@ void fakeResetKeepBackup() noexcept {
     g_scb.reset();
     g_systick.reset();
     g_core.reset();
-    // Сброс по включению питания: причина, которую увидит следующая загрузка.
+    // Сброс по питанию: причина для следующей загрузки.
     g_rcc.regs.CSR = RCC_CSR_PORRSTF;
 }
-
-// ══════════════════════════════════ ЯДРО ════════════════════════════════════
 
 void fakeDsb() noexcept { ++g_core.dsb_calls; }
 void fakeIsb() noexcept {}
@@ -77,10 +70,7 @@ void fakeWfi() noexcept {
         g_nvic.enabled(static_cast<uint32_t>(RTCAlarm_IRQn));
     g_core.critical_depth_at_deep_wfi = embed::mock_platform::critical_depth();
 
-    // STOP: ядро выходит только по вооружённому источнику. Им может быть
-    // только будильник RTC на линии EXTI17 — если он не запрограммирован,
-    // выхода не будет: ядро «остаётся» в STOP, и тест обязан это увидеть,
-    // а не получить молчаливый успех.
+    // STOP: выход только по вооружённому источнику (RTC -> EXTI17); без него ядро «остаётся» в STOP.
     constexpr uint32_t kRtcAlarmLine = 17u;
     if (!g_rtc.alarm_programmed() || !g_exti.masked(kRtcAlarmLine)) {
         g_core.stuck_in_stop = true;
@@ -92,8 +82,6 @@ void fakeWfi() noexcept {
     }
     g_exti.raise(kRtcAlarmLine);
 }
-
-// ══════════════════════════════════ IWDG ════════════════════════════════════
 
 void IwdgModel::reset() noexcept {
     started_ = false;
@@ -113,8 +101,7 @@ uint32_t IwdgModel::onRegRead(uint8_t index) noexcept {
     ++sr_polls_;
     if (!pending_) return 0u;
 
-    // Запись «применяется» не мгновенно: на первом чтении флаги ещё стоят.
-    // Код обязан ждать их снятия — модель это проверяет.
+    // Запись PR/RLR применяется не мгновенно: PVU/RVU видны на первом чтении SR.
     if (++sr_reads_ >= 2u) {
         pending_   = false;
         sr_reads_  = 0u;
@@ -135,7 +122,7 @@ void IwdgModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
             return;
 
         case kPr:
-            // Без ключа 0x5555 запись теряется — как на железе.
+            // Без ключа 0x5555 запись теряется.
             if (!write_access_) return;
             pr_  = value & IWDG_PR_PR;
             pending_ = true;
@@ -160,13 +147,9 @@ uint32_t IwdgModel::timeout_ms_at(uint32_t lsi_hz) const noexcept {
     return static_cast<uint32_t>((divider * rlr_ * 1000ull) / lsi_hz);
 }
 
-// ═══════════════════════════════════ BKP ════════════════════════════════════
-
 bool BkpModel::write_allowed() noexcept {
     return (g_pwr.cr() & PWR_CR_DBP) != 0u;
 }
-
-// ══════════════════════════════════ RCC ═════════════════════════════════════
 
 uint32_t RccModel::onRegRead(uint8_t index) noexcept {
     return (index < kRegCount) ? val_[index] : 0u;
@@ -178,16 +161,14 @@ void RccModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
 
     switch (index) {
         case kCr:
-            // Готовность источников тактирования. HSIRDY/LSERDY на железе
-            // появляются не мгновенно, но код обязан ЖДАТЬ их — проверяем
-            // именно факт ожидания, а не задержку.
+            // HSIRDY/LSERDY появляются не мгновенно: модель проверяет факт ожидания.
             if ((value & RCC_CR_HSION) != 0u) val_[kCr] |= RCC_CR_HSIRDY;
             else                              val_[kCr] &= ~RCC_CR_HSIRDY;
 
             if ((value & RCC_CR_HSEON) != 0u) val_[kCr] |= RCC_CR_HSERDY;
             else                              val_[kCr] &= ~RCC_CR_HSERDY;
 
-            // PLL готов только при работающем HSE (так собрана плата: 8 МГц).
+            // PLL готов только при работающем HSE (8 МГц).
             if ((value & RCC_CR_PLLON) != 0u && (val_[kCr] & RCC_CR_HSERDY) != 0u) {
                 val_[kCr] |= RCC_CR_PLLRDY;
             } else {
@@ -196,15 +177,14 @@ void RccModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
             break;
 
         case kCfgr: {
-            // SWS повторяет SW: код, переключивший источник, обязан дождаться
-            // этого бита, а не считать переключение мгновенным.
+            // SWS повторяет SW: код обязан дождаться переключения.
             const uint32_t sw = value & RCC_CFGR_SW;
             if (sw == RCC_CFGR_SW_HSI) {
                 val_[kCfgr] = (val_[kCfgr] & ~RCC_CFGR_SWS) | RCC_CFGR_SWS_HSI;
             } else if (sw == RCC_CFGR_SW_HSE) {
                 val_[kCfgr] = (val_[kCfgr] & ~RCC_CFGR_SWS) | RCC_CFGR_SWS_HSE;
             } else {
-                // PLL: пока он не готов, SYSCLK остаётся прежним (HSI).
+                // PLL: пока не готов, SYSCLK остаётся HSI.
                 if ((val_[kCr] & RCC_CR_PLLRDY) != 0u) {
                     val_[kCfgr] = (val_[kCfgr] & ~RCC_CFGR_SWS) | RCC_CFGR_SWS_PLL;
                 }
@@ -221,9 +201,7 @@ void RccModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
             if ((value & RCC_CSR_LSION) != 0u) val_[kCsr] |= RCC_CSR_LSIRDY;
             else                               val_[kCsr] &= ~RCC_CSR_LSIRDY;
 
-            // RMVF: флаги причины сброса снимаются записью единицы. Без этого
-            // «прочитал причину дважды» дало бы на модели другой ответ, чем на
-            // плате, и проверка «читается один раз» ничего не значила бы.
+            // RMVF снимается записью 1: иначе второе чтение причины отличалось бы от железа.
             if ((value & RCC_CSR_RMVF) != 0u) {
                 val_[kCsr] &= ~(RCC_CSR_PORRSTF | RCC_CSR_PINRSTF | RCC_CSR_SFTRSTF |
                                 RCC_CSR_IWDGRSTF | RCC_CSR_WWDGRSTF | RCC_CSR_LPWRRSTF);
@@ -258,8 +236,6 @@ bool RccModel::lse_selected() const noexcept {
 
 bool RccModel::lsi_enabled() const noexcept { return (val_[kCsr] & RCC_CSR_LSION) != 0u; }
 
-// ══════════════════════════════════ RTC ═════════════════════════════════════
-
 void RtcModel::reset() noexcept {
     for (auto& v : val_) v = 0u;
     counter_ = 0u;
@@ -274,12 +250,11 @@ void RtcModel::reset() noexcept {
 uint32_t RtcModel::onRegRead(uint8_t index) noexcept {
     switch (index) {
         case kCrl: {
-            // RTOFF всегда 1: запись в модель выполняется мгновенно (код
-            // обязан её дождаться — на это и опирается последовательность).
+            // RTOFF всегда 1: запись мгновенна, но код обязан её дождаться.
             uint32_t v = RTC_CRL_RTOFF;
             if (config_mode_) v |= RTC_CRL_CNF;
             if (alarm_fired_) v |= RTC_CRL_ALRF;
-            if (prescaler_set_) v |= RTC_CRL_RSF;   // регистры синхронизированы
+            if (prescaler_set_) v |= RTC_CRL_RSF;
             return v;
         }
         case kCnth: return (counter_ >> 16) & 0xFFFFu;
@@ -295,8 +270,7 @@ uint32_t RtcModel::onRegRead(uint8_t index) noexcept {
 void RtcModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
     switch (index) {
         case kCrl:
-            // Запись — это read-modify-write (в коде `CRL &= ~ALRF`),
-            // поэтому «снятие» флага видно как отсутствие бита в значении.
+            // Запись — read-modify-write (CRL &= ~ALRF): снятие флага видно как отсутствие бита.
             if ((value & RTC_CRL_CNF) != 0u) config_mode_ = true;
             else                             config_mode_ = false;
             if ((value & RTC_CRL_ALRF) == 0u) alarm_fired_ = false;
@@ -306,9 +280,7 @@ void RtcModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
             val_[kCrh] = value & RTC_CRH_ALRIE;
             return;
 
-        // Регистры счётчика/будильника/прескалера пишутся ТОЛЬКО в режиме
-        // конфигурации. На железе запись вне него молча теряется — здесь
-        // так же, поэтому забытый CNF не «пройдёт» незамеченным.
+        // PRL/CNT/ALR пишутся только в режиме конфигурации (CNF), иначе теряются.
         case kPrlh: case kPrll:
             if (!config_mode_) return;
             val_[index] = value;
@@ -340,14 +312,11 @@ void RtcModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
 
 bool RtcModel::fireAlarm() noexcept {
     if (!alarm_programmed_) return false;
-    // Будильник срабатывает, когда счётчик ДОХОДИТ до запрограммированного
-    // значения: время «проходит» внутри STOP.
+    // Будильник срабатывает при достижении счётчиком запрограммированного значения.
     if (counter_ < alarm_) counter_ = alarm_;
     alarm_fired_ = true;
     return true;
 }
-
-// ══════════════════════════════════ EXTI ════════════════════════════════════
 
 uint32_t ExtiModel::onRegRead(uint8_t index) noexcept {
     if (index == kPr) return pending_;
@@ -362,8 +331,6 @@ void ExtiModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
     if (index < kRegCount) val_[index] = value;
 }
 
-// ══════════════════════════════════ USART1 ══════════════════════════════════
-
 void UsartModel::reset() noexcept {
     regs.SR.bind(*this, kSr);
     regs.DR.bind(*this, kDr);
@@ -375,9 +342,7 @@ void UsartModel::reset() noexcept {
 
     for (auto& v : val_) v = 0u;
 
-    // После включения передатчик пуст: TXE и TC установлены — ровно так же,
-    // как на реальном USART. Драйвер обязан это учитывать: именно поэтому
-    // перед проверкой TC он перечитывает SR после записи в DR.
+    // После включения TXE и TC установлены — драйвер обязан это учитывать.
     sr_ = static_cast<uint32_t>(USART_SR_TXE | USART_SR_TC);
 
     rx_len_ = rx_pos_ = 0u;
@@ -391,18 +356,17 @@ void UsartModel::reset() noexcept {
 uint32_t UsartModel::onRegRead(uint8_t index) noexcept {
     if (index == kSr) {
         const uint32_t v = sr_;
-        // «Время идёт», пока драйвер опрашивает статус: так работает только
-        // стратегия Polling — в ней цикл опроса и есть ожидание.
+        // «Время идёт» при опросе SR — только для стратегии Polling.
         if (auto_tick) tick();
         return v;
     }
     if (index == kDr) {
         const uint32_t v = val_[kDr] & 0xFFu;
-        // Чтение DR снимает RXNE, IDLE и ошибки приёма (ORE/FE/NE).
+        // Чтение DR снимает RXNE, IDLE и ошибки приёма.
         sr_ &= ~static_cast<uint32_t>(USART_SR_RXNE | USART_SR_IDLE |
                                       USART_SR_ORE  | USART_SR_FE |
                                       USART_SR_NE);
-        deliverRx();                 // следующий байт из очереди — в DR
+        deliverRx();
         return v;
     }
     return val_[index];
@@ -412,8 +376,7 @@ void UsartModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
     val_[index] = value;
     if (index != kDr) return;
 
-    // Запись в DR: байт принят передатчиком, но НЕ отправлен. TXE и TC
-    // снимаются — поэтому драйвер обязан перечитать SR перед проверкой TC.
+    // Запись в DR: байт принят, но не отправлен; TXE/TC сняты.
     if ((sr_ & USART_SR_TXE) == 0u) return;      // DR был занят: байт потерян
     tx_hold_ = static_cast<uint8_t>(value & 0xFFu);
     hold_valid_ = true;
@@ -421,19 +384,16 @@ void UsartModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
 }
 
 void UsartModel::deliverRx() noexcept {
-    if ((sr_ & USART_SR_RXNE) != 0u) return;     // DR занят
+    if ((sr_ & USART_SR_RXNE) != 0u) return;
     if (rx_pos_ >= rx_len_) return;
     val_[kDr] = rx_[rx_pos_++];
     sr_ |= static_cast<uint32_t>(USART_SR_RXNE);
 }
 
 void UsartModel::feedByte(uint8_t b) noexcept {
-    sr_ &= ~static_cast<uint32_t>(USART_SR_IDLE);   // линия снова активна
+    sr_ &= ~static_cast<uint32_t>(USART_SR_IDLE);
 
-    // Модель упрощена по сравнению с железом: байты складываются в FIFO,
-    // переполнение (ORE) возникает только при её заполнении. Приёмный
-    // регистр у F103 один, но «мгновенно» поданная пачка в тесте иначе
-    // всегда давала бы ORE, и проверить разбор пачки было бы нельзя.
+    // Упрощение модели: байты идут в FIFO, ORE — только при переполнении.
     if (rx_len_ >= kFifo) {
         overflow_ = true;
         sr_ |= static_cast<uint32_t>(USART_SR_ORE);
@@ -461,9 +421,9 @@ void UsartModel::tick() noexcept {
         hold_valid_ = false;
         tx_shift_ = tx_hold_;
         shift_valid_ = true;
-        if (tx_len_ < kFifo) tx_[tx_len_++] = tx_shift_;   // байт «ушёл в линию»
-        sr_ |= static_cast<uint32_t>(USART_SR_TXE);        // DR свободен
-        sr_ &= ~static_cast<uint32_t>(USART_SR_TC);        // передача не закончена
+        if (tx_len_ < kFifo) tx_[tx_len_++] = tx_shift_;
+        sr_ |= static_cast<uint32_t>(USART_SR_TXE);
+        sr_ &= ~static_cast<uint32_t>(USART_SR_TC);
     }
 }
 
@@ -479,7 +439,7 @@ bool UsartModel::irqPending() const noexcept {
         (((sr & (USART_SR_ORE | USART_SR_FE | USART_SR_NE)) != 0u) &&
          (cr1 & USART_CR1_RXNEIE) != 0u);
 
-    // Прерывание возникает, только если оно разрешено И в периферии, И в NVIC.
+    // Прерывание возникает, только если разрешено и в периферии, и в NVIC.
     return any && g_nvic.enabled(static_cast<uint32_t>(USART1_IRQn));
 }
 
@@ -492,15 +452,11 @@ bool UsartModel::dmaPush(uint8_t b) noexcept {
 bool UsartModel::dmaPop(uint8_t& b) noexcept {
     if ((sr_ & USART_SR_RXNE) == 0u) return false;
     b = static_cast<uint8_t>(val_[kDr] & 0xFFu);
-    // Снимается ТОЛЬКО RXNE: IDLE снимается парой «чтение SR + чтение DR»,
-    // а DMA читает один DR. Поэтому флаг IDLE остаётся драйверу — иначе
-    // в DMA-режиме конец пачки было бы нечем заметить.
+    // DMA снимает только RXNE; IDLE остаётся драйверу как признак конца пачки.
     sr_ &= ~static_cast<uint32_t>(USART_SR_RXNE);
     deliverRx();
     return true;
 }
-
-// ═══════════════════════════════════ I2C1 ═══════════════════════════════════
 
 void I2cModel::reset() noexcept {
     regs.CR1.bind(*this, kCr1);
@@ -556,8 +512,7 @@ bool I2cModel::slavePresent(uint8_t address) const noexcept {
 
 void I2cModel::applySlaveWrites() noexcept {
     if (tx_buf_len_ == 0u) return;
-    // Та же регистровая модель, что и в mock_bus.hpp: два байта — адрес
-    // регистра и значение; один байт — только адрес регистра.
+    // Ведомый: два байта — адрес регистра и значение; один — только адрес.
     if (tx_buf_len_ >= 2u) dev_regs_[tx_buf_[0] % kRegs] = tx_buf_[1];
     else                   last_reg_ = static_cast<uint8_t>(tx_buf_[0] % kRegs);
     tx_buf_len_ = 0u;
@@ -576,8 +531,7 @@ void I2cModel::finishStop() noexcept {
     sr1_ |= static_cast<uint32_t>(I2C_SR1_STOPF);
     ++stop_count_;
 
-    // STOP при приёме: последний байт уже в DR, и его ещё можно прочитать —
-    // именно так работает «NACK + STOP, затем чтение последнего байта».
+    // STOP при приёме: последний байт ещё в DR и читается после NACK.
     bus_ = ((bus_ == Bus::Rx) && ((sr1_ & I2C_SR1_RXNE) != 0u)) ? Bus::RxTail
                                                                : Bus::Idle;
 }
@@ -593,11 +547,11 @@ uint32_t I2cModel::onRegRead(uint8_t index) noexcept {
             sr1_ &= ~static_cast<uint32_t>(I2C_SR1_ADDR);   // чтение SR2 снимает ADDR
             if (bus_ == Bus::AddrTx) {
                 bus_ = Bus::Tx;
-                sr1_ |= static_cast<uint32_t>(I2C_SR1_TXE); // DR свободен: можно писать
+                sr1_ |= static_cast<uint32_t>(I2C_SR1_TXE);
             } else if (bus_ == Bus::AddrRx) {
                 bus_ = Bus::Rx;
                 rx_index_ = 0u;
-                serveRxByte();                              // первый байт от ведомого
+                serveRxByte();
             }
             return v;
         }
@@ -606,8 +560,8 @@ uint32_t I2cModel::onRegRead(uint8_t index) noexcept {
             const uint32_t v = val_[kDr] & 0xFFu;
             if (bus_ == Bus::Rx || bus_ == Bus::RxTail) {
                 sr1_ &= ~static_cast<uint32_t>(I2C_SR1_RXNE);
-                if (bus_ == Bus::Rx) serveRxByte();          // следующий байт
-                else                 bus_ = Bus::Idle;       // хвост отдан
+                if (bus_ == Bus::Rx) serveRxByte();
+                else bus_ = Bus::Idle;
             }
             return v;
         }
@@ -630,7 +584,7 @@ void I2cModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
                 return;
             }
 
-            // STOPF снимается чтением SR1 с последующей записью в CR1.
+            // STOPF снимается чтением SR1 и записью CR1.
             if (sr1_read_) {
                 sr1_ &= ~static_cast<uint32_t>(I2C_SR1_STOPF);
                 sr1_read_ = false;
@@ -639,7 +593,7 @@ void I2cModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
             uint32_t stored = value;
 
             if ((value & I2C_CR1_START) != 0u) {
-                stored &= ~static_cast<uint32_t>(I2C_CR1_START);   // снимается железом
+                stored &= ~static_cast<uint32_t>(I2C_CR1_START);
                 if (bus_ == Bus::Idle) {
                     if (bus_stuck_) {
                         sr1_ |= static_cast<uint32_t>(I2C_SR1_BERR);
@@ -665,7 +619,7 @@ void I2cModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
         }
 
         case kSr1:
-            // Флаги SR1 снимаются записью нуля в соответствующий бит.
+            // Флаги SR1 снимаются записью нуля в бит.
             sr1_ &= value;
             return;
 
@@ -704,12 +658,12 @@ void I2cModel::onRegWrite(uint8_t index, uint32_t value) noexcept {
 void I2cModel::tick() noexcept {
     if (shift_) {
         shift_ = false;
-        sr1_ |= static_cast<uint32_t>(I2C_SR1_BTF);      // байт ушёл в линию
+        sr1_ |= static_cast<uint32_t>(I2C_SR1_BTF);
     }
     if (hold_) {
         hold_ = false;
         shift_ = true;
-        sr1_ |= static_cast<uint32_t>(I2C_SR1_TXE);      // DR снова свободен
+        sr1_ |= static_cast<uint32_t>(I2C_SR1_TXE);
     }
 }
 
@@ -749,4 +703,4 @@ bool I2cModel::dmaPop(uint8_t& b) noexcept {
     return true;
 }
 
-} // namespace embed::test
+}

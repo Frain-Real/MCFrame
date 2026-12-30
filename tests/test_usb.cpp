@@ -1,4 +1,3 @@
-// tests/test_usb.cpp
 #include "os/usb/usb.hpp"
 #include "os/usb/cdc_acm.hpp"
 #include "os/usb/dfu.hpp"
@@ -63,7 +62,6 @@ usb::Setup mk(uint8_t type, uint8_t req, uint16_t value = 0u,
     return s;
 }
 
-// Сверяет bNumEndpoints каждого интерфейса с числом его endpoint-дескрипторов.
 bool interface_ep_counts_match(const uint8_t* d, Size n) {
     if (d == nullptr || n < 9u) return false;
     Size pos = 9u;
@@ -245,7 +243,6 @@ void test_interface_requests() {
           hal.ep0[0] == 0u);
 }
 
-
 void test_composite() {
     std::puts("USB composite:");
     MockHal hal;
@@ -269,7 +266,6 @@ void test_composite() {
     check("CDC class request index 0",
           dev.setup(mk(0x21, 0x20, 0, 0, 7), line, sizeof(line)) == Status::Ok);
 }
-
 
 void test_composite_msc() {
     std::puts("USB composite CDC+MSC:");
@@ -325,7 +321,6 @@ void test_dfu_storage() {
           hal.ep0_len == 4u && hal.ep0[3] == 4u);
 }
 
-
 void test_cdc_transport() {
     std::puts("USB CDC transport:");
     MockHal hal;
@@ -350,7 +345,6 @@ void test_cdc_transport() {
     port.poll();
     check("CDC shell poll", true);
 }
-
 
 void test_rndis() {
     std::puts("USB RNDIS:");
@@ -448,7 +442,7 @@ void test_msc() {
     check("INQUIRY data", hal.writes >= 2u);
 }
 
-} // namespace
+}
 
 int main() {
     std::puts("=== USB device ===");

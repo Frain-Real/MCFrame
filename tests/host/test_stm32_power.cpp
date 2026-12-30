@@ -1,27 +1,5 @@
-// tests/host/test_stm32_power.cpp
-// ---------------------------------------------------------------------------
-// ЭНЕРГОСБЕРЕЖЕНИЕ STM32 НА ПК: последовательность работы с регистрами RTC,
-// PWR, EXTI, FLASH и с системным тиком.
-//
-// ЗАЧЕМ ЭТОТ НАБОР
-// Код ухода в STOP — единственное место в проекте, где ошибка стоит не
-// «неправильных данных», а мёртвого устройства: уснул и не проснулся. На ПК
-// его можно проверить только вместе с моделью регистров, зато проверяется
-// главное — ПОРЯДОК и УСЛОВИЯ:
-//   * тактирование RTC выбрано и записано до программирования будильника;
-//   * регистры RTC пишутся в режиме конфигурации (иначе запись теряется);
-//   * линия EXTI17 разрешена ДО остановки ядра;
-//   * старый флаг EXTI снят до WFI (иначе ядро вышло бы из STOP мгновенно);
-//   * SysTick остановлен на время сна и возвращён после;
-//   * SLEEPDEEP снят после выхода;
-//   * проспанное время ИЗМЕРЕНО по RTC, а не взято из запроса;
-//   * при смене профиля частота переключается только вместе с wait states
-//     Flash и только после ожидания готовности источника.
-//
-// Модель намеренно «вредная»: без запрограммированного будильника она
-// оставляет ядро в STOP (CoreModel::stuck_in_stop), а запись в регистры RTC
-// вне режима конфигурации игнорирует — как железо.
-// ---------------------------------------------------------------------------
+// Энергосбережение STM32 на ПК: порядок RTC/PWR/EXTI/FLASH и системный тик.
+// Ошибка в уходе в STOP — мёртвое устройство; модель «вредная»: без будильника не просыпается.
 #include "stm32_regs_fake.hpp"
 #include "platform_critical_mock.hpp"
 
@@ -30,10 +8,7 @@
 
 #include <cstdio>
 
-// ─────────────── То, что в прошивке даёт system_stm32f10x.c ────────────────
-// На хосте его нет (файл собирается только для МКУ), поэтому функция
-// восстановления тактирования подменяется моделью: она приводит RCC к
-// состоянию «HSE 8 МГц × PLL = 72 МГц», как это делает SetSysClockTo72().
+// Подмена system_stm32f10x.c: RCC приводится к HSE 8 МГц × PLL = 72 МГц.
 extern "C" uint32_t SystemCoreClock = 8000000u;
 
 extern "C" void SystemCoreClockUpdate(void) {
@@ -81,7 +56,7 @@ using embed::test::g_systick;
 
 constexpr uint32_t kExtiRtcLine = 17u;
 
-/// Сброс «железа» и приведение платформы к исходному (Performance) профилю.
+/// Сброс «железа» и возврат к профилю Performance.
 void resetHardware() {
     test::fakeReset();
     g_rcc.regs.CR   = RCC_CR_HSION | RCC_CR_HSEON | RCC_CR_PLLON;
@@ -90,20 +65,18 @@ void resetHardware() {
     SystemCoreClock = 72000000u;
 }
 
-// ─────────────────────────── Профиль частоты ───────────────────────────────
-
 void test_profiles() {
     (void)std::puts("профиль частоты:");
     resetHardware();
 
-    // Performance: ядро уже на 72 МГц после сброса — ничего не переключаем.
+    // Performance: после сброса уже 72 МГц.
     check_eq<unsigned long long>("Performance не трогает тактирование",
           stm32::power::set_profile(static_cast<uint32_t>(platform::PowerProfile::Performance)),
           72000000ull);
     check_eq<unsigned long long>("SWS остался PLL",
           g_rcc.sws(), RCC_CFGR_SWS_PLL);
 
-    // LowPower: HSI 8 МГц, PLL и HSE погашены, wait states снижены.
+    // LowPower: HSI 8 МГц, PLL/HSE погашены, wait states снижены.
     check_eq<unsigned long long>("LowPower даёт 8 МГц",
           stm32::power::set_profile(static_cast<uint32_t>(platform::PowerProfile::LowPower)),
           8000000ull);
@@ -125,8 +98,6 @@ void test_profiles() {
           static_cast<unsigned long long>(stm32::power::profile()),
           static_cast<unsigned long long>(platform::PowerProfile::LowPower));
 }
-
-// ──────────────────────────── Инициализация RTC ────────────────────────────
 
 void test_rtc_init() {
     (void)std::puts("инициализация RTC:");
@@ -152,12 +123,10 @@ void test_rtc_init() {
           stm32::power::deep_sleep_granularity_ms(), 1000ull);
 }
 
-// ──────────────────────────────── Уход в STOP ──────────────────────────────
-
 void test_deep_sleep_sequence() {
     (void)std::puts("последовательность ухода в STOP:");
 
-    // Системный тик идёт: платформа обязана его остановить.
+    // Платформа обязана остановить системный тик.
     g_systick.regs.CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk |
                           SysTick_CTRL_ENABLE_Msk;
     g_systick.regs.LOAD = 72000u - 1u;
@@ -168,14 +137,12 @@ void test_deep_sleep_sequence() {
 
     const uint32_t slept = stm32::power::deep_sleep(2000u);
 
-    // ── Будильник ──
     check("будильник запрограммирован", g_rtc.alarm_programmed());
     check("будильник в будущем", g_rtc.alarm() > before);
     check("запас добавлен: 2 с запроса + ~1.1 с = 4 с",
           g_rtc.alarm() - before >= 3u);
     check("прерывание будильника разрешено", g_rtc.alarm_irq_enabled());
 
-    // ── Пробуждение и уборка ──
     check_eq<unsigned long long>("ядро действительно остановлено",
           g_core.wfi_calls, wfi_before + 1ull);
     check_eq<unsigned long long>("остановка была глубокой (SLEEPDEEP)",
@@ -187,15 +154,12 @@ void test_deep_sleep_sequence() {
     check("прерывание будильника запрещено после выхода",
           !test::g_nvic.enabled(static_cast<uint32_t>(RTCAlarm_IRQn)));
 
-    // ── Тайминг ──
     check_eq<unsigned long long>("время сна измерено по RTC, мс", slept,
           (g_rtc.counter() - before) * 1000ull);
     check("измеренное время >= запрошенного (гранулярность секунды)",
           slept >= 2000u);
 
-    // ── Тик ОС ──
-    // Главная проверка: в момент остановки ядра системный тик НЕ шёл, иначе
-    // первое же его прерывание вывело бы ядро из STOP через миллисекунды.
+    // Главное: в момент остановки ядра тик не шёл, иначе прерывание вывело бы из STOP.
     check("SysTick был остановлен до входа в STOP",
           !g_core.systick_running_at_deep_wfi);
     check("вход в STOP защищён от прерываний",
@@ -204,7 +168,6 @@ void test_deep_sleep_sequence() {
     check_eq<unsigned long long>("период тика сохранён",
           g_systick.regs.LOAD, 72000ull - 1ull);
 
-    // ── Уборка флагов и линии пробуждения ──
     check("линия EXTI17 снята с маски после выхода", !g_exti.masked(kExtiRtcLine));
     check("флаг EXTI снят", !g_exti.pending(kExtiRtcLine));
     check("флаг будильника снят", !g_rtc.alarm_fired());
@@ -217,8 +180,6 @@ void test_deep_sleep_sequence() {
     check("критическая секция освобождена после сна",
           embed::mock_platform::critical_depth() == 0u);
 }
-
-// ──────────────── Источник пробуждения не вооружён: не спим ────────────────
 
 void test_refuses_without_wake_source() {
     (void)std::puts("без источника пробуждения:");
@@ -242,15 +203,11 @@ void test_refuses_without_wake_source() {
           embed::mock_platform::critical_depth() == 0u);
 }
 
-// ─────── Модель «вредная»: будильник не запрограммирован → ловушка ────────
-
 void test_model_catches_missing_wake_source() {
     (void)std::puts("проверка самой модели (защита от ложного успеха):");
     resetHardware();
 
-    // Имитируем ошибку конфигурации: линия EXTI разрешена, а будильник не
-    // запрограммирован. На железе это «уснул навсегда» — модель обязана
-    // показать это явно, иначе тест выше ничего не доказывал бы.
+    // «Вредная» модель: EXTI разрешена, а будильник не запрограммирован — уснул навсегда.
     test::g_scb.regs.SCR = SCB_SCR_SLEEPDEEP_Msk;
     g_exti.regs.IMR |= (1u << kExtiRtcLine);
     test::fakeWfi();
@@ -260,13 +217,12 @@ void test_model_catches_missing_wake_source() {
     check("ядро не вышло из STOP", true);
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== энергосбережение STM32 на модели регистров ===");
 
-    // Порядок важен: профиль LowPower — выбор на всю загрузку (обратный
-    // переход запрещён), поэтому его проверка идёт последней.
+    // LowPower — выбор на всю загрузку, поэтому проверяется последней.
     test_rtc_init();
     test_deep_sleep_sequence();
     test_refuses_without_wake_source();

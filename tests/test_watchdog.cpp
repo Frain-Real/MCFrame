@@ -1,20 +1,6 @@
-// tests/test_watchdog.cpp
-// ---------------------------------------------------------------------------
-// Сервис сторожевого таймера: слежение за участниками, кормление железа,
-// интеграция с глубоким сном и посмертная диагностика.
-//
-// ЧТО ЗДЕСЬ ГЛАВНОЕ
-// Сторожевой таймер — единственная подсистема, которая существует ради того,
-// чтобы УМЕТЬ НЕ РАБОТАТЬ: правильное её поведение — прекратить кормить
-// железо и дать устройству перезагрузиться. Поэтому проверяются не «вызовы
-// состоялись», а именно решения: кто опоздал, когда кормление прекратилось,
-// что записано в регистры, переживающие сброс, и не сбрасывает ли устройство
-// само себя во время глубокого сна.
-//
-// Модель «железа» (platform_watchdog_mock.hpp) не перезагружает хост: она
-// считает, сколько раз таймер сработал бы (WatchdogModel::expired), и хранит
-// резервные регистры, «переживающие» вызов reset(false).
-// ---------------------------------------------------------------------------
+// Сервис сторожа: участники, кормление, глубокий сон и посмертная диагностика.
+// Сторож должен уметь не работать: проверяются решения — кто опоздал и когда кормление прекратилось.
+// Модель не перезагружает хост: считает срабатывания и хранит BKP-регистры.
 #include "os/watchdog/watchdog.hpp"
 #include "os/power/power.hpp"
 #include "os/shell/shell.hpp"
@@ -24,8 +10,8 @@
 #include "os/core/memory/memory_manager.hpp"
 #include "os/core/task/sheduler.hpp"
 
-#include "platform_watchdog_mock.hpp"   // модель сторожа mock-платформы
-#include "platform_power_mock.hpp"      // модель энергосбережения (гранулярность сна)
+#include "platform_watchdog_mock.hpp"
+#include "platform_power_mock.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -66,10 +52,7 @@ namespace mock = embed::mock_platform;
 Service&    W() { return Service::instance(); }
 Stats    wstats() { return Service::instance().stats(); }
 
-// ─────────────────────────── Участники слежения ─────────────────────────────
-//
-// Три «подсистемы» с разными сроками: быстрый датчик, канал связи и медленная
-// задача (её срок определяет аппаратный таймаут — он один на всех).
+// Три подсистемы с разными сроками; аппаратный таймаут один — по самому долгому.
 Participant g_sensor;
 Participant g_link;
 Participant g_slow;
@@ -81,7 +64,6 @@ constexpr uint32_t kCheckPeriod   = 100u;
 constexpr uint32_t kSleepSafety   = kCheckPeriod + 1000u;   // период + гранулярность RTC
 
 /// Прогон времени: тик ОС + продвижение модели «железа» на тот же шаг.
-/// Так аппаратный таймер живёт в том же времени, что и система.
 void run_ms(uint32_t ms, bool check_all = true, bool check_sensor = true,
             bool check_link = true, bool check_slow = true) {
     for (uint32_t i = 0; i < ms; ++i) {
@@ -95,8 +77,6 @@ void run_ms(uint32_t ms, bool check_all = true, bool check_sensor = true,
     }
 }
 
-// ──────────────────────────── Настройка и отказы ────────────────────────────
-
 void test_init() {
     (void)std::puts("инициализация и посмертная диагностика:");
 
@@ -104,7 +84,6 @@ void test_init() {
     m.reset();
 
     // Прошлая загрузка: сторож сбросил устройство, отметку успели записать.
-    // Резервные регистры «переживают» сброс — поэтому заполняем их до init.
     m.notes[embed::watchdog::kNoteIdxMagic]  = embed::watchdog::kNoteMagic;
     m.notes[embed::watchdog::kNoteIdxBoot]   = 7u;
     m.notes[embed::watchdog::kNoteIdxFault]  = 2u;      // участник с индексом 1
@@ -116,8 +95,7 @@ void test_init() {
     Config cfg{};
     cfg.check_period_ms = kCheckPeriod;
 
-    // Сбрасывать нечем — конфигурация «Reset без железа» обязана быть ошибкой,
-    // а не тихой работой вхолостую.
+    // «Reset без железа» обязан быть ошибкой, а не тихой работой вхолостую.
     const uint32_t saved_caps = m.caps;
     m.caps = static_cast<uint32_t>(embed::platform::WatchdogCaps::ResetCause);
     check("Mode::Reset без аппаратного таймера -> NotSupported",
@@ -129,11 +107,10 @@ void test_init() {
     zero.check_period_ms = 0u;
     check("check_period_ms == 0 -> InvalidArg", W().init(zero) == Status::InvalidArg);
 
-    // Настоящая инициализация.
     check("init() == Ok", W().init(cfg) == Status::Ok);
     check("повторный init() -> AlreadyExists", W().init(cfg) == Status::AlreadyExists);
 
-    // Причина сброса прочитана РОВНО один раз: чтение RCC_CSR сбрасывает флаги.
+    // Причина сброса прочитана ровно один раз: чтение RCC_CSR сбрасывает флаги.
     check_eq<unsigned long long>("причина сброса прочитана один раз", m.cause_reads, 1ull);
     check_eq<unsigned long long>("флаги причины сброса сняты чтением",
           m.reset_cause_flags, 0ull);
@@ -147,10 +124,9 @@ void test_init() {
     check_eq<unsigned long long>("опоздание из отметки", f.late_ms, 250ull);
     check_eq<unsigned long long>("счётчик загрузок увеличен", f.boot_count, 8ull);
 
-    // Отметка из ПОЗАПРОШЛОЙ загрузки не должна объяснять текущий запуск.
+    // Отметка из позапрошлой загрузки не объясняет текущий запуск.
     m.notes[embed::watchdog::kNoteIdxFBoot] = 3u;
-    // Причина сброса (сторож) всё ещё известна из RCC_CSR, поэтому запись
-    // остаётся достоверной, но участника приписать текущей загрузке нельзя.
+    // Причина сброса из RCC_CSR ещё известна, но участника приписать нельзя.
     const Fault stale = W().last_fault();
     check("устаревшая отметка не приписывается этой загрузке",
           stale.participant == embed::watchdog::kNoParticipant);
@@ -163,16 +139,13 @@ void test_init() {
     check("после clear_fault() участник неизвестен",
           W().last_fault().participant == embed::watchdog::kNoParticipant);
 
-    // Сброс от сторожа БЕЗ отметки (например, не работало прерывание тика)
-    // обязан быть виден: молчать о таком нельзя.
+    // Сброс от сторожа без отметки обязан быть виден.
     m.reset_cause_flags = static_cast<uint32_t>(embed::platform::ResetCause::IndependentWatchdog);
     const Fault f2 = W().last_fault();
     check("сброс от сторожа без отметки распознан", f2.valid);
     check_eq<unsigned long long>("участник неизвестен", f2.participant,
           static_cast<unsigned long long>(embed::watchdog::kNoParticipant));
 }
-
-// ──────────────────────────── Участники и запуск ────────────────────────────
 
 void test_participants_and_start() {
     (void)std::puts("участники и запуск:");
@@ -195,21 +168,19 @@ void test_participants_and_start() {
     check("медленная задача зарегистрирована",
           g_slow.init("slow", kSlowTimeout) == Status::Ok);
 
-    // Отметка незарегистрированного участника — ошибка, а не «молча ничего».
+    // Отметка незарегистрированного участника — ошибка.
     Participant stray;
     check("отметка незарегистрированного -> NotFound", stray.check_in() == Status::NotFound);
 
     check_eq<unsigned long long>("сервис видит трёх участников",
           wstats().participants, 3ull);
 
-    // ── Запуск ──
     check("start() == Ok", W().start() == Status::Ok);
     check("start() дважды -> AlreadyExists", W().start() == Status::AlreadyExists);
     check("аппаратный таймер запущен", m.started);
     check_eq<unsigned long long>("первое кормление сразу при старте", m.kick_calls, 1ull);
 
-    // Аппаратный таймаут = максимальный срок участника + запас, а запас обязан
-    // вмещать период проверки и гранулярность пробуждения из сна.
+    // Аппаратный таймаут = максимальный срок + период проверки + гранулярность сна.
     const uint32_t min_margin = 2u * kCheckPeriod + kSleepSafety;
     const uint32_t expected_hw = ((kSlowTimeout + min_margin + m.timeout_step_ms - 1u)
                                  / m.timeout_step_ms) * m.timeout_step_ms;
@@ -217,7 +188,6 @@ void test_participants_and_start() {
     check_eq<unsigned long long>("сервис сообщает фактический таймаут",
           W().hardware_timeout_ms(), m.timeout_ms);
 
-    // ── Регистрация после старта ──
     Participant late_task;
     check("регистрация после start() -> Busy",
           late_task.init("late", 100u) == Status::Busy);
@@ -226,24 +196,20 @@ void test_participants_and_start() {
           W().stop() == Status::NotSupported);
 }
 
-// ─────────────────────────── Кормление по расписанию ────────────────────────
-
 void test_kick_cadence() {
     (void)std::puts("кормление по расписанию:");
 
     mock::WatchdogModel& m = mock::watchdog_model();
     const uint32_t kicks0 = m.kick_calls;
 
-    // Полный период: кормления ещё не было (оно было при старте).
     run_ms(kCheckPeriod - 1u);
     check_eq<unsigned long long>("до периода кормления нет",
           m.kick_calls - kicks0, 0ull);
 
-    // Ещё 1 мс — кормление состоялось.
     run_ms(1u);
     check_eq<unsigned long long>("на периоде — кормление", m.kick_calls - kicks0, 1ull);
 
-    // 1000 мс живых участников: 10 кормлений, ни одной просрочки.
+    // 1000 мс: 10 кормлений, ни одной просрочки.
     const uint32_t kicks1 = m.kick_calls;
     run_ms(1000u);
     check_eq<unsigned long long>("за 1000 мс — 10 кормлений",
@@ -254,8 +220,6 @@ void test_kick_cadence() {
     check("отметки участников учтены", g_sensor.checks() > 0u);
     check_eq<unsigned long long>("участник не пропустил отметок", g_sensor.misses(), 0ull);
 }
-
-// ────────────────────────── Интеграция с глубоким сном ──────────────────────
 
 void test_deep_sleep_cooperation() {
     (void)std::puts("согласование с глубоким сном:");
@@ -268,15 +232,12 @@ void test_deep_sleep_cooperation() {
     check_eq<unsigned long long>("сон ограничен сроком сторожа", limit,
           m.timeout_ms - kSleepSafety);
 
-    // Супервизор энергосбережения обязан УВИДЕТЬ это ограничение: иначе
-    // устройство уснёт дольше срока сторожа и сбросит себя само.
+    // Супервизор обязан увидеть ограничение, иначе уснёт дольше срока сторожа.
     const uint32_t horizon = embed::power::Supervisor::instance().horizon_ms();
     check("горизонт сна супервизора не больше ограничения сторожа", horizon <= limit);
     check_eq<unsigned long long>("горизонт равен ограничению сторожа", horizon, limit);
 
-    // ── Сон ──
-    // Платформа обещает проспать 4 с; сторож разрешает меньше, значит спать
-    // будем ровно столько, сколько разрешено.
+    // Платформа обещает 4 с; сторож разрешает меньше — спим ровно разрешённое.
     pm.deep_horizon_ms = 4000u;
     const uint32_t kicks_before = m.kick_calls;
     const uint32_t slept_before = wstats().slept_ms;
@@ -288,24 +249,20 @@ void test_deep_sleep_cooperation() {
     check("сон длился не меньше запрошенного", s.slept_ms - slept_before > 0u);
     check("после сна сторож получил кормление", m.kick_calls > kicks_before);
 
-    // Сроки участников после сна начинаются заново: во сне отметиться было
-    // некому, и без пересчёта первый же тик обнаружил бы просрочку у всех.
+    // Сроки после сна начинаются заново: во сне отметиться было некому.
     check_eq<unsigned long long>("датчик не «опоздал» из-за сна", g_sensor.misses(), 0ull);
     check_eq<unsigned long long>("просрочек нет", s.misses, 0ull);
     check("возраст отметки отсчитан от пробуждения", g_sensor.age_ms() < kSensorTimeout);
 
-    // Железо: за время сна таймер не сработал (сон уложился в его срок).
+    // Железо: за время сна таймер не сработал.
     mock::watchdog_model().advance(s.slept_ms - slept_before);
     check_eq<unsigned long long>("за время сна сторож не сработал", m.expired, 0ull);
 
-    // Живая работа после сна продолжается как обычно.
     const uint32_t kicks2 = m.kick_calls;
     run_ms(500u);
     check("после сна кормление продолжается", m.kick_calls > kicks2);
     check_eq<unsigned long long>("и просрочек по-прежнему нет", wstats().misses, 0ull);
 }
-
-// ──────────────────────── Оконный сторож и длительные операции ──────────────
 
 void test_early_checks_and_stalls() {
     (void)std::puts("ранняя отметка и длительные операции:");
@@ -313,16 +270,10 @@ void test_early_checks_and_stalls() {
     mock::WatchdogModel& m = mock::watchdog_model();
     const Stats before = wstats();
 
-    // Отметка раньше min_interval_ms — признак «задача крутится, но работу не
-    // делает». Это программная замена оконному сторожу (WWDG).
-    //
-    // Время приводим в ИЗВЕСТНОЕ состояние: отметка (возраст любой), затем
-    // 350 мс без отметок — это больше min_interval (300) и меньше срока
-    // датчика (500), поэтому следующая отметка обязана быть принята, а
-    // следующая за ней (возраст 0) — обязана быть нарушением.
+    // Отметка раньше min_interval_ms — «крутится, но не работает»: программная замена WWDG.
     (void)g_sensor.check_in();
     const uint32_t early_before = wstats().early_checks;
-    run_ms(350u, /*check_all*/ false);
+    run_ms(350u,false);
 
     check("отметка в срок", g_sensor.check_in() == Status::Ok);
     check("ранняя отметка не нарушение",
@@ -339,18 +290,14 @@ void test_early_checks_and_stalls() {
     check_eq<unsigned long long>("отказ посчитан",
           wstats().refused_stalls - before.refused_stalls, 1ull);
 
-    // …а с нулевым окном и подавно.
     check("окно 0 мс отклонено", W().allow_stall(0u) == Status::NotSupported);
 
-    // Пока окна нет, сон разрешён (ограничение работает).
+    // Пока окна нет, сон разрешён.
     check("сон не запрещён вне окна", W().sleep_limit_ms() > 0u);
     check_eq<unsigned long long>("остаток окна нулевой", W().stall_left_ms(), 0ull);
 
-    // За время этих проверок кормление шло обычным порядком.
     check("кормление не прекращалось", m.kick_calls > 0u);
 }
-
-// ───────────────────── Просрочка: решение и посмертная запись ───────────────
 
 void test_miss_by_timeout() {
     (void)std::puts("просрочка по сроку:");
@@ -358,35 +305,30 @@ void test_miss_by_timeout() {
     mock::WatchdogModel& m = mock::watchdog_model();
     const Stats before = wstats();
 
-    // Датчик перестаёт отмечаться: остальные работают.
-    // Кормления продолжаются, пока просрочка не обнаружена, — это и есть
-    // «окно реакции» сторожа.
-    run_ms(kSensorTimeout + 3u * kCheckPeriod, /*check_all*/ true, /*sensor*/ false);
+    // Датчик перестаёт отмечаться; кормления идут, пока просрочка не обнаружена.
+    run_ms(kSensorTimeout + 3u * kCheckPeriod,true,false);
 
     const Stats s = wstats();
     check("просрочка обнаружена", s.misses > before.misses);
     check("участник знает о своих пропусках", g_sensor.misses() > 0u);
     check("предупреждение выдано один раз", s.warnings - before.warnings == 1u);
 
-    // Посмертная отметка: кто и насколько опоздал (читается следующей
-    // загрузкой, но записывается здесь).
+    // Посмертная отметка: кто и насколько опоздал.
     check_eq<unsigned long long>("в отметке — индекс провинившегося",
           m.notes[embed::watchdog::kNoteIdxFault], 1ull);      // sensor = индекс 0 → +1
     check("в отметке есть опоздание", m.notes[embed::watchdog::kNoteIdxLate] > 0u);
     check_eq<unsigned long long>("отметка помечена текущей загрузкой",
           m.notes[embed::watchdog::kNoteIdxFBoot], W().last_fault().boot_count);
 
-    // Главное: кормление ПРЕКРАТИЛОСЬ. Дальше устройство сбросит железо —
-    // ровно для этого сторож и существует.
+    // Главное: кормление прекратилось — дальше железо сбросит устройство.
     const uint32_t kicks_at_miss = m.kick_calls;
-    run_ms(m.timeout_ms + kCheckPeriod);   // время сторожа истекло без кормления
+    run_ms(m.timeout_ms + kCheckPeriod);
     check_eq<unsigned long long>("после просрочки железо не кормили ни разу",
           m.kick_calls, kicks_at_miss);
     check_eq<unsigned long long>("таймер сработал (устройство перезагрузилось)",
           m.expired, 1ull);
 
-    // Защёлка: даже если участник «ожил», решение не отменяется само —
-    // иначе сторож маскировал бы растущую проблему.
+    // Защёлка: оживший участник не отменяет решение.
     const uint32_t kicks_after_reset = m.kick_calls;
     m.started = true;          // «железо» снова считает после сброса
     g_sensor.check_in();
@@ -394,8 +336,7 @@ void test_miss_by_timeout() {
     check_eq<unsigned long long>("оживший участник не отменяет решение",
           m.kick_calls, kicks_after_reset);
 
-    // Осознанное снятие защёлки приложением: сервис снова кормит и считает
-    // сроки заново.
+    // Осознанное снятие защёлки: сервис снова кормит и считает сроки заново.
     check("rearm() == Ok", W().rearm() == Status::Ok);
     check_eq<unsigned long long>("снятие защёлки посчитано", wstats().rearms, 1ull);
     const uint32_t kicks_rearmed = m.kick_calls;
@@ -406,17 +347,15 @@ void test_miss_by_timeout() {
           static_cast<unsigned long long>(Status::AlreadyExists));
 }
 
-// ─────────────────────── Явный отказ участника (fail) ───────────────────────
-
 void test_miss_by_fail() {
     (void)std::puts("явный отказ участника:");
 
     mock::WatchdogModel& m = mock::watchdog_model();
     const Stats before = wstats();
 
-    // Задача сообщает о неустранимой ошибке, не дожидаясь своего срока.
+    // Задача сообщает о неустранимой ошибке, не дожидаясь срока.
     g_link.fail();
-    run_ms(kCheckPeriod + 1u, /*check_all*/ true);
+    run_ms(kCheckPeriod + 1u,true);
     const uint32_t kicked = m.kick_calls;
 
     check("отказ участника обнаружен", wstats().misses > before.misses);
@@ -429,8 +368,7 @@ void test_miss_by_fail() {
           m.kick_calls, kicked);
     check_eq<unsigned long long>("таймер сработал", m.expired, 2ull);
 
-    // Приложение нашло и перезапустило отвалившуюся подсистему: защёлка
-    // снимается вместе с признаком отказа участника.
+    // Приложение перезапустило подсистему: защёлка снимается вместе с признаком отказа.
     check("rearm() после отказа участника == Ok", W().rearm() == Status::Ok);
     check("признак отказа снят", !g_link.failed());
     const uint32_t kicks_rearmed = m.kick_calls;
@@ -438,8 +376,6 @@ void test_miss_by_fail() {
     check("после rearm() кормление возобновилось", m.kick_calls > kicks_rearmed);
     check_eq<unsigned long long>("снятий защёлки — два", wstats().rearms, 2ull);
 }
-
-// ──────────────────────────────── Итоги ─────────────────────────────────────
 
 void test_summary() {
     (void)std::puts("итоговая статистика:");
@@ -497,7 +433,6 @@ int main() {
         return 1;
     }
 
-    // ── Время ──
     OsTimer::Config tcfg{};
     tcfg.min_tick_ms     = 1;
     tcfg.max_tick_ms     = 1000;
@@ -507,8 +442,7 @@ int main() {
         return 1;
     }
 
-    // ── Супервизор энергосбережения: нужен, чтобы проверить согласование
-    //    ограничения сна (и чтобы горизонт сна учитывал сторожа) ──
+    // Супервизор энергосбережения нужен для проверки ограничения сна.
     power::Config pcfg{};
     pcfg.allow_deep_sleep = true;
     pcfg.window_ms        = 1000u;
@@ -517,8 +451,7 @@ int main() {
         return 1;
     }
 
-    // ── Хуки: супервизор энергосбережения первым (он смотрит на момент
-    //    прерывания), затем сторож, затем планировщик ──
+    // Хуки: супервизор первым (смотрит момент прерывания), затем сторож, затем планировщик.
     if (OsTimer::RegisterSystemHook(&power::Supervisor::tick_hook, nullptr) != Status::Ok ||
         OsTimer::RegisterSystemHook(&Service::tick_hook, nullptr) != Status::Ok ||
         OsTimer::RegisterSystemHook(&scheduler::tick_hook, nullptr) != Status::Ok) {

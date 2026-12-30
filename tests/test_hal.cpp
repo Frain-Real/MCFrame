@@ -1,9 +1,3 @@
-// tests/test_hal.cpp
-// ---------------------------------------------------------------------------
-// Phase 1: HAL-интерфейсы, mock-реализации, SpiDevice, board facade и
-// kernel API. Тест host-only: он не требует STM32 и не трогает реальные
-// регистры.
-// ---------------------------------------------------------------------------
 #include "board.hpp"
 #include "hal/SpiDevice.hpp"
 #include "hal/mock/mock_hal.hpp"
@@ -257,7 +251,7 @@ void test_board_and_kernel() {
     check("kernel event flags", ef.value() == 0u);
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== MCFrame Phase 1 HAL tests ===");

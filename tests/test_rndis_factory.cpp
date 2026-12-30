@@ -1,4 +1,3 @@
-// tests/test_rndis_factory.cpp — compile/smoke for RNDIS net::Factory.
 #include "os/net/rndis_factory.hpp"
 #include "hal/mock/mock_hal.hpp"
 
@@ -23,7 +22,6 @@ public:
     uint8_t ep_ = 0u; Size len_ = 0u; uint8_t buf_[2048]{};
     uint8_t last_ep_ = 0u; Size last_len_ = 0u; uint8_t last_buf_[2048]{};
 };
-
 
 namespace {
 uint16_t csum(const uint8_t* p, Size n) {

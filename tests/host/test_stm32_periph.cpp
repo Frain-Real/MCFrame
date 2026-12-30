@@ -1,16 +1,14 @@
-// tests/host/test_stm32_periph.cpp
 #include "stm32_periph.hpp"
 
 #include <cstdio>
 
 namespace embed::stm32 {
-// В mock-сборке EXTI-реализации нет; для линковки vtable GpioPin.
 Status exti_attach(GPIO_TypeDef*, uint8_t, hal::GpioEdge,
                    hal::GpioIrqCallback, void*) noexcept {
     return Status::NotSupported;
 }
 void exti_detach(uint8_t) noexcept {}
-} // namespace embed::stm32
+}
 
 namespace {
 int g_failed = 0;
@@ -20,7 +18,7 @@ void check(const char* what, bool ok) {
     if (!ok) ++g_failed;
     (void)std::printf("  [%s] %s\n", ok ? "OK  " : "FAIL", what);
 }
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== STM32F1 GPIO/SPI/PWM register test ===");

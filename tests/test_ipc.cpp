@@ -1,8 +1,4 @@
-// tests/test_ipc.cpp
-// ---------------------------------------------------------------------------
-// P1: MessageQueue, Mailbox, EventFlags, WorkQueue, log, shell,
-// статистика задач и round-robin.
-// ---------------------------------------------------------------------------
+// IPC: MessageQueue, Mailbox, EventFlags, WorkQueue, log, shell, статистика и round-robin.
 #include "os/core/ipc/event_flags.hpp"
 #include "os/core/ipc/mailbox.hpp"
 #include "os/core/ipc/message_queue.hpp"
@@ -79,7 +75,6 @@ void block_hook(void* arg) noexcept {
 }
 #endif
 
-// ─────────────────── статистика и round-robin ───────────────────
 embed::task g_main;
 embed::task g_peer;
 uint32_t    g_main_stack[96];
@@ -127,7 +122,6 @@ void test_stats_round_robin() {
     check("main снова текущая", s.current_task() == &g_main);
 }
 
-// ─────────────── блокирующие IPC (детерминированный хук) ───────────────
 void test_blocking_ipc() {
 #if MCFRAME_TEST_HOOKS
     (void)std::puts("blocking ipc:");
@@ -148,9 +142,7 @@ void test_blocking_ipc() {
     ctx.mode = 0u;
     check("pop просыпается от push из ISR",
           q.pop(v, 50u) == embed::Status::Ok && v == 42u);
-    // На mock нет реального переключения: после пробуждения задача осталась
-    // ready. Возвращаем её на ядро, иначе следующий block_on() увидит
-    // state != running.
+    // На mock переключения нет: после пробуждения задача остаётся ready — возвращаем её на ядро.
     s.context_switch();
 
     ctx.mode = 1u;
@@ -174,7 +166,6 @@ void test_blocking_ipc() {
 #endif
 }
 
-// ─────────────────────── DeferredTimer ───────────────────────
 uint32_t timer_calls = 0u;
 
 void timer_cb(void*) noexcept {
@@ -197,7 +188,7 @@ void test_deferred_timer() {
     check("remove", dt.remove() == embed::Status::Ok);
     check("removed", !dt.created());
 
-    // Обычное срабатывание: таймер кладёт работу, воркер её исполняет.
+    // Обычное срабатывание: таймер кладёт работу, воркер исполняет.
     {
         embed::DeferredTimer<2> normal;
         check("create normal", normal.create(wq, 10u, true, &timer_cb) == embed::Status::Ok);
@@ -210,9 +201,7 @@ void test_deferred_timer() {
         check("remove normal", normal.remove() == embed::Status::Ok);
     }
 
-    // Регресс B9: таймер сработал и поставил работу, затем таймер удалили
-    // и объект уничтожили. remove() не должен дренировать общую очередь:
-    // запоздавший invoke обязан сам освободить ссылку и не звать callback.
+    // Регресс B9: remove() не дренирует очередь; запоздавший invoke освобождает ссылку и не зовёт callback.
     {
         embed::DeferredTimer<2> doomed;
         check("create doomed", doomed.create(wq, 10u, true, &timer_cb) == embed::Status::Ok);
@@ -227,9 +216,7 @@ void test_deferred_timer() {
     check("doomed: запоздавший invoke исполнен",
           wq.run_one() && timer_calls == 1u);
 
-    // Ссылка на State освобождается запоздавшим invoke, поэтому цикл
-    // create/fire/remove/run_one не должен исчерпать пул состояний
-    // (kMaxStates = MCFRAME_TIMER_COUNT + 4).
+    // Цикл create/fire/remove/run_one не должен исчерпать пул состояний (kMaxStates).
     bool reused = true;
     for (unsigned i = 0u; i < 10u; ++i) {
         embed::DeferredTimer<2> tmp;
@@ -247,7 +234,6 @@ void test_deferred_timer() {
     check("doomed: callback не вызван", timer_calls == 1u);
 }
 
-// ─────────────────────────── IPC ───────────────────────────
 void test_message_queue() {
     (void)std::puts("message queue:");
     using embed::MessageQueue;
@@ -341,8 +327,7 @@ void test_work_queue() {
     (void)std::puts("work queue:");
     using embed::WorkQueue;
 
-    // Очередь и её TCB обязаны жить дольше задачи-исполнителя: задача
-    // остаётся в планировщике и после выхода из теста (shell/ps её увидит).
+    // Очередь и TCB переживают задачу-исполнитель (shell/ps её увидят).
     static WorkQueue<2> wq;
     uint32_t calls = 0u;
 
@@ -367,10 +352,7 @@ void test_work_queue() {
     check("null fn отклонён", !wq.post(nullptr));
 
 #if MCFRAME_TEST_HOOKS
-    // Регресс B8: post() между опустошением очереди и ожиданием взводил
-    // wake_pending, но воркер спал через sleep(), который флаг игнорировал,
-    // и работа висела до следующего пробуждения. Теперь ожидание идёт через
-    // block_on(), проверяющий wake_pending до сна.
+    // Регресс B8: post() между опустошением и ожиданием терялся: sleep() игнорировал wake_pending.
     embed::scheduler& s = embed::scheduler::instance();
     s.context_switch();
     check("воркер выбран текущим", s.current_task() == wq.worker_task());
@@ -389,7 +371,6 @@ void test_work_queue() {
 #endif
 }
 
-// ─────────────────────────── log / shell ───────────────────────────
 struct OutCtx {
     char  buf[4096] = {};
     embed::Size len = 0u;
@@ -514,7 +495,6 @@ void test_shell_line_endings() {
     embed::shell::Console sh;
     sh.init(&out_writer, &out);
 
-    // Одиночный CR завершает строку.
     sh.feed('h');
     sh.feed('e');
     sh.feed('l');
@@ -551,7 +531,7 @@ void test_shell_line_endings() {
     check("backspace правит строку", contains(out.buf, "commands:"));
     check("backspace: опечатка не ушла", !contains(out.buf, "unknown"));
 
-    // Переполнение: сообщение есть, усечённая команда НЕ исполняется.
+    // Переполнение: сообщение есть, усечённая команда не исполняется.
     out.len = 0u;
     out.buf[0] = '\0';
     for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
@@ -559,7 +539,6 @@ void test_shell_line_endings() {
     check("overflow: есть сообщение", contains(out.buf, "line too long"));
     check("overflow: команда отброшена", !contains(out.buf, "unknown command"));
 
-    // После переполнения консоль снова принимает команды.
     out.len = 0u;
     out.buf[0] = '\0';
     for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
@@ -649,7 +628,6 @@ void test_shell_line_editor() {
     sh.feed('\r');
     check("left + backspace: строка исправлена", contains(out.buf, "commands:"));
 
-    // Delete удаляет символ под курсором.
     out.len = 0u;
     out.buf[0] = '\0';
     feed_text(sh, "helXp");
@@ -668,7 +646,7 @@ void test_shell_line_editor() {
     sh.feed('\r');
     check("home + вставка + end", contains(out.buf, "commands:"));
 
-    // История: две команды, Up загружает последнюю, повторный Up — предыдущую.
+    // История: Up загружает последнюю команду, повторный Up — предыдущую.
     out.len = 0u;
     out.buf[0] = '\0';
     feed_text(sh, "help\r");
@@ -685,7 +663,6 @@ void test_shell_line_editor() {
     sh.feed('\r');
     check("history: два Up грузят help", contains(out.buf, "commands:"));
 
-    // Черновик восстанавливается по Down.
     out.len = 0u;
     out.buf[0] = '\0';
     feed_text(sh, "fr");
@@ -703,7 +680,6 @@ void test_shell_line_editor() {
     sh.feed('\r');
     check("tab: stats исполнен", contains(out.buf, "ticks="));
 
-    // Tab на пустой строке перечисляет команды.
     out.len = 0u;
     out.buf[0] = '\0';
     sh.feed('\t');
@@ -721,7 +697,6 @@ void test_shell_line_editor() {
     feed_text(sh, "ps\r");
     check("ctrl+c: консоль работает", contains(out.buf, "prio/base"));
 
-    // Переполнение: сообщение один раз, дальнейшие символы игнорируются.
     out.len = 0u;
     out.buf[0] = '\0';
     for (unsigned i = 0u; i < 70u; ++i) sh.feed('a');
@@ -737,7 +712,7 @@ void test_shell_line_editor() {
     feed_text(sh, "help\r");
     check("overflow: следующая команда работает", contains(out.buf, "commands:"));
 
-    // История очищается явно (новый TCP-клиент ее не наследует).
+    // История очищается явно (новый TCP-клиент её не наследует).
     out.len = 0u;
     out.buf[0] = '\0';
     sh.clear_history();
@@ -747,7 +722,6 @@ void test_shell_line_editor() {
     check("history: clear_history", !contains(out.buf, "commands:") &&
           !contains(out.buf, "prio/base"));
 
-    // Отключение эха для терминалов с локальным эхом.
     out.len = 0u;
     out.buf[0] = '\0';
     sh.set_echo(false);

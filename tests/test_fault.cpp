@@ -1,17 +1,5 @@
-// tests/test_fault.cpp
-// ---------------------------------------------------------------------------
-// Проверки P0-механизмов:
-//   * запись об аварии (Fault/panic) и её чтение после reset;
-//   * порядок очереди ожидания (приоритет + FIFO внутри приоритета);
-//   * наследование приоритета мьютексом;
-//   * абсолютный таймаут блокировки и флаг timed_out;
-//   * сторожевой маркер стека.
-//
-// На mock реального переключения контекста нет, поэтому проверяется УЧЁТНАЯ
-// часть — именно она на железе определяет, кого разбудят и с каким
-// приоритетом. Возврат Status::Fault в тесте PI — следствие mock: задача уже
-// «спит», а block_on_locked на хосте возвращается сразу.
-// ---------------------------------------------------------------------------
+// P0: аварийная отметка, очередь ожидания/PI, таймаут и сторожевой маркер стека.
+// Mock без реального переключения: проверяется учётная часть (кого разбудят и с каким приоритетом).
 #include "os/core/memory/memory_manager.hpp"
 #include "os/core/primitives/mutex.hpp"
 #include "os/core/primitives/semaphore.hpp"
@@ -45,7 +33,6 @@ void check_eq(const char* what, T got, T expected) {
 
 void body(void*) noexcept {}
 
-// ─────────────────────────── запись об аварии ───────────────────────────
 void test_fault_record() {
     (void)std::puts("fault record:");
 
@@ -98,7 +85,7 @@ void test_fault_record() {
     check("init() после capture не портит запись",
           embed::fault::init() && embed::fault::last()->pc == 0x08001234u);
 
-    // report() обязан быть безопасен в любом состоянии (на mock печатает в stdout).
+    // report() безопасен в любом состоянии (на mock печатает в stdout).
     embed::fault::report();
 
     embed::fault::clear();
@@ -106,7 +93,7 @@ void test_fault_record() {
     check("после clear() was_fault_reset() == false",
           !embed::fault::was_fault_reset());
 
-    // ── BKP-метка: .noinit потерян (потеря питания), но тип аварии остался ──
+    // BKP-метка: .noinit потерян, но тип аварии остался.
     const embed::platform::Ops& ops = embed::platform::ops();
     check("watchdog note_write доступен",
           ops.watchdog != nullptr && ops.watchdog->note_write != nullptr);
@@ -133,14 +120,12 @@ void test_fault_record() {
     check("MCFRAME_ASSERT(true) не срабатывает", (MCFRAME_ASSERT(true), true));
 }
 
-// ──────────────────── раскладка фрейма исключения ────────────────────
 void test_fault_frame_decode() {
     (void)std::puts("fault frame decode:");
 
     using embed::arch::armv7m::decode_exception_frame;
 
-    // Базовый кадр: R0..xPSR. Значения уникальны, чтобы перепутать слова
-    // было заметно (раньше PC всегда читался из frame[6]).
+    // Базовый кадр: R0..xPSR; значения уникальны (раньше PC читался из frame[6]).
     uint32_t basic[8];
     for (uint32_t i = 0u; i < 8u; ++i) basic[i] = 0x1000u + i;
     const auto b = decode_exception_frame(basic, 0xFFFFFFF9u);
@@ -153,8 +138,7 @@ void test_fault_frame_decode() {
     check("базовый кадр: SP — база кадра",
           b.sp == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(basic)));
 
-    // FPU-кадр: 18 слов префикса (S0–S15, FPSCR, reserved), затем базовый.
-    // 0xFFFFFFED — исключение из задачи с активным FPU-контекстом.
+    // FPU-кадр: 18 слов (S0–S15, FPSCR, reserved), затем базовый.
     uint32_t fpu[26];
     for (uint32_t i = 0u; i < 26u; ++i) fpu[i] = 0x2000u + i;
     const auto f = decode_exception_frame(fpu, 0xFFFFFFEDu);
@@ -169,8 +153,7 @@ void test_fault_frame_decode() {
                                  f.pc, 0x2018ull);
     check("... и он отличается от frame[6]", f.pc != fpu[6]);
 
-    // Стыковка с build_task_frame(): после восстановления R4–R11 и
-    // S16–S31 SP указывает на S0, то есть на начало FPU-фрейма (sp + 24).
+    // Стыковка с build_task_frame(): SP указывает на S0 (sp + 24).
     uint32_t stack[128];
     for (uint32_t& w : stack) w = 0xDEADBEEFu;
     static int marker = 0;
@@ -195,7 +178,6 @@ void test_fault_frame_decode() {
     }
 }
 
-// ─────────────────────── очередь ожидания и приоритеты ───────────────────────
 void test_wait_queue() {
     (void)std::puts("wait queue:");
 
@@ -229,9 +211,7 @@ void test_wait_queue() {
     check("remove(a) повторно — false", !q.remove(&a));
     check("очередь пуста после remove", q.empty());
 
-    // Смена приоритета уже стоящей в очереди задачи не должна оставлять
-    // её на старом месте: resort() восстанавливает порядок, сохраняя FIFO
-    // внутри равных приоритетов.
+    // resort() восстанавливает порядок при смене приоритета, сохраняя FIFO равных.
     check("повторный push(a) для resort", q.push(&a));
     check("push(b) для resort", q.push(&b));
     check("push(c) для resort", q.push(&c));
@@ -260,7 +240,6 @@ void advance_tick_hook(void* arg) noexcept {
 }
 #endif
 
-// ──────────────────── планировщик: PI, таймаут, стек ────────────────────
 void test_scheduler_objects() {
     (void)std::puts("scheduler objects:");
 
@@ -282,8 +261,7 @@ void test_scheduler_objects() {
     check("start", s.start() == Status::Ok);
     check("первая задача — low", s.current_task() == &low);
 
-    // Сильная реализация mcframe_fault_task_name() должна подставить имя
-    // текущей задачи, если платформа не передала его сама.
+    // mcframe_fault_task_name() подставляет имя текущей задачи, если платформа не передала.
     embed::fault::clear();
     embed::fault::Info auto_task{};
     auto_task.kind = embed::fault::Kind::Panic;
@@ -303,7 +281,6 @@ void test_scheduler_objects() {
     check("low захватил мьютекс", m.lock() == Status::Ok);
     check("владелец — low", m.owner() == &low);
 
-    // Переключаем ядро на high (на mock — учётно, без ассемблера).
     s.context_switch();
     check("high стал текущим", s.current_task() == &high);
 
@@ -314,8 +291,7 @@ void test_scheduler_objects() {
     check_eq<unsigned long long>("владелец унаследовал приоритет high",
           low.priority(), high.priority());
 
-    // Разблокировать мьютекс может только владелец: high сейчас текущая,
-    // и его unlock() обязан быть отклонён без снятия глубины/владельца.
+    // Разблокировать мьютекс может только владелец.
     m.unlock();
     check("чужой unlock не освобождает мьютекс", m.locked());
     check("владелец остался low", m.owner() == &low);
@@ -339,15 +315,14 @@ void test_scheduler_objects() {
           low.base_priority(), base);
     check("вернуть приоритет", s.set_effective_priority(&low, base) == Status::Ok);
 
-    // ── Сторожевой маркер стека ──
+    // Сторожевой маркер стека.
     check("стек low цел", s.stack_guard_ok(&low));
     low_stack[0] = 0u;
     check("затёртый маркер обнаружен", !s.stack_guard_ok(&low));
     low_stack[0] = embed::kStackGuardMagic;
     check("маркер восстановлен", s.stack_guard_ok(&low));
 
-    // ── Таймаут: задача засыпает, тик выставляет timed_out ──
-    // Снимаем high, чтобы текущей стала low (приоритет выше, чем idle).
+    // Таймаут: задача засыпает, тик выставляет timed_out; снимаем high, чтобы текущей стала low.
     (void)s.remove_task(&high);
     s.context_switch();
     check("low снова текущая", s.current_task() == &low);
@@ -358,17 +333,16 @@ void test_scheduler_objects() {
     check("после 3 тиков low проснулась", low.is_ready());
     check("... по таймауту, а не по событию", low.timed_out());
 
-    // Возвращаем low на ядро: block_on() сам сбросит старый timed_out.
     s.context_switch();
     check("low снова running", low.is_running());
 
-    // ── wake_pending: пробуждение, пришедшее ДО block_on, не теряется ──
+    // wake_pending: пробуждение до block_on не теряется.
     check("wakeup(running) -> pending", s.wakeup(&low) == Status::Ok);
     check("block_on видит pending и не засыпает",
           s.block_on(nullptr, 5u) == Status::Ok && low.is_running());
     check("... старый timed_out сброшен", !low.timed_out());
 
-    // ── Смена приоритета ждущей задачи перестраивает очередь ожидания ──
+    // Смена приоритета ждущей задачи перестраивает очередь.
     embed::wait_queue wq;
     static task other;
     check("other init", other.init(&body, nullptr, "other", 96u, 1u) == Status::Ok);
@@ -381,7 +355,7 @@ void test_scheduler_objects() {
     check("после понижения other снова первый", wq.front() == &other);
     while (!wq.empty()) (void)wq.pop_highest();
 
-    // ── Тот же контракт для sleep()/sleep_for() ──
+    // Тот же контракт для sleep()/sleep_for().
     check("wakeup(running) -> pending для sleep", s.wakeup(&low) == Status::Ok);
     check("sleep() видит pending и не засыпает",
           s.sleep() == Status::Ok && low.is_running());
@@ -393,7 +367,7 @@ void test_scheduler_objects() {
     check("... wake_pending сброшен после sleep_for", !low.wake_pending());
     check("... задача не попала в sleep_list", s.sleep_count() == 0u);
 
-    // Таймаут сна — обычное пробуждение, а не Timeout-событие block_on().
+    // Таймаут сна — обычное пробуждение, не Timeout block_on().
     check("sleep_for(2) усыпляет", s.sleep_for(2u) == Status::Ok && low.is_sleeping());
     s.advance_ticks(2u);
     check("после 2 тиков задача проснулась", low.is_ready());
@@ -401,14 +375,13 @@ void test_scheduler_objects() {
     s.context_switch();
     check("low снова running после сна", low.is_running());
 
-    // ── Семафор: очередь ожидания и сигнал ──
+    // Семафор: очередь ожидания и сигнал.
     embed::semaphore<embed::sem_type::binary> sem;
     sem.signal();
     check("семафор: wait забирает сигнал", sem.wait(0u) == Status::Ok);
     check("семафор: счётчик пуст", sem.value() == 0u);
 }
 
-// ─────────────── откат PI-подъёма при таймауте lock() ───────────────
 void test_mutex_boost_rollback() {
 #if MCFRAME_TEST_HOOKS
     (void)std::puts("mutex boost rollback:");
@@ -433,8 +406,7 @@ void test_mutex_boost_rollback() {
     s.context_switch();
     check("waiter стал текущим", s.current_task() == &waiter);
 
-    // Хук продвигает тик, пока waiter стоит в очереди ожидания: его
-    // абсолютный дедлайн истекает, lock(1) возвращает Timeout.
+    // Хук продвигает тик, пока waiter в очереди: дедлайн истекает, lock(1) -> Timeout.
     AdvanceTickCtx ctx{&s};
     s.set_block_hook(&advance_tick_hook, &ctx);
     const Status st = m.lock(1u);
@@ -456,7 +428,7 @@ void test_mutex_boost_rollback() {
 #endif
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== MCFrame P0 tests (fault/wait) ===");

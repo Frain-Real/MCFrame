@@ -1,12 +1,4 @@
-// tests/test_uart_i2c.cpp
-// ---------------------------------------------------------------------------
-// Тесты UART и I2C: mock-платформа, все три стратегии, связка с async IO.
-//
-// ГЛАВНОЕ, ЧТО ПРОВЕРЯЕТСЯ
-// Результат операции НЕ зависит от стратегии (Polling/Async/Dma):
-// приложение пишет один и тот же линейный код, а меняется лишь то,
-// кто завершает операцию.
-// ---------------------------------------------------------------------------
+// UART и I2C на mock: все три стратегии дают одинаковый результат.
 #include "os/async/async_hal.hpp"
 #include "os/config/time_config.hpp"
 #include "os/core/memory/memory_manager.hpp"
@@ -42,10 +34,7 @@ void check_eq(const char* what, T got, T expected) {
                       static_cast<long>(got), static_cast<long>(expected));
 }
 
-// ── Тик «железа»: имитирует то, что делает SysTick/обработчик IRQ ──
-//
-// В реальной системе это происходит само. Здесь мы явно продвигаем
-// драйвер, чтобы проверять все три стратегии одинаково.
+// Тик «железа»: явно продвигаем драйвер — на железе это делает SysTick/IRQ.
 template <typename Drv>
 void pump(Drv& drv, unsigned iterations = 8u) {
     for (unsigned i = 0u; i < iterations; ++i) {
@@ -53,8 +42,6 @@ void pump(Drv& drv, unsigned iterations = 8u) {
         drv.onRxIrq();
     }
 }
-
-// ─────────────────────────────── UART ───────────────────────────────────────
 
 template <async::Strategy Strat, typename Drv>
 void test_uart_linear(const char* title) {
@@ -70,7 +57,6 @@ void test_uart_linear(const char* title) {
 
     UartPort<Drv> port;
 
-    // ── Передача: линейный код без колбэков ──
     {
         completion token;
         token.reset(WaitPolicy::Timeout, 50u);
@@ -87,7 +73,6 @@ void test_uart_linear(const char* title) {
         check_eq<Size>("передано 5 байт", token.transferred(), 5u);
     }
 
-    // ── Передача через порт (линейный вызов) ──
     {
         g_uart_bus.reset();
         const Status st = port.write("abc", 3u, 50u);
@@ -96,7 +81,6 @@ void test_uart_linear(const char* title) {
         check("содержимое верное", std::memcmp(g_uart_bus.tx, "abc", 3u) == 0);
     }
 
-    // ── writeLine: + CRLF ──
     {
         g_uart_bus.reset();
         const Status st = port.writeLine("OK");
@@ -107,7 +91,6 @@ void test_uart_linear(const char* title) {
               g_uart_bus.tx[2] == '\r' && g_uart_bus.tx[3] == '\n');
     }
 
-    // ── Приём ──
     {
         g_uart_bus.reset();
         g_uart_bus.feed("PING");
@@ -120,7 +103,6 @@ void test_uart_linear(const char* title) {
         check("данные верные", std::memcmp(buf, "PING", 4u) == 0);
     }
 
-    // ── Приём точной длины ──
     {
         g_uart_bus.reset();
         g_uart_bus.feed("ABCDEF");
@@ -133,7 +115,6 @@ void test_uart_linear(const char* title) {
         check("данные верные", std::memcmp(buf, "ABCDEF", 6u) == 0);
     }
 
-    // ── readLine: терминатор поглощается, CR отбрасывается ──
     {
         g_uart_bus.reset();
         g_uart_bus.feed("TEMP=25\r\n");
@@ -146,7 +127,6 @@ void test_uart_linear(const char* title) {
         check("строка верная", std::memcmp(line, "TEMP=25", 7u) == 0);
     }
 
-    // ── Ошибка канала ──
     {
         g_uart_bus.reset();
         g_uart_bus.fail_next_tx = true;
@@ -161,8 +141,6 @@ void test_uart_linear(const char* title) {
               st != Status::Ok || token.status() != Status::Ok);
     }
 }
-
-// ──────────────────────────────── I2C ───────────────────────────────────────
 
 using TestAddr = I2cAddress;
 
@@ -182,7 +160,7 @@ void test_i2c_linear(const char* title) {
     I2cPort<Drv> port;
     const TestAddr dev{0x50u};      // типовой адрес EEPROM
 
-    // ── Устройства нет: NACK должен быть NotFound, а не «успех» ──
+    // Устройства нет: NACK — NotFound, не «успех».
     {
         uint8_t buf[4]{};
         Size got = 0u;
@@ -190,10 +168,8 @@ void test_i2c_linear(const char* title) {
         check("отсутствующее устройство -> NotFound", st == Status::NotFound);
     }
 
-    // ── Регистрируем устройство ──
     check("устройство зарегистрировано", g_i2c_bus.register_device(0x50u));
 
-    // ── Запись ──
     {
         const uint8_t data[2] = { 0x10u, 0xABu };   // регистр 0x10 = 0xAB
         Size written = 0u;
@@ -204,7 +180,6 @@ void test_i2c_linear(const char* title) {
                            g_i2c_bus.regs[0x10u], 0xABu);
     }
 
-    // ── Чтение ──
     {
         g_i2c_bus.regs[0x00u] = 0x5Au;
         uint8_t buf[4]{};
@@ -215,7 +190,6 @@ void test_i2c_linear(const char* title) {
         check_eq<unsigned>("значение верное", buf[0], 0x5Au);
     }
 
-    // ── writeRead: типовой доступ к регистру ──
     {
         g_i2c_bus.regs[0x1Fu] = 0xC3u;
         uint8_t buf[1]{};
@@ -226,14 +200,12 @@ void test_i2c_linear(const char* title) {
         check_eq<unsigned>("регистр 0x1F == 0xC3", buf[0], 0xC3u);
     }
 
-    // ── writeRegister ──
     {
         const Status st = port.writeRegister(dev, 0x01u, 0x77u, 20u);
         check("writeRegister() == Ok", st == Status::Ok);
         check_eq<unsigned>("регистр 0x01 обновлён", g_i2c_bus.regs[0x01u], 0x77u);
     }
 
-    // ── Много байт за раз ──
     {
         for (unsigned i = 0u; i < 8u; ++i) g_i2c_bus.regs[i] = static_cast<uint8_t>(i + 1u);
         g_i2c_bus.last_reg = 0u;
@@ -250,7 +222,6 @@ void test_i2c_linear(const char* title) {
         check("последовательность верна", seq_ok);
     }
 
-    // ── Ошибка шины ──
     {
         g_i2c_bus.fail_next = true;
         uint8_t buf[1]{};
@@ -259,7 +230,7 @@ void test_i2c_linear(const char* title) {
         check("ошибка шины -> HardwareError", st == Status::HardwareError);
     }
 
-    // ── Залипшая шина и recover() ──
+    // Залипшая шина и recover().
     {
         g_i2c_bus.bus_stuck = true;
         uint8_t buf[1]{};
@@ -273,7 +244,6 @@ void test_i2c_linear(const char* title) {
               got > 0u);
     }
 
-    // ── Сканирование шины ──
     {
         g_i2c_bus.reset();
         check("устройство 0x50 на шине", g_i2c_bus.register_device(0x50u));
@@ -287,7 +257,6 @@ void test_i2c_linear(const char* title) {
         check("0x51 не найден", !found[0x51u]);
     }
 
-    // ── Неверные аргументы ──
     {
         uint8_t buf[1]{};
         Size got = 0u;
@@ -298,8 +267,6 @@ void test_i2c_linear(const char* title) {
     }
 }
 
-// ─────────────────────── Драйверный уровень (без порта) ─────────────────────
-
 void test_i2c_driver_level() {
     (void)std::puts("i2c driver-level (start*/completion):");
 
@@ -308,7 +275,6 @@ void test_i2c_driver_level() {
     g_i2c_bus.reset();
     (void)g_i2c_bus.register_device(0x50u);
 
-    // startWrite + completion
     {
         completion token;
         token.reset(WaitPolicy::Forever);
@@ -322,7 +288,7 @@ void test_i2c_driver_level() {
         check_eq<unsigned>("регистр записан", g_i2c_bus.regs[0x05u], 0x99u);
     }
 
-    // Завершение уже запущенной операции второй раз отклоняется
+    // Завершение уже запущенной операции второй раз отклоняется.
     {
         completion token;
         token.reset(WaitPolicy::Forever);
@@ -332,8 +298,7 @@ void test_i2c_driver_level() {
         check_eq<Size>("переданный объём не испорчен", token.transferred(), 2u);
     }
 
-    // startRead: адрес регистра берётся из последней записи (как в железе),
-    // поэтому выставляем его явно.
+    // startRead: адрес регистра берётся из последней записи (как в железе).
     {
         g_i2c_bus.regs[0x07u] = 0x42u;
         g_i2c_bus.last_reg = 0x07u;
@@ -346,7 +311,6 @@ void test_i2c_driver_level() {
         check_eq<unsigned>("прочитан регистр 0x07", out[0], 0x42u);
     }
 
-    // startWriteRead
     {
         g_i2c_bus.regs[0x0Au] = 0x11u;
         completion token;
@@ -359,7 +323,6 @@ void test_i2c_driver_level() {
         check_eq<unsigned>("регистр 0x0A == 0x11", out[0], 0x11u);
     }
 
-    // probe
     {
         check("probe() существующего устройства == Ok",
               drv.probe(TestAddr{0x50u}, 10u) == Status::Ok);
@@ -367,7 +330,6 @@ void test_i2c_driver_level() {
               drv.probe(TestAddr{0x33u}, 10u) == Status::NotFound);
     }
 
-    // Превышение предела одного обмена
     {
         static uint8_t big[300]{};
         completion token;
@@ -377,8 +339,6 @@ void test_i2c_driver_level() {
               drv.startWrite(TestAddr{0x50u}, big, 300u) == Status::InvalidArg);
     }
 }
-
-// ─────────────────────── Драйвер UART без порта ────────────────────────────
 
 void test_uart_driver_level() {
     (void)std::puts("uart driver-level:");
@@ -408,7 +368,7 @@ void test_uart_driver_level() {
     check("данные дошли", g_uart_bus.tx_len >= 3u);
     check("содержимое верное", std::memcmp(g_uart_bus.tx, "XYZ", 3u) == 0);
 
-    // Повторный setCompletion во время операции должен быть отклонён.
+    // Повторный setCompletion во время операции отклоняется.
     {
         g_uart_bus.reset();
         g_uart_bus.tx_ticks_per_byte = 100u;
@@ -417,8 +377,7 @@ void test_uart_driver_level() {
         (void)drv.setCompletion(busy_token);
         (void)drv.startWrite("A", 1u);
 
-        // setCompletion() заменяет объект (владелец — порт), поэтому
-        // отказ проверяем на уровне запуска: драйвер уже занят.
+        // setCompletion() заменяет объект (владелец — порт); отказ проверяем на уровне запуска.
         completion second;
         second.reset(WaitPolicy::Forever);
         (void)drv.setCompletion(second);
@@ -429,9 +388,7 @@ void test_uart_driver_level() {
         g_uart_bus.tx_ticks_per_byte = 0u;
     }
 
-    // abort завершает АКТИВНУЮ операцию со статусом Aborted.
-    // Длительность задаём до старта: иначе передача успела бы завершиться
-    // ещё внутри startWrite, и прерывать было бы нечего.
+    // abort завершает активную операцию со статусом Aborted; длительность задаётся до старта.
     {
         g_uart_bus.reset();
         g_uart_bus.tx_ticks_per_byte = 50u;
@@ -459,24 +416,17 @@ void test_uart_driver_level() {
         (void)drv.setCompletion(t3);
         t3.begin();
         (void)drv.startRead(buf, sizeof buf);
-        // Данные не поступают: ждём до таймаута.
         (void)t3.wait();
         check("нет данных -> Timeout", t3.status() == Status::Timeout);
         check_eq<Size>("прочитано 0", got, 0u);
     }
 }
 
-// ─────────────── Стратегия: Config + проверка у драйверов (mock) ─────────────
-//
-// Тот же API, что и у STM32-драйверов (uart_stm32.hpp/i2c_stm32.hpp), где
-// Config::strategy РЕАЛЬНО выбирает режим. У mock «железо» фиксировано
-// шаблоном, поэтому запрос другого режима обязан давать NotSupported —
-// иначе прикладной код молча работал бы не в том режиме, который просил.
+// Mock фиксирован шаблоном: запрос другой стратегии обязан давать NotSupported.
 
 void test_strategy_api() {
     (void)std::puts("стратегия: Config и strategy() у mock-драйверов:");
 
-    // ── UART ──
     {
         UartMockPolling::Config cfg{};
         cfg.baudRate = 115200u;
@@ -501,7 +451,6 @@ void test_strategy_api() {
               port.strategy() == async::Strategy::Dma);
     }
 
-    // ── I2C ──
     {
         I2cMockDma::Config cfg{};
         cfg.peripheralClockHz = 36000000u;
@@ -519,8 +468,6 @@ void test_strategy_api() {
               port.strategy() == async::Strategy::Async);
     }
 }
-
-// ───────────────────────── Запуск ядра для тестов ─────────────────────────
 
 task     g_tick_tcb;
 uint32_t g_tick_stack[64];
@@ -549,7 +496,7 @@ bool start_kernel() {
     return true;
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== UART / I2C tests (mock) ===");
@@ -558,8 +505,7 @@ int main() {
 
     test_strategy_api();
 
-    // Один и тот же набор проверок для всех трёх стратегий:
-    // это и доказывает, что результат не зависит от стратегии.
+    // Один и тот же набор проверок для всех трёх стратегий.
     test_uart_linear<async::Strategy::Polling, UartMockPolling>("Polling");
     test_uart_linear<async::Strategy::Async,   UartMockAsync>("Async");
     test_uart_linear<async::Strategy::Dma,     UartMockDma>("Dma");

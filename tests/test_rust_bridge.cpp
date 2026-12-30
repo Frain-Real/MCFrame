@@ -1,4 +1,3 @@
-// tests/test_rust_bridge.cpp — host smoke-test C ABI Rust <-> C++ и FFI.
 #include "os/rust/rust_bridge.hpp"
 #include "hal/mock/mock_hal.hpp"
 #include "os/net/socket.hpp"
@@ -80,7 +79,7 @@ public:
     uint8_t buf_[64]{};
 };
 
-} // namespace
+}
 
 int main() {
     using namespace embed;

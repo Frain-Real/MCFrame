@@ -1,18 +1,4 @@
-// tests/test_crypto.cpp
-// ---------------------------------------------------------------------------
-// Тесты модуля криптографии (mock-платформа).
-//
-// Каждая проверка — либо стандартный тестовый вектор (FIPS/NIST/RFC), либо
-// фиксация исправленного дефекта. Эталонные значения взяты из:
-//   * FIPS 180-4 / FIPS 202 — SHA-2, SHA-3, SHAKE;
-//   * FIPS 197, NIST SP 800-38A — AES (ECB/CBC/CTR);
-//   * FIPS 46-3 — DES (классический вектор), 3DES EDE;
-//   * RFC 4231 — HMAC-SHA256;
-//   * каталог CRC (reveng) — параметры и контрольные значения CRC;
-//   * SEC 2 / FIPS 186-4 — тестовые точки secp256k1 и P-256.
-//
-// Запуск: ctest --test-dir .build/mock --output-on-failure
-// ---------------------------------------------------------------------------
+// Криптография: стандартные векторы (FIPS/NIST/RFC) и фиксации исправленных дефектов.
 #include "os/crypto/crypto.hpp"
 
 #include <cstdint>
@@ -64,8 +50,7 @@ int hex_val(char c) {
     return -1;
 }
 
-/// Разобрать hex-строку в буфер; возвращает число байт.
-/// Нечётная длина допустима: одиночная цифра — младший полубайт ("1" ⇒ 0x01).
+/// Разобрать hex-строку; нечётная длина допустима ("1" => 0x01).
 size_t parse_hex(const char* hex, uint8_t* out, size_t cap) {
     const size_t digits = std::strlen(hex);
     const size_t bytes  = (digits + 1u) / 2u;
@@ -83,13 +68,12 @@ size_t parse_hex(const char* hex, uint8_t* out, size_t cap) {
     return n;
 }
 
-/// 256-битное число из hex-строки (big-endian; короткая строка не «сдвигает» разряды).
+/// 256-битное число из hex-строки (big-endian).
 embed::BigInt<embed::crypto::EccWords> bigint_from_hex(const char* hex) {
     using embed::BigInt;
     uint8_t raw[32] = {};
     uint8_t aligned[32] = {};
     const size_t len = parse_hex(hex, raw, sizeof(raw));
-    // Выравниваем по правому краю: "1" — это младший разряд.
     std::memcpy(aligned + (sizeof(aligned) - len), raw, len);
 
     BigInt<8> v;
@@ -106,9 +90,7 @@ embed::BigInt<embed::crypto::EccWords> bigint_from_hex(const char* hex) {
     return v;
 }
 
-/// hex (big-endian) из 256-битного числа.
-/// Собирается по символам: snprintf() дописывает '\0' после каждого поля и
-/// при записи «справа налево» обрезал бы уже записанные слова.
+/// hex (big-endian) из 256-битного числа (snprintf не годится: пишет '\0' в каждое поле).
 void bigint_to_hex(const embed::BigInt<8>& v, char out[65]) {
     static const char* digits = "0123456789abcdef";
     for (size_t i = 0; i < 8u; ++i) {
@@ -121,7 +103,6 @@ void bigint_to_hex(const embed::BigInt<8>& v, char out[65]) {
     out[64] = '\0';
 }
 
-// ──────────────────────────────── CRC ────────────────────────────────
 void test_crc() {
     using namespace embed;
     using namespace embed::crypto;
@@ -162,7 +143,6 @@ void test_crc() {
           Crc16Modbus::calculate(&out, len, nullptr) == Status::InvalidArg);
 }
 
-// ─────────────────────────────── SHA-2 ───────────────────────────────
 void test_sha2() {
     using namespace embed::crypto;
     (void)std::puts("sha2:");
@@ -204,7 +184,7 @@ void test_sha2() {
               "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
               "47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
 
-    // Границы padding'а: длина 55/56/64 и 111/112/128 байт.
+    // Границы padding'а: 55/56/64 и 111/112/128 байт.
     uint8_t msg[200];
     std::memset(msg, 'a', sizeof(msg));
 
@@ -230,7 +210,7 @@ void test_sha2() {
               "c01d080efd492776a1c43bd23dd99d0a2e626d481e16782e75d54c2503b5dc32"
               "bd05f0f1ba33e568b88fd2d970929b719ecbb152f58f130a407c8830604b70ca");
 
-    // Потоковое обновление произвольными кусками == однократный расчёт.
+    // Потоковое обновление == однократный расчёт.
     Sha256 h;
     h.update(msg, 7u);
     h.update(msg + 7, 0u);
@@ -240,7 +220,7 @@ void test_sha2() {
     check_hex("SHA-256: потоково (7+13+92) == однократно", d, 32,
               "f54353008a2553262ecdc4a34749563ba0950e8b0fc8652780b0a614b99683c1");
 
-    // Дайджест пишется РОВНО DigestSize байт: сторожевые байты не тронуты.
+    // Дайджест пишется ровно DigestSize байт.
     uint8_t guarded[40];
     std::memset(guarded, 0xA5, sizeof(guarded));
     Sha224::hash("abc", 3u, guarded);
@@ -250,7 +230,7 @@ void test_sha2() {
     }
     check("SHA-224: буфер вызывающего не переполняется", intact);
 
-    // «1 000 000 × 'a'» — классический вектор FIPS 180-4.
+    // «1 000 000 × 'a'» — вектор FIPS 180-4.
     static uint8_t million[1000000];
     std::memset(million, 'a', sizeof(million));
     Sha256::hash(million, sizeof(million), d);
@@ -258,7 +238,6 @@ void test_sha2() {
               "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 }
 
-// ─────────────────────────────── SHA-3 ───────────────────────────────
 void test_sha3() {
     using namespace embed::crypto;
     (void)std::puts("sha3:");
@@ -293,7 +272,6 @@ void test_sha3() {
     check_hex("SHA3-256(136×'a') — ровно один блок", d, 32,
               "3fc5559f14db8e453a0a3091edbd2bc25e11528d81c66fa570a4efdcc2695ee1");
 
-    // Потоковое обновление.
     Sha3_256 h;
     h.update(msg, 11u);
     h.update(msg + 11, 124u);
@@ -301,7 +279,7 @@ void test_sha3() {
     check_hex("SHA3-256: потоково == однократно", d, 32,
               "8094bb53c44cfb1e67b7c30447f9a1c33696d2463ecc1d9c92538913392843c9");
 
-    // SHAKE: XOF задаёт выход произвольной длины.
+    // SHAKE: XOF произвольной длины.
     Shake128::hash(nullptr, 0u, d, 32u);
     check_hex("SHAKE128(\"\", 32)", d, 32,
               "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
@@ -310,7 +288,7 @@ void test_sha3() {
     check_hex("SHAKE256(\"\", 32)", d, 32,
               "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f");
 
-    // Несколько squeeze() подряд — продолжение потока, а не новый расчёт.
+    // Несколько squeeze() — продолжение потока.
     Shake128 x;
     uint8_t part1[16], part2[16], full[32];
     x.squeeze(part1, sizeof(part1));
@@ -320,7 +298,7 @@ void test_sha3() {
     check_hex("SHAKE128: два squeeze() == один вызов", full, 32,
               "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
 
-    // Выдача длиннее rate (168 байт для SHAKE128) — губка переставляется.
+    // Выдача длиннее rate — губка переставляется.
     uint8_t long_out[400];
     Shake128::hash("abc", 3u, long_out, sizeof(long_out));
     uint8_t long_ref[400];
@@ -337,14 +315,13 @@ void test_sha3() {
                        static_cast<uint32_t>(Shake128::RateBytes), 168u);
 }
 
-// ─────────────────────────── HMAC-SHA256 ───────────────────────────
 void test_hmac() {
     using namespace embed::crypto;
     (void)std::puts("hmac:");
 
     uint8_t tag[32];
 
-    // RFC 4231, тест 1: ключ 20×0x0b, данные "Hi There".
+    // RFC 4231, тест 1: ключ 20×0x0b, "Hi There".
     uint8_t key[20];
     std::memset(key, 0x0b, sizeof(key));
     hmac_sha256(key, sizeof(key), "Hi There", 8u, tag);
@@ -356,7 +333,6 @@ void test_hmac() {
     check_hex("HMAC-SHA256, RFC 4231 тест 2", tag, 32,
               "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
 
-    // Потоковый расчёт == однократный.
     HmacSha256 mac("Jefe", 4u);
     mac.update("what do ya ", 11u);
     mac.update("want for nothing?", 17u);
@@ -372,7 +348,6 @@ void test_hmac() {
           !hmac_sha256_verify("Jefe", 4u, "what do ya want for nothing?", 28u, tag));
 }
 
-// ───────────────────────────────── AES ─────────────────────────────────
 void test_aes() {
     using namespace embed;
     using namespace embed::crypto;
@@ -410,7 +385,7 @@ void test_aes() {
         check_hex("AES-256-ECB шифротекст", out, 16, "8ea2b7ca516745bfeafc49904b496089");
     }
 
-    // NIST SP 800-38A, F.2.1 — CBC (4 блока, без padding).
+    // NIST SP 800-38A, F.2.1 — CBC (4 блока).
     {
         uint8_t pt[64], ct_ref[64];
         parse_hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51"
@@ -420,8 +395,7 @@ void test_aes() {
                   "73bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7",
                   ct_ref, sizeof(ct_ref));
 
-        // Внимание: вектор NIST SP 800-38A использует ДРУГОЙ ключ, чем
-        // FIPS 197 (там проверялся AES-128 на ключе 00..0f).
+        // Вектор SP 800-38A использует другой ключ, чем FIPS 197.
         uint8_t nist_key[16];
         parse_hex("2b7e151628aed2a6abf7158809cf4f3c", nist_key, sizeof(nist_key));
 
@@ -436,14 +410,13 @@ void test_aes() {
         check("AES-128-CBC: decrypt", aes.decrypt(ct_ref, 64u, back, sizeof(back), &back_len) == Status::Ok);
         check("AES-128-CBC: round-trip", std::memcmp(back, pt, 64) == 0);
 
-        // Шифрование «на месте» даёт тот же результат.
         uint8_t inplace[64];
         std::memcpy(inplace, pt, sizeof(inplace));
         Aes128Cbc aes2(nist_key, iv);
         aes2.encrypt(inplace, 64u, inplace, sizeof(inplace), &out_len);
         check("AES-128-CBC: работа на месте", std::memcmp(inplace, ct_ref, 64) == 0);
 
-        // Мало места в буфере — Status::NoMemory, а не порча памяти.
+        // Мало места — NoMemory, не порча памяти.
         uint8_t small[8];
         check("AES-128-CBC: малый буфер ⇒ NoMemory",
               aes.encrypt(pt, 64u, small, sizeof(small), &out_len) == Status::NoMemory);
@@ -459,8 +432,7 @@ void test_aes() {
                   pt, sizeof(pt));
         parse_hex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", ctr, sizeof(ctr));
 
-        // ВАЖНО: EnableDecrypt == false — расшифрование CTR всё равно работает
-        // (раньше возвращало false всегда).
+        // EnableDecrypt == false не мешает расшифрованию CTR (раньше возвращало false).
         uint8_t nist_key[16];
         parse_hex("2b7e151628aed2a6abf7158809cf4f3c", nist_key, sizeof(nist_key));
 
@@ -501,7 +473,7 @@ void test_aes() {
         check("AES-128-CBC+PKCS7: round-trip",
               std::memcmp(back, text, text_len) == 0);
 
-        // Порча шифротекста (неверный ключ) — PaddingError, не «тихо мусор».
+        // Порча шифротекста — PaddingError, не «тихо мусор».
         uint8_t wrong_key[16];
         std::memcpy(wrong_key, key128, sizeof(wrong_key));
         wrong_key[0] ^= 0xFFu;
@@ -509,12 +481,12 @@ void test_aes() {
         check("AES-128-CBC+PKCS7: неверный ключ ⇒ Corruption",
               bad.decrypt(out, out_len, back, sizeof(back), &back_len) == Status::Corruption);
 
-        // Длина вектора 16 байт кратна блоку ⇒ добавляется целый блок.
+        // Длина кратна блоку => добавляется целый блок.
         check_eq<uint32_t>("AES: GetPaddedSize(16) == 32",
                            static_cast<uint32_t>(Aes128CbcPkcs7::encrypted_size(16u)), 32u);
     }
 
-    // Ключ не задан — операции отклоняются, а не работают «на мусоре».
+    // Ключ не задан — операции отклоняются.
     {
         Aes128CbcPkcs7 aes_null(nullptr, iv);
         check("AES: nullptr-ключ ⇒ InvalidArg",
@@ -522,14 +494,12 @@ void test_aes() {
     }
 }
 
-// ───────────────────────────────── TDES ─────────────────────────────────
 void test_tdes() {
     using namespace embed;
     using namespace embed::crypto;
     (void)std::puts("tdes:");
 
-    // key1 — для классического вектора DES; пара (key3, key2) задаёт
-    // двухключевой 3DES из эталонных значений: K1 = K3, K2.
+    // key1 — классический DES; (key3, key2) — двухключевой 3DES.
     uint8_t key1[8], key2[8], key3[8];
     parse_hex("133457799BBCDFF1", key1, sizeof(key1));
     parse_hex("FEDCBA9876543210", key2, sizeof(key2));
@@ -547,7 +517,7 @@ void test_tdes() {
         des.decrypt_block(pt);
         check_hex("DES: расшифрование", pt, 8, "0123456789abcdef");
 
-        // TDES с одним ключом (K1=K2=K3) обязан совпасть с одиночным DES.
+        // Одноключевой TDES совпадает с DES.
         uint8_t pt2[8];
         parse_hex("0123456789ABCDEF", pt2, sizeof(pt2));
         Tdes tdes_one(key1);
@@ -568,7 +538,6 @@ void test_tdes() {
         check_hex("3DES-EDE: расшифрование блока", pt, 8, "0123456789abcdef");
     }
 
-    // ECB с padding'ом: длина кратна 8 ⇒ добавляется целый блок.
     {
         uint8_t pt[8], out[64];
         parse_hex("0123456789ABCDEF", pt, sizeof(pt));
@@ -581,9 +550,7 @@ void test_tdes() {
                            static_cast<uint32_t>(out_len), 16u);
         check_hex("TDES-ECB: первый блок — известный вектор", out, 8, "1a4d672dca6cb335");
 
-        // Раньше байты 8..63 каждого 64-байтного «блока» уходили ОТКРЫТЫМИ
-        // (BLOCK_SIZE = 64 бита использовался как 64 байта). Проверяем
-        // шифрование всех 8 блоков по эталону openssl -des-ede3-ecb.
+        // Раньше байты 8..63 каждого 64-байтного блока шифровались как 64 байта (BLOCK_SIZE = биты).
         uint8_t pt64[64], out64[128];
         parse_hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51"
                   "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
@@ -606,7 +573,7 @@ void test_tdes() {
         check("TDES-ECB: round-trip", std::memcmp(back, pt64, 64) == 0);
     }
 
-    // CBC: 64 байта с нулевым IV (сверено с независимой реализацией).
+    // CBC: 64 байта с нулевым IV (сверено независимо).
     {
         uint8_t pt[64], iv[8], out[128];
         parse_hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51"
@@ -632,9 +599,7 @@ void test_tdes() {
                            static_cast<uint32_t>(back_len), 64u);
         check("TDES-CBC: round-trip", std::memcmp(back, pt, 64) == 0);
 
-        // CBC НЕ даёт целостности: неверный IV портит только ПЕРВЫЙ блок,
-        // последний блок (и его padding) остаются корректными. Поэтому
-        // шифровать «в чистом виде» CBC нельзя — нужен MAC/HMAC.
+        // CBC не даёт целостности: неверный IV портит только первый блок.
         uint8_t bad_iv[8];
         std::memset(bad_iv, 0xAA, sizeof(bad_iv));
         check("TDES-CBC: неверный IV ⇒ decrypt проходит (нет целостности)",
@@ -645,7 +610,7 @@ void test_tdes() {
         check("TDES-CBC: остальные блоки при неверном IV сохраняются",
               std::memcmp(back + 8, pt + 8, 56) == 0);
 
-        // А порча ЛЮБОГО блока шифротекста ломает padding последнего блока.
+        // Порча любого блока ломает padding последнего.
         uint8_t broken[128];
         std::memcpy(broken, out, out_len);
         broken[out_len - 1u] ^= 0x01u;
@@ -656,7 +621,7 @@ void test_tdes() {
               tdes.encrypt(pt, 64u, out, sizeof(out), &out_len, Tdes::Mode::Cbc) == Status::InvalidArg);
     }
 
-    // CTR: гамма — шифрование счётчика (значения сверены независимо).
+    // CTR: гамма — шифрование счётчика (сверено независимо).
     {
         uint8_t zeros[64], iv[8];
         std::memset(zeros, 0, sizeof(zeros));
@@ -685,13 +650,12 @@ void test_tdes() {
         check("TDES-CTR: round-trip 7 байт",
               back7 == 7u && std::memcmp(dec7, partial, 7) == 0);
 
-        // Мало места ⇒ NoMemory.
+        // Мало места => NoMemory.
         check("TDES-CTR: малый буфер ⇒ NoMemory",
               tdes.encrypt(zeros, 64u, out, 8u, &out_len, Tdes::Mode::Ctr, iv) == Status::NoMemory);
     }
 }
 
-// ───────────────────────────────── RSA ─────────────────────────────────
 void test_rsa() {
     using namespace embed;
     using namespace embed::crypto;
@@ -713,7 +677,7 @@ void test_rsa() {
               !rsa.set_public_key(1u, 3u));
     }
 
-    // Генерация ключей на CSPRNG: проверяем работоспособность пары.
+    // Генерация ключей на CSPRNG.
     {
         uint8_t seed[Rng::KeySize];
         uint32_t words[8] = {0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u,
@@ -740,11 +704,11 @@ void test_rsa() {
         }
         check("RSA: round-trip для m = 1..49", roundtrip_ok);
 
-        // Модуль обязан умещаться в Uint: иначе произведение p*q «свернулось».
+        // Модуль обязан умещаться в Uint.
         check("RSA: модуль не переполнен", rsa.modulus() > 1000u);
     }
 
-    // Без CSPRNG (не засеян) генерация запрещена.
+    // Без CSPRNG генерация запрещена.
     {
         Rng empty;
         Rsa<uint32_t> rsa;
@@ -753,7 +717,6 @@ void test_rsa() {
     }
 }
 
-// ───────────────────────────────── ECC ─────────────────────────────────
 void test_ecc() {
     using namespace embed;
     using namespace embed::crypto;
@@ -775,7 +738,7 @@ void test_ecc() {
         check("ECC: точка вне кривой отвергается", !K1::is_on_curve(bad));
     }
 
-    // Эталонные публичные ключи (получены независимой реализацией).
+    // Эталонные публичные ключи (независимая реализация).
     struct Vector {
         const char* d;
         const char* x;
@@ -835,7 +798,7 @@ void test_ecc() {
         check(what, ok && std::strcmp(y, v.y) == 0);
     }
 
-    // (n-1)·G == -G: проверка порядка группы и корректности отрицания.
+    // (n-1)·G == -G: порядок группы.
     {
         const char* n_minus_1_k1 =
             "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140";
@@ -849,7 +812,7 @@ void test_ecc() {
         check("secp256k1: (n-1)·G имеет -y", pub.y != K1::generator().y);
     }
 
-    // Неверные приватные ключи.
+    // Неверные приватные ключи отвергаются.
     {
         K1::Point pub;
         check("ECC: d = 0 отклоняется", !K1::compute_public_key(BigInt<8>(0u), pub));
@@ -858,7 +821,7 @@ void test_ecc() {
         check("ECC: d = n отклоняется", !K1::compute_public_key(bigint_from_hex(order_k1), pub));
     }
 
-    // ECDH: обе стороны получают один и тот же секрет.
+    // ECDH: обе стороны получают один секрет.
     {
         uint8_t seed_a[32], seed_b[32];
         uint32_t wa[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
@@ -885,18 +848,17 @@ void test_ecc() {
         check("ECDH: B считает секрет", K1::derive_shared_secret_bytes(db, qa, sb));
         check("ECDH: секреты совпадают", std::memcmp(sa, sb, 32) == 0);
 
-        // Секрет с чужим ключом не совпадает (проверка, что это не константа).
+        // Секрет с чужим ключом не совпадает.
         uint8_t other[32];
         K1::derive_shared_secret_bytes(da, qa, other);
         check("ECDH: секрет зависит от ключей", std::memcmp(sa, other, 32) != 0);
 
-        // Отвергается точка вне кривой (атака подстановкой точки).
+        // Точка вне кривой отвергается (подстановка).
         K1::Point bad = qb;
         bad.y = bad.y + BigInt<8>(1u);
         check("ECDH: точка вне кривой отвергается",
               !K1::derive_shared_secret_bytes(da, bad, sa));
 
-        // P-256: то же самое.
         R1::Scalar da2, db2;
         R1::Point qa2, qb2;
         check("ECDH (P-256): ключевые пары",
@@ -909,7 +871,6 @@ void test_ecc() {
     }
 }
 
-// ──────────────────────────────── ECIES ────────────────────────────────
 void test_ecies() {
     using namespace embed;
     using namespace embed::crypto;
@@ -953,7 +914,7 @@ void test_ecies() {
     check("ECIES: round-trip",
           plain_len == text_len && std::memcmp(plain, text, text_len) == 0);
 
-    // Шифротекст не содержит открытый текст (это не «XOR с повтором ключа»).
+    // Шифротекст не содержит открытый текст.
     bool leaked = false;
     for (Size i = 0; i + text_len <= cipher_len; ++i) {
         if (std::memcmp(cipher + i, text, text_len) == 0) leaked = true;
@@ -972,7 +933,7 @@ void test_ecies() {
     check("ECIES: подмена тега ⇒ Corruption",
           ecies.decrypt(tampered, cipher_len, plain, sizeof(plain), &plain_len) == Status::Corruption);
 
-    // Чужой приватный ключ — тоже Corruption (тег не сходится).
+    // Чужой приватный ключ — Corruption.
     K1::Scalar stranger_priv;
     K1::Point stranger_pub;
     K1::generate_key_pair(rng, stranger_priv, stranger_pub);
@@ -980,7 +941,7 @@ void test_ecies() {
     check("ECIES: чужой закрытый ключ ⇒ Corruption",
           stranger.decrypt(cipher, cipher_len, plain, sizeof(plain), &plain_len) == Status::Corruption);
 
-    // Мусорный эфемерный ключ — отказ до вычислений.
+    // Мусорный эфемерный ключ — отказ.
     std::memcpy(tampered, cipher, cipher_len);
     tampered[0] ^= 0xFFu;
     check("ECIES: испорченный эфемерный ключ ⇒ InvalidArg",
@@ -1072,8 +1033,7 @@ void test_rng() {
     using namespace embed::crypto;
     (void)std::puts("csprng:");
 
-    // ChaCha20 (RFC 8439): ключ 00..1f, nonce 000000090000004a00000000,
-    // первый блок — счётчик 0 (проверено независимой реализацией).
+    // ChaCha20 (RFC 8439): ключ 00..1f, nonce 000000090000004a00000000, счётчик 0.
     uint8_t key[32];
     uint8_t nonce[12];
     for (int i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(i);
@@ -1090,7 +1050,7 @@ void test_rng() {
               "8adc91fd9ff4f0f51b0fad50ff15d637e40efda206cc52c783a74200503c1582"
               "cd9833367d0a54d57d3c9e998f490ee69ca34c1ff9e939a75584c52d690a35d4");
 
-    // Тот же seed — тот же поток; второй блок отличается от первого.
+    // Тот же seed — тот же поток; второй блок отличается.
     Rng rng2;
     rng2.seed(key, nonce);
     uint8_t stream2[128];
@@ -1100,7 +1060,7 @@ void test_rng() {
     check("CSPRNG: следующий блок отличается",
           std::memcmp(stream2, stream2 + 64, 64) != 0);
 
-    // Незасеянный генератор отдаёт нули и не «притворяется» случайным.
+    // Незасеянный генератор отдаёт нули.
     Rng empty;
     uint8_t zeros[16];
     std::memset(zeros, 0xFF, sizeof(zeros));
@@ -1111,7 +1071,7 @@ void test_rng() {
     }
     check("CSPRNG: без seed() выдаются нули", all_zero);
 
-    // next_below не выходит за границу и не зацикливается.
+    // next_below не выходит за границу.
     bool in_range = true;
     for (int i = 0; i < 64; ++i) {
         uint32_t v = 0u;
@@ -1130,7 +1090,6 @@ void test_rng() {
               "0100000002000000030000000400000005000000060000000700000008000000");
 }
 
-// ────────────────────────────── утилиты ──────────────────────────────
 void test_utils() {
     using namespace embed;
     using namespace embed::crypto;
@@ -1142,7 +1101,6 @@ void test_utils() {
     check("ct_equal: одинаковые буферы", ct_equal(a, b, 4u));
     check("ct_equal: разные буферы", !ct_equal(a, c, 4u));
 
-    // Порядок байт.
     uint8_t be[4];
     store_be32(0x01020304u, be);
     check_hex("store_be32", be, 4, "01020304");
@@ -1153,7 +1111,6 @@ void test_utils() {
     check_hex("store_le64", le, 8, "0807060504030201");
     check("load_le64", load_le64(le) == 0x0102030405060708ull);
 
-    // PKCS#7.
     check_eq<uint32_t>("pkcs7_padding_len(0,16) == 16",
                        static_cast<uint32_t>(pkcs7_padding_len(0u, 16u)), 16u);
     check_eq<uint32_t>("pkcs7_padding_len(15,16) == 1",
@@ -1180,7 +1137,7 @@ void test_utils() {
           !pkcs7_unpad(buf, 31u, 16u, &plain));
 }
 
-} // namespace
+}
 
 int main() {
     (void)std::puts("=== MCFrame crypto self-tests (mock) ===");
