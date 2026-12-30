@@ -465,6 +465,14 @@ Status Store::init(const Config& cfg) noexcept {
         active_flags = bf0;
     }
 
+    // Зашифрованный банк нельзя открывать без шифра: иначе он остался бы
+    // доступен только на чтение, а запись пошла бы открытым текстом в
+    // зашифрованный журнал (или в второй банк под видом зашифрованного).
+    if (active_format_ == kFormatVersion &&
+        (active_flags & kBankFlagEncrypted) != 0u && cipher_ == nullptr) {
+        return Status::NotSupported;
+    }
+
     const Status s = scan();
     if (s != Status::Ok) return s;
 

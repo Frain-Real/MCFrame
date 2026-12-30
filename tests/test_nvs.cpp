@@ -375,6 +375,19 @@ int main() {
                               elen == std::strlen(secret));
         enc2.deinit();
 
+        // Зашифрованный банк нельзя открыть без шифра: иначе запись
+        // попала бы в журнал открытым текстом.
+        static uint8_t enc_snapshot[sizeof(mem5_data)]{};
+        std::memcpy(enc_snapshot, mem5_data, sizeof(mem5_data));
+        nvs::Config ncfg{&mem5, kBank};
+        ncfg.cipher = nullptr;
+        nvs::Store plain_on_enc;
+        check("enc no cipher init rejected",
+              plain_on_enc.init(ncfg) == Status::NotSupported);
+        check("enc no cipher writes nothing",
+              std::memcmp(enc_snapshot, mem5_data, sizeof(mem5_data)) == 0);
+        plain_on_enc.deinit();
+
         uint8_t wrong_key[32]{};
         for (uint32_t i = 0u; i < sizeof(wrong_key); ++i) wrong_key[i] = static_cast<uint8_t>(0xA0u + i);
         nvs::AesCtrHmac wrong(wrong_key);
