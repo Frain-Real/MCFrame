@@ -54,6 +54,7 @@ public:
 
         // Защёлку снимаем последней: ISR увидит согласованное состояние.
         done_.store(false, MemoryOrderRelease);
+        claimed_.store(false, MemoryOrderRelease);
     }
 
     void begin() noexcept {
@@ -66,8 +67,10 @@ public:
     /// Безопасно из прерывания; false — уже было завершено.
     bool post(const Completion& result) noexcept {
         bool expected = false;
-        // CAS false -> true: strong, т.к. цикла нет.
-        if (!done_.compare_exchange_strong(expected, true,
+        // Отдельная заявка на завершение: done_ публикуем только ПОСЛЕ записи
+        // результата, иначе другое ядро увидит done()==true со старыми
+        // status_/transferred_ (гонка порядка записи).
+        if (!claimed_.compare_exchange_strong(expected, true,
                                           MemoryOrderAcqRel,
                                           MemoryOrderAcquire)) {
             return false;
@@ -75,6 +78,7 @@ public:
 
         status_      = result.status;
         transferred_ = result.transferred;
+        done_.store(true, MemoryOrderRelease);
 
         if (cb_ != nullptr) {
             const Completion snapshot = result;
@@ -101,9 +105,10 @@ public:
         return done_.load(MemoryOrderAcquire);
     }
 
-    /// false — ждать невозможно (нет контекста задачи).
-    bool wait() noexcept {
-        if (done()) return true;
+    /// Статус ожидания: результат операции (Ok/ошибка устройства), Timeout
+    /// при локальном истечении таймаута или Unavailable без контекста задачи.
+    Status wait_status() noexcept {
+        if (done()) return status_;
 
         // В STOP периферия остановится и обмен не завершится.
         kernel::KeepAwake keep_awake;
@@ -114,6 +119,13 @@ public:
 
         // Планировщик не запущен: ограниченный цикл опроса.
         return wait_without_task();
+    }
+
+    /// true — операция завершилась (успешно или ошибкой устройства).
+    /// false — локальный таймаут или ожидание невозможно; статус — в status().
+    bool wait() noexcept {
+        const Status st = wait_status();
+        return st != Status::Timeout && st != Status::Unavailable;
     }
 
     bool poll() noexcept {
@@ -163,56 +175,85 @@ private:
         return (timeout_ms_ - elapsed + kYieldCostMs - 1u) / kYieldCostMs;
     }
 
-    bool wait_with_timer() noexcept {
+    Status wait_with_timer() noexcept {
+        bool parked = false;
         for (;;) {
-            if (done()) return true;
+            if (done()) return finish_success(parked);
 
             const TaskHandler self = kernel::current();
-            if (self == nullptr) return done();
+            if (self == nullptr) return done() ? status_ : Status::Unavailable;
 
             do_poll();
+            if (done()) return finish_success(parked);
 
             if (policy_ == WaitPolicy::Timeout) {
                 const uint32_t ticks = ticks_left();
-                if (ticks == 0u) break;
+                if (ticks == 0u) return local_timeout(parked);
                 park(self);
-                if (done()) return true;
-                (void)kernel::block_on(this, ticks);
+                parked = true;
+                if (done()) return finish_success(parked);
+                const Status st = kernel::block_on(this, ticks);
+                if (done()) return finish_success(parked);
+                if (st == Status::Timeout) return local_timeout(parked);
             } else {
                 park(self);
-                if (done()) return true;
+                parked = true;
+                if (done()) return finish_success(parked);
                 (void)kernel::block_on(this, 0u);
             }
         }
-
-        (void)post(Completion{Status::Timeout, transferred_});
-        return true;
     }
 
-    bool wait_without_task() noexcept {
+    /// Завершение пришло извне: снимаем регистрацию ожидающего. Если post()
+    /// уже успел забрать waiting_ (наши exchange вернул nullptr), он мог
+    /// разбудить нас, пока мы ещё running; гасим такой отложенный wake.
+    Status finish_success(bool parked) noexcept {
+        const TaskHandler prev = waiting_.exchange(nullptr, MemoryOrderAcqRel);
+        if (parked && prev == nullptr) {
+            const TaskHandler self = kernel::current();
+            if (self != nullptr) (void)self->consume_wake_pending();
+        }
+        return status_;
+    }
+
+    /// Локальный таймаут: снимаем себя с ожидания ДО post(), чтобы post()
+    /// не разбудил текущую задачу (иначе wake_pending остаётся и следующий
+    /// sleep_for/block_on вернётся сразу).
+    Status local_timeout(bool parked) noexcept {
+        const TaskHandler self = kernel::current();
+        const TaskHandler prev = waiting_.exchange(nullptr, MemoryOrderAcqRel);
+        if (done()) {
+            if (parked && prev == nullptr && self != nullptr) {
+                (void)self->consume_wake_pending();
+            }
+            return status_;
+        }
+        (void)post(Completion{Status::Timeout, transferred_});
+        return Status::Timeout;
+    }
+
+    Status wait_without_task() noexcept {
         for (;;) {
-            if (done()) return true;
+            if (done()) return finish_success(false);
             if (spin_budget_ == 0u) {
-                (void)post(Completion{Status::Timeout, transferred_});
-                return true;
+                return local_timeout(false);
             }
             --spin_budget_;
             do_poll();
-            if (done()) return true;
+            if (done()) return finish_success(false);
             kernel::yield();
         }
     }
 
-    bool wait_with_budget() noexcept {
+    Status wait_with_budget() noexcept {
         for (;;) {
-            if (done()) return true;
+            if (done()) return finish_success(false);
             if (spin_budget_ == 0u) {
-                (void)post(Completion{Status::Timeout, transferred_});
-                return true;
+                return local_timeout(false);
             }
             --spin_budget_;
             do_poll();
-            if (done()) return true;
+            if (done()) return finish_success(false);
             kernel::yield();
         }
     }
@@ -231,6 +272,8 @@ private:
 
     /// Защёлка «операция завершена»: atomic, а не volatile.
     atomic_bool done_{false};
+    /// Заявка на единственное завершение; done_ публикуется после результата.
+    atomic_bool claimed_{false};
 
     Status        status_      = Status::Busy;
     Size          transferred_ = 0u;

@@ -21,7 +21,13 @@ namespace embed {
 
     class task;
     class wait_queue;
+    class mutex;
     using TaskHandler = task*;
+
+    namespace pi {
+        /// Уведомить PI-связи о смене назначенного приоритета задачи (mutex.hpp).
+        void task_priority_changed(TaskHandler t) noexcept;
+    }
 
     static constexpr uint32_t kAnyCore = 0xFFFFFFFFu;
 
@@ -62,6 +68,11 @@ namespace embed {
         // priority_ — действующий; base_priority_ — назначенный приложением.
         uint32_t    base_priority_ = 0;
 
+        // PI-связи (обслуживает mutex): мьютекс, на котором задача ждёт, и
+        // цепочка удерживаемых мьютексов через mutex::pi_next_.
+        mutex*      pi_wait_mutex_ = nullptr;
+        mutex*      pi_held_head_  = nullptr;
+
         // Дно стека хранит kStackGuardMagic (см. platform_stack_paint).
         uint32_t*   stack_base_ = nullptr;
 
@@ -77,7 +88,9 @@ namespace embed {
                     uint32_t stack_words, uint32_t priority = 0,
                     task_type type = task_type::static_task,
                     uint32_t core = kAnyCore) noexcept {
-            if (entry == nullptr || stack_words == 0u) return Status::InvalidArg;
+            if (entry == nullptr || stack_words < config::kMinStackWords) {
+                return Status::InvalidArg;
+            }
             if (state_ != task_state::idle && state_ != task_state::done) {
                 return Status::Busy;
             }
@@ -101,6 +114,8 @@ namespace embed {
             timed_out_   = false;
             deadline_armed_ = false;
             wake_pending_   = false;
+            pi_wait_mutex_ = nullptr;
+            pi_held_head_  = nullptr;
             stack_base_  = nullptr;
             runtime_ticks_ = 0u;
             switches_      = 0u;
@@ -128,6 +143,8 @@ namespace embed {
             timed_out_   = false;
             deadline_armed_ = false;
             wake_pending_   = false;
+            pi_wait_mutex_ = nullptr;
+            pi_held_head_  = nullptr;
             stack_base_  = nullptr;
             runtime_ticks_ = 0u;
             switches_      = 0u;
@@ -150,6 +167,16 @@ namespace embed {
 
         void set_running() noexcept { state_ = task_state::running; }
         void set_done()    noexcept { state_ = task_state::done; }
+
+        /// Откат неудачного add_task(): вернуть состояние и SP, сняв признаки старта.
+        void restore_state(task_state previous, uint32_t* previous_sp) noexcept {
+            state_          = previous;
+            sp_             = previous_sp;
+            delay_ticks_    = 0u;
+            timed_out_      = false;
+            deadline_armed_ = false;
+            wake_pending_   = false;
+        }
 
         void suspend() noexcept {
             if (state_ == task_state::running) state_ = task_state::suspended;

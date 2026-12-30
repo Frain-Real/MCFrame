@@ -246,8 +246,12 @@ private:
             return st;
         }
 
-        if (!last_completion_.wait()) return Status::Unavailable;
+        const Status wait_st = last_completion_.wait_status();
+        (void)wait_st;
 
+        // Локальный таймаут защёлкивает Timeout в status(); без контекста
+        // задачи и без завершения ожидание невозможно.
+        if (!last_completion_.done()) return Status::Unavailable;
         return last_completion_.status();
     }
 

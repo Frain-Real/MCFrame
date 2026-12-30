@@ -32,6 +32,21 @@ void check_eq(const char* what, T got, T expected) {
                       static_cast<long long>(expected));
 }
 
+#if MCFRAME_TEST_HOOKS
+unsigned heap_probe_calls = 0u;
+uint32_t heap_probe_level = 0u;
+
+// Вызывается из memory_manager под Lock: фиксирует уровень критической секции.
+void heap_lock_probe(void*) {
+    const uint32_t level = embed::platform::ops().critical_enter();
+    embed::platform::ops().critical_exit(level);
+    heap_probe_level = level;
+    ++heap_probe_calls;
+}
+#endif
+
+uint32_t critical_level_probe();
+
 void test_big_math() {
     (void)std::puts("big_math:");
     using embed::BigInt;
@@ -126,6 +141,63 @@ void test_memory() {
     check("куча цела после полного освобождения", embed::g_memory_manager.heap_check());
     check("вся память возвращена",
           embed::g_memory_manager.heap_free_bytes() == before);
+}
+
+void test_heap_locking() {
+    (void)std::puts("heap locking:");
+#if MCFRAME_TEST_HOOKS
+    using embed::g_memory_manager;
+    using embed::task;
+
+    g_memory_manager.set_heap_hook(&heap_lock_probe, nullptr);
+    heap_probe_calls = 0;
+    heap_probe_level = 0;
+
+    void* p = g_memory_manager.heap_alloc(24u);
+    check("heap_alloc() выполняется под Lock",
+          p != nullptr && heap_probe_calls == 1 && heap_probe_level >= 1u);
+    heap_probe_level = 0;
+    g_memory_manager.heap_free(p);
+    check("heap_free() выполняется под Lock",
+          heap_probe_calls == 2 && heap_probe_level >= 1u);
+
+    // Вложенный Lock (вызов из уже защищённого участка) безопасен.
+    heap_probe_level = 0;
+    void* q = nullptr;
+    {
+        embed::Lock outer;
+        q = g_memory_manager.heap_alloc(16u);
+        check("вложенный Lock: уровень == 2", heap_probe_level == 2u);
+        check("вложенный Lock: внешний уровень сохранён",
+              critical_level_probe() == 1u);
+    }
+    g_memory_manager.heap_free(q);
+    check("после вложенного Lock уровень 0", critical_level_probe() == 0u);
+
+    // Пул стеков и реестр задач тоже защищены.
+    heap_probe_level = 0;
+    uint32_t* st = g_memory_manager.stack_alloc(32u);
+    check("stack_alloc() под Lock",
+          st != nullptr && heap_probe_level >= 1u);
+    static task ht;
+    ht.reset();
+    auto hbody = [](void*) noexcept {};
+    check("ht.init()", ht.init(hbody, nullptr, "ht", 32u, 0u) == embed::Status::Ok);
+    heap_probe_level = 0;
+    check("task_stack_init() под Lock",
+          g_memory_manager.task_stack_init(&ht, st, 32u) != nullptr &&
+          heap_probe_level >= 1u);
+    heap_probe_level = 0;
+    g_memory_manager.task_unregister(&ht);
+    check("task_unregister() под Lock", heap_probe_level >= 1u);
+    heap_probe_level = 0;
+    check("stack_free() под Lock",
+          g_memory_manager.stack_free(st) == embed::Status::Ok &&
+          heap_probe_level >= 1u);
+
+    g_memory_manager.set_heap_hook(nullptr);
+    check("heap_check() после операций", g_memory_manager.heap_check());
+#endif
 }
 
 // Регресс: heap_coalesce() сливал только со следующим соседом; порядок free «A, C, B» оставлял несшитые блоки.
@@ -453,7 +525,79 @@ void test_stack_pool() {
           g_memory_manager.stack_free(g_s1) == Status::NotFound);
 }
 
+// Диагностика стека: страж в stack[0] не должен считаться ни свободным, ни занятым.
+void test_stack_diagnostics() {
+    (void)std::puts("stack diagnostics:");
+    using embed::g_memory_manager;
+    using embed::Size;
+    using embed::Status;
+    using embed::task;
+
+    static task t;
+    static uint32_t stack[48];
+    t.reset();
+    check("t.init() == Ok", t.init(&entry, nullptr, "diag", 48u, 0u) == Status::Ok);
+    check("task_stack_init() == Ok",
+          g_memory_manager.task_stack_init(&t, stack, 48u) != nullptr);
+
+    // Mock-кадр занимает 4 слова у вершины, страж — stack[0]: свободно 48 - 4 - 1.
+    check_eq<unsigned long long>("свободных слов после init кадра",
+          g_memory_manager.task_stack_free(&t), 43ull);
+    g_memory_manager.update_all_high_water();
+    check_eq<unsigned long long>("high_water после init кадра",
+          g_memory_manager.task_stack_high_water(&t), 43ull);
+
+    // Углубили стек на два слова — свободных слов стало меньше.
+    stack[43] = 0x11111111u;
+    stack[42] = 0x22222222u;
+    check_eq<unsigned long long>("свободных слов после роста стека",
+          g_memory_manager.task_stack_free(&t), 41ull);
+    g_memory_manager.update_all_high_water();
+    check_eq<unsigned long long>("high_water запомнил минимум",
+          g_memory_manager.task_stack_high_water(&t), 41ull);
+
+    // Пустой стек (только страж): свободно words - 1, а не 1.
+    for (Size i = 1u; i < 48u; ++i) stack[i] = 0xA5A5A5A5u;
+    check_eq<unsigned long long>("пустой стек: свободно words - 1",
+          g_memory_manager.task_stack_free(&t), 47ull);
+    g_memory_manager.task_reset_high_water(&t);
+    check_eq<unsigned long long>("сброшенный high_water не учитывает страж",
+          g_memory_manager.task_stack_high_water(&t), 47ull);
+    g_memory_manager.update_all_high_water();
+    check_eq<unsigned long long>("high_water пустого стека == words - 1",
+          g_memory_manager.task_stack_high_water(&t), 47ull);
+    check("страж цел", !g_memory_manager.task_stack_overflow(&t));
+
+    g_memory_manager.task_unregister(&t);
+}
+
 // Сон -> тик -> пробуждение: прежде задача могла уйти в sleep_list и не вернуться.
+void test_min_stack_words() {
+    (void)std::puts("minimum stack words:");
+
+    using embed::Status;
+    using embed::task;
+
+    auto body = [](void*) noexcept {};
+    static task small;
+    small.reset();
+    check("init со stack_words=8 -> InvalidArg",
+          small.init(body, nullptr, "small", 8u, 0u) == Status::InvalidArg);
+    check("init со stack_words=kMinStackWords-1 -> InvalidArg",
+          small.init(body, nullptr, "small", embed::config::kMinStackWords - 1u, 0u)
+              == Status::InvalidArg);
+    check("init с минимальным стеком -> Ok",
+          small.init(body, nullptr, "min", embed::config::kMinStackWords, 0u)
+              == Status::Ok);
+
+    // add_task тоже проверяет размер стека до task_stack_init().
+    static uint32_t stack[32];
+    check("add_task со stack_words=8 отклонён",
+          !embed::scheduler::instance().add_task(&small, stack, 8u));
+    check("task_stack_init со stack_words=8 -> nullptr",
+          embed::g_memory_manager.task_stack_init(&small, stack, 8u) == nullptr);
+}
+
 void test_sleep_wake() {
     (void)std::puts("sleep / wake:");
     using embed::Status;
@@ -543,6 +687,63 @@ void test_sleep_wake() {
     check("после 20 тиков куча цела", embed::g_memory_manager.heap_check());
     check("после 20 тиков задача всё ещё учтена",
           s.current_task() == &sa || sa.is_ready() || sb.is_ready());
+}
+
+void test_wake_before_block() {
+    (void)std::puts("wake before block:");
+    using embed::Status;
+    using embed::scheduler;
+    using embed::task;
+
+    scheduler& s = scheduler::instance();
+    auto body = [](void*) noexcept {};
+
+    // wakeup() для ready-задачи должен не просто вернуть Busy, а запомнить
+    // пробуждение: иначе задача, вытесненная между проверкой условия и
+    // block_on(), уснёт навсегда.
+    static task wr;
+    static uint32_t wr_stack[48];
+    wr.reset();
+    check("wr.init() == Ok",
+          wr.init(body, nullptr, "wr", 48u, 2u) == Status::Ok);
+    check("add_task(wr)", s.add_task(&wr, wr_stack, 48u));
+    check("wr готова", wr.is_ready());
+    check("wakeup(ready) == Ok", s.wakeup(&wr) == Status::Ok);
+    check("wake_pending для ready выставлен",
+          wr.wake_pending() && wr.is_ready());
+    wr.clear_wake_pending();
+
+    // Вытесненная (suspended) задача получает пробуждение и становится ready;
+    // пробуждение также должно быть отложено до block_on().
+    static task ws;
+    static uint32_t ws_stack[48];
+    ws.reset();
+    check("ws.init() == Ok",
+          ws.init(body, nullptr, "ws", 48u, 0u) == Status::Ok);
+    check("add_task(ws)", s.add_task(&ws, ws_stack, 48u));
+    ws.set_running();
+    ws.suspend();
+    check("ws suspended", ws.state() == embed::task_state::suspended);
+
+    const unsigned long long sleep_before = s.sleep_count();
+    check("wakeup(suspended) == Ok", s.wakeup(&ws) == Status::Ok);
+    check("suspended переведена в ready", ws.is_ready());
+    check("wake_pending для suspended выставлен", ws.wake_pending());
+
+    // В очереди готовых могут быть и другие задачи с тем же приоритетом:
+    // доводим переключения до момента, когда текущей станет именно ws.
+    for (unsigned i = 0; i < 16u && s.current_task() != &ws; ++i) {
+        (void)s.prepare_context_switch(nullptr);
+    }
+    check("ws стала текущей", s.current_task() == &ws && ws.is_running());
+    check("block_on() с wake_pending не усыпляет",
+          s.block_on(nullptr, 1u) == Status::Ok);
+    check("ws осталась running", ws.is_running());
+    check("wake_pending израсходован", !ws.wake_pending());
+    check_eq<unsigned long long>("sleep_count не изменился",
+                                 s.sleep_count(), sleep_before);
+
+    s.context_switch();
 }
 
 // Краевые случаи remove_task(current) и exit(): на mock проверяется учётная часть.
@@ -887,10 +1088,14 @@ int main() {
     (void)std::puts("=== MCFrame self-tests (mock) ===");
     test_big_math();
     test_memory();
+    test_heap_locking();
     test_heap_coalesce();
     test_scheduler();
     test_stack_pool();
+    test_stack_diagnostics();
+    test_min_stack_words();
     test_sleep_wake();
+    test_wake_before_block();
     test_remove_current_and_exit();
     test_prepare_context_switch();
     test_utilities();

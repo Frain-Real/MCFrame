@@ -82,6 +82,13 @@ namespace embed {
         Size        ext_rom_size_   = 0;   // байт
         bool        ext_rom_active_ = false;
 
+#if MCFRAME_TEST_HOOKS
+        // Хук для тестов: вызывается под Lock из операций с кучей/пулом стеков,
+        // чтобы проверить, что критическая секция действительно взята.
+        void (*heap_hook_)(void*) = nullptr;
+        void* heap_hook_ctx_       = nullptr;
+#endif
+
         task_slot* find_slot(TaskHandler t) noexcept;
         task_slot* find_slot_by_stack(uint32_t* base) noexcept;
         task_slot* find_free_slot() noexcept;
@@ -103,6 +110,13 @@ namespace embed {
         Status init(Size heap_bytes, Size stack_pool_words,
                     Size ext_ram_words = 0, Size ext_rom_bytes = 0) noexcept;
         bool   is_initialized() const noexcept { return initialized_; }
+
+#if MCFRAME_TEST_HOOKS
+        void set_heap_hook(void (*hook)(void*), void* ctx = nullptr) noexcept {
+            heap_hook_ = hook;
+            heap_hook_ctx_ = ctx;
+        }
+#endif
 
         // Пул стеков — СТЕК (LIFO): регионы выдаются от вершины и возвращаются
         // только с вершины; освобождение «из середины» отклоняется (NotSupported).

@@ -48,6 +48,15 @@ namespace sched_api {
 /// «Потолок приоритета не задан».
 inline constexpr uint32_t kNoCeiling = 0xFFFFFFFFu;
 
+namespace pi {
+    /// Действующий приоритет с учётом base, потолков и PI-подъёма ожидающими.
+    uint32_t compute_target(TaskHandler t) noexcept;
+    /// Пересчитать задачу и propagate PI-подъём вверх по цепочке владельцев.
+    void refresh_task(TaskHandler t) noexcept;
+    /// Пересчитать владельца мьютекса (после изменения очереди ожидания).
+    void refresh_owner(mutex& m) noexcept;
+} // namespace pi
+
 /// Мьютекс: приоритетная очередь ожидания, наследование приоритета и потолок.
 /// Ограничение: одноуровневое наследование — вложенные мьютексы с разными
 /// потолками могут временно оставить приоритет выше базового.
@@ -57,71 +66,42 @@ class mutex {
     bool        recursive_ = false;
 
     uint32_t    ceiling_ = kNoCeiling;
-    bool        ceiling_active_ = false;
-    uint32_t    saved_ceiling_priority_ = 0;
-
-    bool        boosted_ = false;
-    uint32_t    saved_owner_priority_ = 0;
+    // Узел в цепочке удерживаемых задач-владельцем мьютексов.
+    mutex*      pi_next_ = nullptr;
 
     wait_queue  waiters_;
 
-    void apply_ceiling(TaskHandler self) noexcept {
-        if (ceiling_ == kNoCeiling || self == nullptr) return;
-        if (self->priority() <= ceiling_) return;
+    friend uint32_t pi::compute_target(TaskHandler t) noexcept;
+    friend void pi::refresh_task(TaskHandler t) noexcept;
+    friend void pi::refresh_owner(mutex& m) noexcept;
+    friend void pi::task_priority_changed(TaskHandler t) noexcept;
 
-        saved_ceiling_priority_ = self->priority();
-        ceiling_active_ = true;
-        (void)sched_api::set_effective_priority(self, ceiling_);
+    void link_owner(TaskHandler self) noexcept {
+        pi_next_ = self->pi_held_head_;
+        self->pi_held_head_ = this;
+        pi::refresh_task(self);
     }
 
-    void restore_ceiling(TaskHandler self) noexcept {
-        if (!ceiling_active_) return;
-        if (self != nullptr) {
-            (void)sched_api::set_effective_priority(self, saved_ceiling_priority_);
+    void unlink_owner(TaskHandler self) noexcept {
+        mutex** pp = &self->pi_held_head_;
+        while (*pp != nullptr) {
+            if (*pp == this) {
+                *pp = pi_next_;
+                break;
+            }
+            pp = &(*pp)->pi_next_;
         }
-        ceiling_active_ = false;
+        pi_next_ = nullptr;
     }
 
     /// Владелец наследует приоритет ожидающего, если тот выше.
     void boost_owner(TaskHandler self) noexcept {
         if (owner_ == nullptr || owner_ == self) return;
-        if (self->priority() >= owner_->priority()) return;
-
-        if (!boosted_) {
-            saved_owner_priority_ = owner_->priority();
-            boosted_ = true;
+        uint32_t target = pi::compute_target(owner_);
+        if (self->priority_ < target) target = self->priority_;
+        if (target != owner_->priority_) {
+            (void)sched_api::set_effective_priority(owner_, target);
         }
-        (void)sched_api::set_effective_priority(owner_, self->priority());
-    }
-
-    void restore_owner_priority() noexcept {
-        if (!boosted_) return;
-        if (owner_ != nullptr) {
-            (void)sched_api::set_effective_priority(owner_, saved_owner_priority_);
-        }
-        boosted_ = false;
-    }
-
-    /// Пересчитать PI-подъём по оставшимся ожидающим: ушедший по таймауту не
-    /// должен держать чужой приоритет завышенным.
-    void refresh_owner_priority() noexcept {
-        if (!boosted_) return;
-        if (owner_ == nullptr) {
-            boosted_ = false;
-            return;
-        }
-        uint32_t target = saved_owner_priority_;
-        if (!waiters_.empty()) {
-            TaskHandler top = waiters_.front();
-            if (top != nullptr && top->priority() < target) {
-                target = top->priority();
-            }
-        }
-        if (target == saved_owner_priority_) {
-            restore_owner_priority();
-            return;
-        }
-        (void)sched_api::set_effective_priority(owner_, target);
     }
 
 public:
@@ -146,7 +126,7 @@ public:
             if (owner_ == nullptr) {
                 owner_ = self;
                 depth_ = 1u;
-                apply_ceiling(self);
+                link_owner(self);
                 return Status::Ok;
             }
             if (recursive_ && owner_ == self) {
@@ -158,8 +138,8 @@ public:
             if (deadline != 0u) {
                 const uint64_t now = sched_api::now_ticks();
                 if (now >= deadline) {
-                    // Срок истёк до постановки в очередь — boost не применяем.
-                    refresh_owner_priority();
+                    // Срок истёк до постановки в очередь — ожидающего нет.
+                    pi::refresh_owner(*this);
                     return Status::Timeout;
                 }
                 const uint64_t left = deadline - now;
@@ -171,12 +151,12 @@ public:
             // Поднимаем приоритет владельца ДО сна: иначе он может быть вытеснен.
             boost_owner(self);
 
+            self->pi_wait_mutex_ = this;
             const Status st = sched_api::block_on_locked(l, waiters_, this, remaining);
-            if (st != Status::Ok) {
-                // Ожидающий уже снят с очереди — откатываем лишний boost.
-                refresh_owner_priority();
-                return st;
-            }
+            self->pi_wait_mutex_ = nullptr;
+            // Ожидающий уже вне очереди — пересчитать владельца.
+            pi::refresh_owner(*this);
+            if (st != Status::Ok) return st;
         }
     }
 
@@ -187,7 +167,7 @@ public:
         if (owner_ == nullptr) {
             owner_ = self;
             depth_ = 1u;
-            apply_ceiling(self);
+            link_owner(self);
             return true;
         }
         if (recursive_ && owner_ == self) {
@@ -205,10 +185,11 @@ public:
         if (--depth_ != 0u) return;
 
         TaskHandler self = owner_;
-        // Сначала снимаем PI-подъём, затем ceiling: иначе база потеряется.
-        restore_owner_priority();
-        restore_ceiling(self);
+        // Снимаем удержание и восстанавливаем приоритет по текущей базе,
+        // оставшимся мьютексам и их ожидающим.
+        unlink_owner(self);
         owner_ = nullptr;
+        pi::refresh_task(self);
 
         // Очередь под тем же Lock: сигнал не проскочит между снятием владельца и wake.
         if (!waiters_.empty()) {
@@ -234,5 +215,62 @@ public:
 
     bool owns() const noexcept { return owns_; }
 };
+
+
+namespace pi {
+    inline uint32_t compute_target(TaskHandler t) noexcept {
+        if (t == nullptr) return 0;
+        uint32_t target = t->base_priority_;
+        for (mutex* m = t->pi_held_head_; m != nullptr; m = m->pi_next_) {
+            if (m->ceiling_ != kNoCeiling && target > m->ceiling_) {
+                target = m->ceiling_;
+            }
+            if (!m->waiters_.empty()) {
+                TaskHandler top = m->waiters_.front();
+                if (top != nullptr && top->priority_ < target) {
+                    target = top->priority_;
+                }
+            }
+        }
+        return target;
+    }
+
+    inline void refresh_task(TaskHandler t) noexcept {
+        if (t == nullptr) return;
+        TaskHandler cur = t;
+        for (uint32_t guard = 0; guard < kMaxTasks && cur != nullptr; ++guard) {
+            const uint32_t target = compute_target(cur);
+            if (cur->priority_ == target) break;
+            (void)sched_api::set_effective_priority(cur, target);
+            mutex* w = cur->pi_wait_mutex_;
+            if (w == nullptr || w->owner_ == nullptr || w->owner_ == cur) break;
+            cur = w->owner_;
+        }
+    }
+
+    inline void refresh_owner(mutex& m) noexcept {
+        if (m.owner_ != nullptr) refresh_task(m.owner_);
+    }
+
+    inline void task_priority_changed(TaskHandler t) noexcept {
+        if (t == nullptr) return;
+        const uint32_t target = compute_target(t);
+        if (t->priority_ != target) {
+            (void)sched_api::set_effective_priority(t, target);
+        }
+        // Даже если действующий приоритет не изменился, смена базы ожидающего
+        // влияет на владельца мьютекса, на котором задача стоит.
+        TaskHandler cur = t;
+        for (uint32_t guard = 0; guard < kMaxTasks && cur != nullptr; ++guard) {
+            mutex* w = cur->pi_wait_mutex_;
+            if (w == nullptr || w->owner_ == nullptr || w->owner_ == cur) break;
+            TaskHandler o = w->owner_;
+            const uint32_t ot = compute_target(o);
+            if (o->priority_ == ot) break;
+            (void)sched_api::set_effective_priority(o, ot);
+            cur = o;
+        }
+    }
+} // namespace pi
 
 }

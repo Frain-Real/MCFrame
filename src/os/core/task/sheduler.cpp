@@ -1,4 +1,5 @@
 #include "sheduler.hpp"
+#include "../primitives/mutex.hpp"
 #include "../memory/memory_manager.hpp"
 #include "../../power/power.hpp"
 #include "../../fault/fault.hpp"
@@ -28,6 +29,7 @@ Status scheduler::init() noexcept {
         cores_[i].current     = nullptr;
         cores_[i].ready_count = 0u;
         cores_[i].ready_mask  = 0u;
+        cores_[i].tick_count  = 0u;
         for (uint32_t p = 0; p < kMaxPriority; ++p) cores_[i].ready[p].clear();
     }
     sleep_list_.clear();
@@ -71,7 +73,7 @@ Status scheduler::create_idle_task() noexcept {
 
 bool scheduler::add_task(TaskHandler t, uint32_t* stack, Size stack_words,
                          uint32_t core_id) noexcept {
-    if (!t || !stack || stack_words == 0u) return false;
+    if (!t || !stack || stack_words < config::kMinStackWords) return false;
 
     Lock lock;
     if (!initialized_)            return false;
@@ -80,14 +82,33 @@ bool scheduler::add_task(TaskHandler t, uint32_t* stack, Size stack_words,
 
     if (g_memory_manager.task_stack_init(t, stack, stack_words) == nullptr) return false;
 
-    // Идемпотентно: задача могла быть переведена в ready (t.start()) до регистрации.
-    if (!t->is_ready() && !t->start()) return false;
+    const task_state previous_state = t->state();
+    uint32_t* const previous_sp = t->load_sp();
+    bool started_here = false;
 
-    if (!all_tasks_.add(t)) return false;
+    // Идемпотентно: задача могла быть переведена в ready (t.start()) до регистрации.
+    if (!t->is_ready()) {
+        if (!t->start()) {
+            g_memory_manager.task_unregister(t);
+            t->restore_state(previous_state, previous_sp);
+            return false;
+        }
+        started_here = true;
+    }
+
+    // Любой отказ после регистрации стека откатывает и учёт, и состояние задачи:
+    // иначе TCB остаётся ready без очереди и повторный add_task()/init() невозможен.
+    if (!all_tasks_.add(t)) {
+        g_memory_manager.task_unregister(t);
+        if (started_here) t->restore_state(previous_state, previous_sp);
+        return false;
+    }
 
     const uint32_t core = (core_id < core_count_) ? core_id : find_least_loaded_core();
     if (!ready_push(cores_[core], t)) {
         all_tasks_.remove(t);
+        g_memory_manager.task_unregister(t);
+        if (started_here) t->restore_state(previous_state, previous_sp);
         return false;
     }
     return true;
@@ -431,14 +452,15 @@ Status scheduler::wakeup(TaskHandler t, uint32_t core_id) noexcept {
     Lock lock;
     if (!all_tasks_.contains(t) && t != &idle_tcb_) return Status::NotFound;
 
-    // Задача ещё running: запоминаем пробуждение (block_on вернётся сразу).
-    if (t->state() == task_state::running) {
+    // Пробуждение, пришедшее до входа в block_on(), должно быть доставлено:
+    // задача может быть running, вытеснена (suspended) или уже готова (ready)
+    // между проверкой условия и постановкой в очередь ожидания. Запоминаем
+    // его в wake_pending, чтобы следующий block_on() не уснул.
+    if (t->state() == task_state::running ||
+        t->state() == task_state::suspended ||
+        t->state() == task_state::ready) {
+        if (t->state() == task_state::suspended) t->resume();
         t->set_wake_pending();
-        return Status::Ok;
-    }
-
-    if (t->state() == task_state::suspended) {
-        t->resume();
         return Status::Ok;
     }
 
@@ -488,7 +510,7 @@ Status scheduler::set_priority_locked(TaskHandler t, uint32_t priority,
             return Status::Fault;
         }
         requeued = true;
-        if (i == P().current_core()) check_preempt(cores_[i]);
+        check_preempt(cores_[i]);
         break;
     }
 
@@ -507,7 +529,9 @@ Status scheduler::set_priority_locked(TaskHandler t, uint32_t priority,
 
 Status scheduler::set_priority(TaskHandler t, uint32_t priority) noexcept {
     Lock lock;
-    return set_priority_locked(t, priority, true);
+    const Status st = set_priority_locked(t, priority, true);
+    if (st == Status::Ok) pi::task_priority_changed(t);
+    return st;
 }
 
 Status scheduler::set_effective_priority(TaskHandler t, uint32_t priority) noexcept {
@@ -545,8 +569,6 @@ void scheduler::tick() noexcept {
     if (!started_) return;
 
     Lock lock;
-    ++tick_count_;
-
     const uint32_t core = P().current_core();
 
     // Учёт CPU: tick() в прерывании, Lock не нужен — current не меняется.
@@ -555,15 +577,22 @@ void scheduler::tick() noexcept {
         if (running != nullptr) ++running->runtime_ticks_;
     }
 
-    // Сэмплируем глубину стеков по тику (в простое — idle-задача).
-    g_memory_manager.update_all_high_water();
-
-    process_sleep_list(1u);
+    // Глобальные часы и список спящих обслуживает только ядро 0: иначе при
+    // N ядрах с SysTick время, таймеры и sleep просыпались бы в N раз быстрее.
+    if (core == 0u) {
+        ++tick_count_;
+        // Сэмплируем глубину стеков по тику (в простое — idle-задача).
+        g_memory_manager.update_all_high_water();
+        process_sleep_list(1u);
+    }
 
     if (core >= core_count_) return;
 
-    // Round-robin только внутри одного приоритета.
-    if (time_slice_ticks_ != 0u && (tick_count_ % time_slice_ticks_) == 0u) {
+    // Round-robin только внутри одного приоритета, со СВОИМ счётчиком на ядро:
+    // глобальный tick_count_ сдвигается только тиками ядра 0.
+    ++cores_[core].tick_count;
+    const uint32_t core_ticks = cores_[core].tick_count;
+    if (time_slice_ticks_ != 0u && (core_ticks % time_slice_ticks_) == 0u) {
         TaskHandler cur = cores_[core].current;
         if (cur != nullptr && cur != &idle_tcb_ && cur->is_running()) {
             const uint32_t prio = (cur->priority() < kMaxPriority)
@@ -648,14 +677,20 @@ Size scheduler::task_snapshot(TaskHandler* out, Size max) noexcept {
 
 void scheduler::check_preempt(core_state& core) noexcept {
     // current обнулён remove_task() с другого ядра — нужен немедленный запрос (IPI).
-    if (core.current == nullptr) {
-        request_context_switch();
-        return;
+    bool needed = (core.current == nullptr);
+    if (!needed && core.current->is_running()) {
+        TaskHandler next = pick_next(core);
+        needed = (next != nullptr && next->priority() < core.current->priority());
     }
-    if (!core.current->is_running()) return;
-    TaskHandler next = pick_next(core);
-    if (next && next->priority() < core.current->priority()) {
+    if (!needed) return;
+
+    // trigger_context_switch() действует только на ТЕКУЩЕЕ ядро. Для чужого
+    // ядра планировщик обязан послать ему IPI, иначе пробуждение/повышение
+    // приоритета не приведёт к вытеснению на целевом ядре.
+    if (core.core_id == P().current_core()) {
         request_context_switch();
+    } else if (P().send_ipi != nullptr) {
+        (void)P().send_ipi(core.core_id);
     }
 }
 
